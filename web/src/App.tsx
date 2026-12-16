@@ -607,25 +607,39 @@ export function App() {
   // Public Monitoring Shell
   return (
     <div className="min-h-screen ph-canvas flex flex-col">
-      <header className="sticky top-0 z-30 ph-surface border-b ph-border">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <header className="sticky top-0 z-30 ph-surface border-b ph-border pt-[env(safe-area-inset-top)]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => navigate({ page: 'dashboard' })}
-              className="flex items-center gap-2.5 text-left cursor-pointer"
+              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer min-w-0"
             >
-              <Logo className="w-7 h-7 rounded-[var(--ok-r-1)]" />
+              <Logo className="w-7 h-7 rounded-[var(--ok-r-1)] shrink-0" />
               <span className="font-medium text-sm tracking-tight ph-text truncate">
                 {boot.site_name}
               </span>
             </button>
             <Badge tone={liveConnected ? 'success' : 'neutral'} dot ping={liveConnected}>
-              {liveConnected ? t('实时同步') : t('连接中')}
+              <span className="hidden sm:inline">{liveConnected ? t('实时同步') : t('连接中')}</span>
+              <span className="sm:hidden">{liveConnected ? t('在线') : '...'}</span>
             </Badge>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div className="md:hidden">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={() => setPaletteOpen(true)}
+                title={t('搜索')}
+                aria-label={t('搜索')}
+              >
+                <Search className="w-4 h-4" />
+              </Button>
+            </div>
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -799,7 +813,7 @@ export function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {nodes.length > 0 && (
                   <>
                     <Button
@@ -807,6 +821,8 @@ export function App() {
                       variant="outline"
                       size="sm"
                       onClick={() => setCompareOpen(true)}
+                      title={t('节点对比')}
+                      aria-label={t('节点对比')}
                     >
                       <GitCompare className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">{t('节点对比')}</span>
@@ -1299,7 +1315,7 @@ export function App() {
         )}
       </main>
 
-      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 text-xs ph-text-3 flex flex-wrap items-center justify-between gap-2">
+      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-xs ph-text-3 flex flex-wrap items-center justify-between gap-2">
         <span>Pharos v{boot.version}</span>
         <a
           href={GITHUB_URL}

@@ -115,3 +115,12 @@
 .ph-table tbody tr + tr td {
   border-top: 1px solid var(--ok-line);
 }
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
