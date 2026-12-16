@@ -36,6 +36,26 @@ flowchart LR
 - **一键 `systemd` 安装与无缝自动更新**
   - 主控内置 `/install-agent.sh` 与 `/downloads/pharos-agent-linux-{arch}`，优先从主控 `pharos-data/agents/` 分发，缺失时回退 GitHub Releases。
   - Agent 支持可选的每 6 小时自动更新（安装时交互式询问，或通过 `--auto-update` / `--no-auto-update` 指定），升级前校验 SHA-256 与 ELF 头并原子热替换。
+- **告警与通知**
+  - 全局阈值告警：节点离线、CPU / 内存 / 磁盘 / 温度超限、周期流量超限、账单临期/到期、近 10 分钟拨测丢包率超限；恢复时自动标记并推送恢复通知。
+  - 通知渠道极简：通用 Webhook（POST JSON，含 `title` / `message` / `level` / `event` / `node_name` 等字段）与 Telegram Bot（Token + Chat ID），留空则只记录告警；后台支持发送测试通知。
+  - 告警历史保留触发与恢复记录，支持删除单条或清空已恢复记录；维护窗口期间自动暂停全部告警评估与通知。
+- **公开状态页与事件管理**
+  - 内置 `/status` 公开状态页：节点分组在线状态、CPU / 内存 / 流量概览、30 天可用率（SLA），以及进行中的事件、公告与维护窗口。
+  - 后台「事件公告」支持事件 / 公告 / 维护窗口的启停、级别与时间范围；监控首页顶部同步展示最新公告。
+- **Fine-grained 运维巡检**
+  - Agent 每 10 秒附带细粒度巡检快照（仅管理员可见，公开访客自动脱敏）：每核 CPU、多磁盘挂载点、多网卡实时速率、Top 进程、监听端口、Docker 容器状态（读取本机 `/var/run/docker.sock`）、systemd 失败服务、Linux md RAID 状态与可选 SMART 健康（检测到 `smartctl` 时）。
+- **扩展拨测与历史分析**
+  - 拨测类型支持 TCP、HTTP（可校验期望状态码与响应关键词）、ICMP Ping、DNS 解析（支持 `域名@DNS服务器`）、TLS 证书有效期（记录剩余天数）。
+  - 历史趋势支持 `1h / 6h / 24h / 7d / 30d` 与自定义起止时间；监控首页支持多节点同指标对比；`/metrics` 暴露 Prometheus 指标（`public_view` 开启时无需额外认证，否则需管理员会话或 MCP Token）。
+- **备份恢复与数据导出**
+  - 自动每 24 小时将 SQLite 在线快照备份到 `pharos-data/backups/`（保留最近 7 份），支持立即创建、下载当前 `.db` 快照，以及上传 `.db` 备份原子恢复（自动保留 `.pre-restore` 副本并让 Agent 重新连接）。
+  - 支持脱敏 JSON 配置导出、节点/流量/账单 CSV 导出、按节点与时间范围导出指标历史 CSV。
+- **PWA、移动端与多语言**
+  - 提供 Web App Manifest 与 Service Worker，可添加到桌面/主屏幕；移动端自适应布局与可横向滚动导航。
+  - 界面支持中文 / English 即时切换（记住语言偏好）。
+- **跨平台 Agent 与 HTTPS**
+  - `make build-agents` 产出 `linux` / `darwin`（amd64、arm64）与 `windows/amd64` 轻量 Agent；主控可选配置证书直出 HTTPS 或内置 ACME（Let's Encrypt）自动证书。
 - **系统设置与维护工具**
   - 支持配置对外访问地址（`public_url`，自动拼接 Agent 一键安装命令与 MCP 地址）、站点副标题、默认视图、离线判定阈值热更新、管理员账号密码修改、注销其他会话、数据库统计、手动清理压缩与脱敏 JSON 配置导出。
 
@@ -47,7 +67,7 @@ flowchart LR
 # 构建主控 bin/pharos（含前端构建）与本机轻量 bin/pharos-agent
 make build
 
-# 交叉编译 linux/amd64 与 linux/arm64 的 Agent 二进制
+# 交叉编译 linux / darwin (amd64, arm64) 与 windows/amd64 的 Agent 二进制
 make build-agents
 
 # 交叉编译全套 linux amd64/arm64 发行包（pharos + pharos-agent）
@@ -141,6 +161,8 @@ pharos-data/
 ├── db/       # SQLite 数据库（pharos.db，WAL 模式，权限 0700）
 ├── logs/     # 运行日志（server.log，目录 0700 / 文件 0600）
 ├── agents/   # 主控自托管的跨架构 pharos-agent-linux-{arch} 二进制
+├── backups/  # 自动/手动 SQLite 备份（保留最近 7 份）
+├── certs/    # ACME 证书缓存
 ├── exports/  # 导出文件目录
 └── tmp/      # 临时目录
 ```
@@ -216,4 +238,5 @@ Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）�
 - **凭证安全存储**：管理员密码采用 `bcrypt` 哈希；Web 会话 Token 与 MCP API Token 均仅以 SHA-256 哈希落库；Agent WebSocket 鉴权仅接受 HTTP Header（不接受 URL query 传递密钥）并采用常量时间比对。
 - **防爆破与同源防护**：登录与密码修改接口内置按 IP 的滑动窗口限流（5 分钟内连续失败 10 次触发 `429`）；管理接口强制校验同源 `Origin` / `Sec-Fetch-Site`，会话 Cookie 启用 `HttpOnly`、`SameSite=Lax` 与 HTTPS 下自动 `Secure`。
 - **更新与安装校验**：Agent 自动更新仅允许 HTTPS（或本地回环）来源与受信 GitHub 域名，并在覆盖前校验 SHA-256 与 ELF 魔数；`install-agent.sh` 对全部参数执行严格正则校验，生成的 systemd unit 默认开启 `NoNewPrivileges=true` 与 `PrivateTmp=true`。
+- **巡检隐私与恢复安全**：进程、端口、容器、服务等巡检详情仅随管理员会话返回，公开访客拿到的节点快照不含此类数据；`/metrics` 按公开只读 / 管理员会话 / MCP Token 鉴权；数据库恢复前校验 SQLite 魔数、完整性与必需数据表，失败自动回滚。
 - **生产部署建议**：公网部署时建议在 Nginx / Caddy 等反向代理前启用 HTTPS，并在后台填写对应的 `https://` 对外访问地址。
