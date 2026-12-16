@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -151,10 +152,15 @@ func executeProbe(parent context.Context, t model.ProbeTarget) model.ProbeResult
 		}
 	case model.ProbeTypeTLS:
 		var days float64
-		days, err = probeTLS(ctx, t.Target)
-		if err == nil {
+		var hasCert bool
+		days, hasCert, err = probeTLS(ctx, t.Target)
+		if hasCert {
 			extra = days
-			detail = fmt.Sprintf("证书剩余 %.0f 天", days)
+			if days < 0 {
+				detail = fmt.Sprintf("证书已过期 %.0f 天", -days)
+			} else {
+				detail = fmt.Sprintf("证书剩余 %.0f 天", days)
+			}
 		}
 	default:
 		err = probeTCP(ctx, t.Target)
@@ -166,6 +172,8 @@ func executeProbe(parent context.Context, t model.ProbeTarget) model.ProbeResult
 			Timestamp: ts,
 			LatencyMs: -1,
 			Success:   false,
+			Detail:    detail,
+			Extra:     extra,
 		}
 	}
 	return model.ProbeResult{
@@ -274,31 +282,54 @@ func probeDNS(ctx context.Context, target string) ([]string, error) {
 	return resolver.LookupHost(ctx, strings.TrimSpace(host))
 }
 
-func probeTLS(ctx context.Context, target string) (float64, error) {
+func probeTLS(ctx context.Context, target string) (float64, bool, error) {
 	host := ensureHostPort(target, "443")
 	h, _, err := net.SplitHostPort(host)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", host, &tls.Config{
-		ServerName: h,
-		MinVersion: tls.VersionTLS12,
-	})
+	// Skip verification during handshake so we can still inspect expired certificates
+	// and report accurate negative remaining days, then verify the chain explicitly.
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: 4 * time.Second},
+		Config: &tls.Config{
+			ServerName:         h,
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true, //nolint:gosec // verified explicitly below after reading NotAfter
+		},
+	}
+	rawConn, err := dialer.DialContext(ctx, "tcp", host)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	defer conn.Close()
-	state := conn.ConnectionState()
+	defer rawConn.Close()
+	tlsConn, ok := rawConn.(*tls.Conn)
+	if !ok {
+		return 0, false, errors.New("unexpected non-TLS connection")
+	}
+	state := tlsConn.ConnectionState()
 	if len(state.PeerCertificates) == 0 {
-		return 0, errors.New("no peer certificate")
+		return 0, false, errors.New("no peer certificate")
 	}
-	days := time.Until(state.PeerCertificates[0].NotAfter).Hours() / 24
+	leaf := state.PeerCertificates[0]
+	days := time.Until(leaf.NotAfter).Hours() / 24
 	days = math.Floor(days*10) / 10
-	if days < 0 {
-		return 0, errors.New("certificate expired")
+
+	intermediates := x509.NewCertPool()
+	for _, c := range state.PeerCertificates[1:] {
+		intermediates.AddCert(c)
 	}
-	return days, nil
+	verifyOpts := x509.VerifyOptions{
+		DNSName:       h,
+		Intermediates: intermediates,
+	}
+	if _, verifyErr := leaf.Verify(verifyOpts); verifyErr != nil {
+		return days, true, verifyErr
+	}
+	if days < 0 {
+		return days, true, errors.New("certificate expired")
+	}
+	return days, true, nil
 }
 
 func probeICMP(ctx context.Context, target string) (float64, error) {

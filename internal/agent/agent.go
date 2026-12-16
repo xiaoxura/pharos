@@ -197,6 +197,15 @@ func (r *Runner) runSession(ctx context.Context) error {
 	metricTicker := time.NewTicker(interval)
 	defer metricTicker.Stop()
 
+	// Send lightweight keepalive pings whenever the reporting interval could approach
+	// or exceed the server's offline threshold (minimum configurable threshold is 10s).
+	var pingCh <-chan time.Time
+	if interval >= 8*time.Second {
+		pingTicker := time.NewTicker(5 * time.Second)
+		defer pingTicker.Stop()
+		pingCh = pingTicker.C
+	}
+
 	hostInfoTicker := time.NewTicker(30 * time.Minute)
 	defer hostInfoTicker.Stop()
 
@@ -206,6 +215,10 @@ func (r *Runner) runSession(ctx context.Context) error {
 			return ctx.Err()
 		case err := <-readErrCh:
 			return fmt.Errorf("connection closed: %w", err)
+		case <-pingCh:
+			if err := sendMsg(model.AgentMessage{Type: "ping"}); err != nil {
+				return fmt.Errorf("send ping: %w", err)
+			}
 		case <-metricTicker.C:
 			snap := r.collector.Collect(ctx)
 			if err := sendMsg(model.AgentMessage{

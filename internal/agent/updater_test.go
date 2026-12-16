@@ -1,6 +1,12 @@
 package agent
 
-import "testing"
+import (
+	"context"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+)
 
 func TestIsNewerVersion(t *testing.T) {
 	cases := []struct {
@@ -21,5 +27,36 @@ func TestIsNewerVersion(t *testing.T) {
 		if got := isNewerVersion(tc.remote, tc.current); got != tc.want {
 			t.Errorf("isNewerVersion(%q, %q) = %v, want %v", tc.remote, tc.current, got, tc.want)
 		}
+	}
+}
+
+func TestParseChecksumForAsset(t *testing.T) {
+	validHash := strings.Repeat("a", 64)
+	otherHash := strings.Repeat("b", 64)
+	body := otherHash + "  pharos-linux-amd64\n" +
+		validHash + " *pharos-agent-linux-amd64\n" +
+		"deadbeef  pharos-agent-linux-arm64\n"
+
+	if got := parseChecksumForAsset(strings.NewReader(body), "pharos-agent-linux-amd64"); got != validHash {
+		t.Fatalf("got %q, want %q", got, validHash)
+	}
+	if got := parseChecksumForAsset(strings.NewReader(body), "pharos-agent-linux-arm64"); got != "" {
+		t.Fatalf("expected short hash to be rejected, got %q", got)
+	}
+	if got := parseChecksumForAsset(strings.NewReader(body), "missing"); got != "" {
+		t.Fatalf("expected empty for missing asset, got %q", got)
+	}
+}
+
+func TestApplyBinaryUpdateSecurityGates(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+	validHash := strings.Repeat("0", 64)
+
+	if err := applyBinaryUpdate(ctx, "https://github.com/xiaoxura/pharos/releases/latest/download/pharos-agent-linux-amd64", "", logger); err == nil {
+		t.Fatalf("expected empty sha256 to be rejected")
+	}
+	if err := applyBinaryUpdate(ctx, "http://example.com/downloads/pharos-agent-linux-amd64", validHash, logger); err == nil {
+		t.Fatalf("expected non-HTTPS remote URL to be rejected")
 	}
 }

@@ -72,10 +72,16 @@ if [[ -z "${HOST}" || -z "${AGENT_ID}" || -z "${AGENT_TOKEN}" ]]; then
 fi
 
 # Strictly validate inputs to prevent YAML / shell / unit injection.
-if [[ ! "${HOST}" =~ ^[A-Za-z0-9._:\[\]-]+$ ]]; then
+HOST_RAW="${HOST}"
+if [[ "${HOST_RAW}" == \[*\] ]]; then
+  HOST_RAW="${HOST_RAW#\[}"
+  HOST_RAW="${HOST_RAW%\]}"
+fi
+if [[ -z "${HOST_RAW}" || ! "${HOST_RAW}" =~ ^[A-Za-z0-9._:-]+$ ]]; then
   echo "Error: invalid --host value." >&2
   exit 1
 fi
+HOST="${HOST_RAW}"
 if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
   echo "Error: --port must be a number between 1 and 65535." >&2
   exit 1
@@ -90,6 +96,10 @@ if [[ ! "${AGENT_ID}" =~ ^[A-Za-z0-9_-]{4,64}$ ]]; then
 fi
 if [[ ! "${AGENT_TOKEN}" =~ ^[A-Za-z0-9_-]{16,128}$ ]]; then
   echo "Error: invalid --token format." >&2
+  exit 1
+fi
+if [[ ! "${GITHUB_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+  echo "Error: invalid --github-repo value." >&2
   exit 1
 fi
 
@@ -128,11 +138,20 @@ fi
 SCHEME="http"
 if [[ "${TLS}" == "true" ]]; then
   SCHEME="https"
+elif [[ "${HOST}" != "localhost" && "${HOST}" != "127.0.0.1" && "${HOST}" != "::1" ]]; then
+  echo "Warning: --tls is not enabled; downloading from controller over plain HTTP. Prefer --tls (HTTPS) in production." >&2
+fi
+
+URL_HOST="${HOST}"
+if [[ "${URL_HOST}" == *:* ]]; then
+  URL_HOST="[${URL_HOST}]"
 fi
 
 BIN_NAME="pharos-agent-linux-${ARCH}"
-PRIMARY_URL="${SCHEME}://${HOST}:${PORT}/downloads/${BIN_NAME}"
+LATEST_URL="${SCHEME}://${URL_HOST}:${PORT}/api/agent/latest?os=linux&arch=${ARCH}"
+PRIMARY_URL="${SCHEME}://${URL_HOST}:${PORT}/downloads/${BIN_NAME}"
 FALLBACK_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/${BIN_NAME}"
+FALLBACK_CHECKSUMS_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/checksums.txt"
 
 download_file() {
   local url="$1"
@@ -147,6 +166,35 @@ download_file() {
   fi
 }
 
+sha256_file() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{print tolower($1)}'
+  else
+    echo "Error: neither sha256sum nor shasum is installed; cannot verify binary integrity." >&2
+    return 1
+  fi
+}
+
+verify_sha256() {
+  local file="$1"
+  local expected
+  expected="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "Error: missing or invalid expected SHA-256 checksum." >&2
+    return 1
+  fi
+  local actual
+  actual="$(sha256_file "${file}")" || return 1
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo "Error: SHA-256 mismatch (expected ${expected}, got ${actual})." >&2
+    return 1
+  fi
+  return 0
+}
+
 is_elf_binary() {
   local file="$1"
   [[ -s "${file}" ]] || return 1
@@ -156,25 +204,34 @@ is_elf_binary() {
 }
 
 TMP_BIN="$(mktemp /tmp/pharos-agent.XXXXXX)"
-trap 'rm -f "${TMP_BIN}"' EXIT
+TMP_META="$(mktemp /tmp/pharos-agent-meta.XXXXXX)"
+trap 'rm -f "${TMP_BIN}" "${TMP_META}"' EXIT
 
 echo "Downloading ${BIN_NAME}..."
 DOWNLOADED="false"
 
-if download_file "${PRIMARY_URL}" "${TMP_BIN}" 2>/dev/null && is_elf_binary "${TMP_BIN}"; then
-  echo "Downloaded from controller (${PRIMARY_URL})."
-  DOWNLOADED="true"
-else
-  echo "Controller download unavailable, falling back to GitHub Releases..."
-  if download_file "${FALLBACK_URL}" "${TMP_BIN}" && is_elf_binary "${TMP_BIN}"; then
-    echo "Downloaded from GitHub Releases."
+if download_file "${LATEST_URL}" "${TMP_META}" 2>/dev/null; then
+  CTRL_SHA="$(grep -Eo '"sha256"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]{64}"' "${TMP_META}" | head -n 1 | sed -E 's/.*"([0-9a-fA-F]{64})".*/\1/' || true)"
+  if [[ -n "${CTRL_SHA}" ]] && download_file "${PRIMARY_URL}" "${TMP_BIN}" 2>/dev/null && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${CTRL_SHA}"; then
+    echo "Downloaded and verified from controller (${PRIMARY_URL})."
     DOWNLOADED="true"
   fi
 fi
 
 if [[ "${DOWNLOADED}" != "true" ]]; then
-  echo "Error: failed to download a valid ${BIN_NAME} binary." >&2
-  echo "Tip: place ${BIN_NAME} in the controller's pharos-data/agents/ folder or publish a GitHub Release." >&2
+  echo "Controller download unavailable or unverified, falling back to GitHub Releases..."
+  if download_file "${FALLBACK_CHECKSUMS_URL}" "${TMP_META}" 2>/dev/null; then
+    GH_SHA="$(awk -v name="${BIN_NAME}" '$2 == name || $2 == ("*" name) {print tolower($1); exit}' "${TMP_META}")"
+    if [[ -n "${GH_SHA}" ]] && download_file "${FALLBACK_URL}" "${TMP_BIN}" && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${GH_SHA}"; then
+      echo "Downloaded and verified from GitHub Releases."
+      DOWNLOADED="true"
+    fi
+  fi
+fi
+
+if [[ "${DOWNLOADED}" != "true" ]]; then
+  echo "Error: failed to download and verify ${BIN_NAME} binary." >&2
+  echo "Tip: place ${BIN_NAME} in the controller's pharos-data/agents/ folder or publish a GitHub Release with checksums.txt." >&2
   exit 1
 fi
 
@@ -184,11 +241,14 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
 fi
 
+if [[ -f "${INSTALL_DIR}/pharos-agent" ]]; then
+  cp -f "${INSTALL_DIR}/pharos-agent" "${INSTALL_DIR}/pharos-agent.bak"
+fi
 install -m 0755 "${TMP_BIN}" "${INSTALL_DIR}/pharos-agent"
 
 cat > "${INSTALL_DIR}/config.yml" <<EOF
 server:
-  host: ${HOST}
+  host: "${HOST}"
   port: ${PORT}
   tls: ${TLS}
 

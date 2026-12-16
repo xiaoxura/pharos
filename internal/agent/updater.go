@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -115,36 +118,101 @@ func isTrustedGitHubDownloadURL(raw string) bool {
 	return h == "github.com" || strings.HasSuffix(h, ".githubusercontent.com")
 }
 
-func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVersion, expectedSHA string) {
-	client := &http.Client{Timeout: 15 * time.Second}
+func newUpdateHTTPClient(timeout time.Duration, requireHTTPS bool) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if requireHTTPS && req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect to non-HTTPS URL: %s", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
 
+func isValidSHA256Hex(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseChecksumForAsset(r io.Reader, assetName string) string {
+	sc := bufio.NewScanner(io.LimitReader(r, 64<<10))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		hash := strings.TrimSpace(fields[0])
+		name := strings.TrimPrefix(strings.TrimSpace(fields[1]), "*")
+		if name == assetName && isValidSHA256Hex(hash) {
+			return strings.ToLower(hash)
+		}
+	}
+	return ""
+}
+
+func fetchGitHubAssetSHA256(ctx context.Context, client *http.Client, checksumsURL, assetName string) string {
+	if !isTrustedGitHubDownloadURL(checksumsURL) {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "pharos-agent/"+version.Version)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	return parseChecksumForAsset(resp.Body, assetName)
+}
+
+func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVersion, expectedSHA string) {
 	// 1. Prefer controller-hosted agent binary only over TLS (or loopback in local dev) to prevent HTTP MITM binary tampering.
 	if r.cfg.Server.TLS || isLoopbackHost(r.cfg.Server.Host) {
 		latestURL := fmt.Sprintf("%s/api/agent/latest?os=%s&arch=%s", r.httpBaseURL(), runtime.GOOS, runtime.GOARCH)
 		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil); err == nil {
-			if resp, err := client.Do(req); err == nil {
+			ctrlClient := newUpdateHTTPClient(15*time.Second, r.cfg.Server.TLS)
+			if resp, err := ctrlClient.Do(req); err == nil {
 				var info controllerLatestResp
 				errDec := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&info)
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusOK && errDec == nil && info.Available &&
 					strings.HasPrefix(info.DownloadPath, "/downloads/") &&
 					!strings.Contains(info.DownloadPath, "..") &&
-					len(strings.TrimSpace(info.SHA256)) == 64 &&
+					isValidSHA256Hex(info.SHA256) &&
 					isNewerVersion(info.Version, version.Version) {
-					return r.httpBaseURL() + info.DownloadPath, info.Version, info.SHA256
+					return r.httpBaseURL() + info.DownloadPath, info.Version, strings.ToLower(strings.TrimSpace(info.SHA256))
 				}
 			}
 		}
 	}
 
-	// 2. Fallback to GitHub Releases over HTTPS.
+	// 2. Fallback to GitHub Releases over HTTPS with mandatory checksums.txt verification.
+	ghClient := newUpdateHTTPClient(15*time.Second, true)
 	ghURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", defaultGitHubRepo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghURL, nil)
 	if err != nil {
 		return "", "", ""
 	}
 	req.Header.Set("User-Agent", "pharos-agent/"+version.Version)
-	resp, err := client.Do(req)
+	resp, err := ghClient.Do(req)
 	if err != nil {
 		return "", "", ""
 	}
@@ -168,15 +236,76 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 	}
 
 	wantAsset := fmt.Sprintf("pharos-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
+	var assetURL, checksumsURL string
 	for _, a := range rel.Assets {
 		if a.Name == wantAsset && isTrustedGitHubDownloadURL(a.BrowserDownloadURL) {
-			return a.BrowserDownloadURL, strings.TrimPrefix(rel.TagName, "v"), ""
+			assetURL = a.BrowserDownloadURL
+		}
+		if a.Name == "checksums.txt" && isTrustedGitHubDownloadURL(a.BrowserDownloadURL) {
+			checksumsURL = a.BrowserDownloadURL
 		}
 	}
-	return "", "", ""
+	if assetURL == "" || checksumsURL == "" {
+		return "", "", ""
+	}
+	sha := fetchGitHubAssetSHA256(ctx, ghClient, checksumsURL, wantAsset)
+	if !isValidSHA256Hex(sha) {
+		return "", "", ""
+	}
+	return assetURL, strings.TrimPrefix(rel.TagName, "v"), sha
+}
+
+func copyExecutableFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func verifyBinaryHealth(ctx context.Context, binPath string) error {
+	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(hctx, binPath, "--version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("new binary health check failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, logger *slog.Logger) error {
+	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
+	if !isValidSHA256Hex(expectedSHA) {
+		return errors.New("refusing update without valid sha256 checksum")
+	}
+	parsedURL, err := url.Parse(downloadURL)
+	if err != nil {
+		return fmt.Errorf("invalid update url: %w", err)
+	}
+	if parsedURL.Scheme != "https" && !isLoopbackHost(parsedURL.Hostname()) {
+		return fmt.Errorf("refusing non-HTTPS update url: %s", parsedURL.Scheme)
+	}
+
 	exePath, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
@@ -194,7 +323,7 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	}
 	req.Header.Set("User-Agent", "pharos-agent/"+version.Version)
 
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := newUpdateHTTPClient(2*time.Minute, parsedURL.Scheme == "https")
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download update: %w", err)
@@ -227,6 +356,10 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 		_ = tmpFile.Close()
 		return err
 	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
@@ -246,11 +379,18 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 		return fmt.Errorf("downloaded file is not a valid ELF binary")
 	}
 
-	if expectedSHA != "" {
-		gotSHA := hex.EncodeToString(hasher.Sum(nil))
-		if !strings.EqualFold(gotSHA, strings.TrimSpace(expectedSHA)) {
-			return fmt.Errorf("sha256 mismatch: expected %s got %s", expectedSHA, gotSHA)
-		}
+	gotSHA := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(gotSHA, expectedSHA) {
+		return fmt.Errorf("sha256 mismatch: expected %s got %s", expectedSHA, gotSHA)
+	}
+
+	if err := verifyBinaryHealth(dlCtx, tmpPath); err != nil {
+		return err
+	}
+
+	backupPath := exePath + ".bak"
+	if err := copyExecutableFile(exePath, backupPath); err != nil {
+		return fmt.Errorf("backup current binary: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, exePath); err != nil {
@@ -258,7 +398,16 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	}
 
 	logger.Info("agent binary updated, restarting in place", "path", exePath)
-	return reexecSelf(exePath)
+	if err := reexecSelf(exePath); err != nil {
+		// Roll back to previous working binary if exec fails.
+		if rbErr := os.Rename(backupPath, exePath); rbErr != nil {
+			logger.Error("agent update rollback failed", "exec_err", err, "rollback_err", rbErr)
+		} else {
+			logger.Warn("agent reexec failed, rolled back binary", "err", err)
+		}
+		return fmt.Errorf("reexec updated binary: %w", err)
+	}
+	return nil
 }
 
 // isNewerVersion compares simple dot-separated semver strings (e.g. "v0.2.0" > "0.1.0").
