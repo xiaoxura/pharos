@@ -13,6 +13,22 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+config.yml
 
 # Logs
 *.log
+
+# Go build & runtime artifacts
+/pharos
+/bin/
+/dist/
+pharos-data/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.tsbuildinfo

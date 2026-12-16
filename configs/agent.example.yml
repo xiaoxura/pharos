@@ -1,0 +1,12 @@
+# Pharos Agent 最小启动配置
+server:
+  host: 127.0.0.1
+  port: 28080
+  tls: false
+
+agent:
+  id: ""
+  token: ""
+
+report:
+  interval_sec: 2

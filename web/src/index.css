@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Maple Mono NF CN";
+  src:
+    local("Maple Mono NF CN"),
+    local("MapleMono-NF-CN-Regular"),
+    url("/fonts/MapleMono-NF-CN-Regular.woff") format("woff");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Maple Mono NF CN";
+  src:
+    local("Maple Mono NF CN SemiBold"),
+    local("MapleMono-NF-CN-SemiBold"),
+    url("/fonts/MapleMono-NF-CN-SemiBold.woff") format("woff");
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+    background-color: #fafafa;
+    color: #18181b;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

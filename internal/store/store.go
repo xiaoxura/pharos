@@ -1,0 +1,781 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+	_ "modernc.org/sqlite"
+
+	"github.com/xiaoxura/pharos/internal/model"
+)
+
+var (
+	ErrAlreadyInitialized = errors.New("system already initialized")
+	ErrInvalidCredentials = errors.New("invalid username or password")
+	ErrNotFound           = errors.New("not found")
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+type SiteSettings struct {
+	SiteName      string `json:"site_name"`
+	PublicView    bool   `json:"public_view"`
+	RetentionDays int    `json:"retention_days"`
+}
+
+func Open(dbPath string) (*Store, error) {
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
+	}
+	// Single writer connection prevents SQLITE_BUSY under concurrent agent updates.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode = WAL;",
+		"PRAGMA synchronous = NORMAL;",
+		"PRAGMA foreign_keys = ON;",
+		"PRAGMA busy_timeout = 5000;",
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("exec pragma %q: %w", p, err)
+		}
+	}
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	schema := `
+CREATE TABLE IF NOT EXISTS users (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	username TEXT NOT NULL UNIQUE,
+	password_hash TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+	token TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL,
+	created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	group_name TEXT NOT NULL DEFAULT '',
+	region TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
+	token TEXT NOT NULL,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	host_info_json TEXT NOT NULL DEFAULT '',
+	last_seen_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS metrics (
+	node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+	ts INTEGER NOT NULL,
+	cpu_percent REAL NOT NULL,
+	mem_used INTEGER NOT NULL,
+	mem_total INTEGER NOT NULL,
+	mem_percent REAL NOT NULL,
+	swap_used INTEGER NOT NULL,
+	swap_total INTEGER NOT NULL,
+	disk_used INTEGER NOT NULL,
+	disk_total INTEGER NOT NULL,
+	disk_percent REAL NOT NULL,
+	load1 REAL NOT NULL,
+	load5 REAL NOT NULL,
+	load15 REAL NOT NULL,
+	net_in_speed INTEGER NOT NULL,
+	net_out_speed INTEGER NOT NULL,
+	net_in_total INTEGER NOT NULL,
+	net_out_total INTEGER NOT NULL,
+	uptime INTEGER NOT NULL,
+	process_count INTEGER NOT NULL,
+	tcp_conn_count INTEGER NOT NULL,
+	udp_conn_count INTEGER NOT NULL,
+	PRIMARY KEY (node_id, ts)
+);
+`
+	if _, err := s.db.Exec(schema); err != nil {
+		return fmt.Errorf("migrate schema: %w", err)
+	}
+
+	defaults := map[string]string{
+		"site_name":      "Pharos",
+		"public_view":    "true",
+		"retention_days": "7",
+	}
+	for k, v := range defaults {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
+			return fmt.Errorf("seed setting %s: %w", k, err)
+		}
+	}
+	return s.ensureNodeColumns()
+}
+
+func (s *Store) ensureNodeColumns() error {
+	rows, err := s.db.Query(`PRAGMA table_info(nodes)`)
+	if err != nil {
+		return fmt.Errorf("inspect nodes table: %w", err)
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	rows.Close()
+
+	migrations := []struct {
+		col string
+		ddl string
+	}{
+		{"traffic_limit", "ALTER TABLE nodes ADD COLUMN traffic_limit INTEGER NOT NULL DEFAULT 0"},
+		{"traffic_mode", "ALTER TABLE nodes ADD COLUMN traffic_mode TEXT NOT NULL DEFAULT 'both'"},
+		{"traffic_reset_day", "ALTER TABLE nodes ADD COLUMN traffic_reset_day INTEGER NOT NULL DEFAULT 1"},
+		{"traffic_cycle_start", "ALTER TABLE nodes ADD COLUMN traffic_cycle_start INTEGER NOT NULL DEFAULT 0"},
+		{"traffic_used_in", "ALTER TABLE nodes ADD COLUMN traffic_used_in INTEGER NOT NULL DEFAULT 0"},
+		{"traffic_used_out", "ALTER TABLE nodes ADD COLUMN traffic_used_out INTEGER NOT NULL DEFAULT 0"},
+		{"traffic_offset", "ALTER TABLE nodes ADD COLUMN traffic_offset INTEGER NOT NULL DEFAULT 0"},
+		{"last_raw_net_in", "ALTER TABLE nodes ADD COLUMN last_raw_net_in INTEGER NOT NULL DEFAULT 0"},
+		{"last_raw_net_out", "ALTER TABLE nodes ADD COLUMN last_raw_net_out INTEGER NOT NULL DEFAULT 0"},
+	}
+
+	for _, m := range migrations {
+		if !existing[m.col] {
+			if _, err := s.db.Exec(m.ddl); err != nil {
+				return fmt.Errorf("add column %s: %w", m.col, err)
+			}
+		}
+	}
+	return nil
+}
+
+// IsInitialized returns true once at least one admin user exists.
+func (s *Store) IsInitialized(ctx context.Context) (bool, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// SetupAdmin creates the very first administrator account atomically.
+func (s *Store) SetupAdmin(ctx context.Context, username, password, siteName string) (int64, error) {
+	username = strings.TrimSpace(username)
+	if len(username) < 2 || len(username) > 64 {
+		return 0, errors.New("username must be 2 to 64 characters")
+	}
+	if len(password) < 6 {
+		return 0, errors.New("password must be at least 6 characters")
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return 0, fmt.Errorf("hash password: %w", err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		return 0, ErrAlreadyInitialized
+	}
+
+	now := time.Now().Unix()
+	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`, username, string(hash), now)
+	if err != nil {
+		return 0, err
+	}
+	userID, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+
+	if name := strings.TrimSpace(siteName); name != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO settings (key, value) VALUES ('site_name', ?)`, name); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return userID, nil
+}
+
+func (s *Store) Authenticate(ctx context.Context, username, password string) (int64, string, error) {
+	var id int64
+	var name, hash string
+	err := s.db.QueryRowContext(ctx, `SELECT id, username, password_hash FROM users WHERE username = ?`, strings.TrimSpace(username)).Scan(&id, &name, &hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrInvalidCredentials
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
+		return 0, "", ErrInvalidCredentials
+	}
+	return id, name, nil
+}
+
+func (s *Store) CreateSession(ctx context.Context, userID int64, ttl time.Duration) (string, time.Time, error) {
+	token, err := randomHex(32)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	now := time.Now()
+	expires := now.Add(ttl)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`, token, userID, expires.Unix(), now.Unix())
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expires, nil
+}
+
+func (s *Store) ValidateSession(ctx context.Context, token string) (int64, string, bool, error) {
+	if token == "" {
+		return 0, "", false, nil
+	}
+	var userID int64
+	var username string
+	var expiresAt int64
+	err := s.db.QueryRowContext(ctx, `
+SELECT s.user_id, u.username, s.expires_at
+FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.token = ?`, token).Scan(&userID, &username, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	if err != nil {
+		return 0, "", false, err
+	}
+	if time.Now().Unix() > expiresAt {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token = ?`, token)
+		return 0, "", false, nil
+	}
+	return userID, username, true, nil
+}
+
+func (s *Store) DeleteSession(ctx context.Context, token string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token = ?`, token)
+	return err
+}
+
+func (s *Store) PruneExpiredSessions(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, time.Now().Unix())
+	return err
+}
+
+func (s *Store) GetSettings(ctx context.Context) (SiteSettings, error) {
+	cfg := SiteSettings{
+		SiteName:      "Pharos",
+		PublicView:    true,
+		RetentionDays: 7,
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
+	if err != nil {
+		return cfg, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return cfg, err
+		}
+		switch k {
+		case "site_name":
+			if v != "" {
+				cfg.SiteName = v
+			}
+		case "public_view":
+			cfg.PublicView = v == "true"
+		case "retention_days":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				cfg.RetentionDays = n
+			}
+		}
+	}
+	return cfg, rows.Err()
+}
+
+func (s *Store) UpdateSettings(ctx context.Context, cfg SiteSettings) error {
+	if strings.TrimSpace(cfg.SiteName) == "" {
+		cfg.SiteName = "Pharos"
+	}
+	if cfg.RetentionDays < 1 {
+		cfg.RetentionDays = 1
+	}
+	if cfg.RetentionDays > 365 {
+		cfg.RetentionDays = 365
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	pairs := map[string]string{
+		"site_name":      strings.TrimSpace(cfg.SiteName),
+		"public_view":    strconv.FormatBool(cfg.PublicView),
+		"retention_days": strconv.Itoa(cfg.RetentionDays),
+	}
+	for k, v := range pairs {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type NodeUpsertInput struct {
+	Name               string
+	GroupName          string
+	Region             string
+	Note               string
+	SortOrder          int
+	Traffic            model.TrafficConfig
+	CalibrateUsedBytes *uint64
+	ResetCycleUsage    bool
+}
+
+func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return model.Node{}, errors.New("node name is required")
+	}
+	id, err := randomHex(6)
+	if err != nil {
+		return model.Node{}, err
+	}
+	token, err := randomHex(24)
+	if err != nil {
+		return model.Node{}, err
+	}
+	now := time.Now()
+	ts := now.Unix()
+	mode := NormalizeTrafficMode(in.Traffic.Mode)
+	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
+	cycleStart, _ := CycleBounds(now, resetDay)
+
+	var offset int64
+	if in.CalibrateUsedBytes != nil {
+		offset = int64(*in.CalibrateUsedBytes)
+	}
+
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO nodes (
+	id, name, group_name, region, note, token, sort_order,
+	host_info_json, last_seen_at, created_at, updated_at,
+	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out
+) VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0)`,
+		id, name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), strings.TrimSpace(in.Note),
+		token, in.SortOrder, ts, ts,
+		in.Traffic.LimitBytes, mode, resetDay, cycleStart.Unix(), offset,
+	)
+	if err != nil {
+		return model.Node{}, err
+	}
+	return s.GetNode(ctx, id, true)
+}
+
+func (s *Store) UpdateNode(ctx context.Context, id string, in NodeUpsertInput) (model.Node, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return model.Node{}, errors.New("node name is required")
+	}
+
+	cur, err := s.GetTrafficState(ctx, id)
+	if err != nil {
+		return model.Node{}, err
+	}
+
+	now := time.Now()
+	mode := NormalizeTrafficMode(in.Traffic.Mode)
+	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
+	cycleStart, _ := CycleBounds(now, resetDay)
+
+	cur.LimitBytes = in.Traffic.LimitBytes
+	cur.Mode = mode
+	cur.ResetDay = resetDay
+	if cur.CycleStart == 0 || cur.CycleStart < cycleStart.Unix() {
+		cur.CycleStart = cycleStart.Unix()
+		cur.UsedIn = 0
+		cur.UsedOut = 0
+		cur.OffsetBytes = 0
+	}
+	if in.ResetCycleUsage {
+		cur.CycleStart = cycleStart.Unix()
+		cur.UsedIn = 0
+		cur.UsedOut = 0
+		cur.OffsetBytes = 0
+	}
+	if in.CalibrateUsedBytes != nil {
+		raw := int64(RawUsedForMode(mode, cur.UsedIn, cur.UsedOut))
+		cur.OffsetBytes = int64(*in.CalibrateUsedBytes) - raw
+	}
+
+	res, err := s.db.ExecContext(ctx, `
+UPDATE nodes
+SET name = ?, group_name = ?, region = ?, note = ?, sort_order = ?, updated_at = ?,
+	traffic_limit = ?, traffic_mode = ?, traffic_reset_day = ?, traffic_cycle_start = ?,
+	traffic_used_in = ?, traffic_used_out = ?, traffic_offset = ?
+WHERE id = ?`,
+		name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), strings.TrimSpace(in.Note),
+		in.SortOrder, now.Unix(),
+		cur.LimitBytes, cur.Mode, cur.ResetDay, cur.CycleStart,
+		cur.UsedIn, cur.UsedOut, cur.OffsetBytes, id,
+	)
+	if err != nil {
+		return model.Node{}, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return model.Node{}, ErrNotFound
+	}
+	return s.GetNode(ctx, id, true)
+}
+
+func (s *Store) GetTrafficState(ctx context.Context, id string) (TrafficState, error) {
+	var ts TrafficState
+	err := s.db.QueryRowContext(ctx, `
+SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out
+FROM nodes WHERE id = ?`, id).Scan(
+		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
+		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TrafficState{}, ErrNotFound
+	}
+	return ts, err
+}
+
+func (s *Store) SaveTrafficState(ctx context.Context, id string, ts TrafficState) error {
+	_, err := s.db.ExecContext(ctx, `
+UPDATE nodes
+SET traffic_cycle_start = ?, traffic_used_in = ?, traffic_used_out = ?,
+	traffic_offset = ?, last_raw_net_in = ?, last_raw_net_out = ?
+WHERE id = ?`,
+		ts.CycleStart, ts.UsedIn, ts.UsedOut, ts.OffsetBytes, ts.LastRawIn, ts.LastRawOut, id,
+	)
+	return err
+}
+
+func (s *Store) RotateNodeToken(ctx context.Context, id string) (string, error) {
+	token, err := randomHex(24)
+	if err != nil {
+		return "", err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE nodes SET token = ?, updated_at = ? WHERE id = ?`, token, time.Now().Unix(), id)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", ErrNotFound
+	}
+	return token, nil
+}
+
+func (s *Store) DeleteNode(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) GetNode(ctx context.Context, id string, includeToken bool) (model.Node, error) {
+	var n model.Node
+	var hostJSON string
+	var lastSeen, createdAt, updatedAt int64
+	var ts TrafficState
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, name, group_name, region, note, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
+	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out
+FROM nodes WHERE id = ?`, id).Scan(
+		&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Note, &n.Token, &n.SortOrder,
+		&hostJSON, &lastSeen, &createdAt, &updatedAt,
+		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
+		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Node{}, ErrNotFound
+	}
+	if err != nil {
+		return model.Node{}, err
+	}
+	if !includeToken {
+		n.Token = ""
+	}
+	if hostJSON != "" {
+		var hi model.HostInfo
+		if err := json.Unmarshal([]byte(hostJSON), &hi); err == nil {
+			n.HostInfo = &hi
+		}
+	}
+	if lastSeen > 0 {
+		t := time.Unix(lastSeen, 0).UTC()
+		n.LastSeenAt = &t
+	}
+	n.Traffic = ts.ToStats(time.Now())
+	n.CreatedAt = time.Unix(createdAt, 0).UTC()
+	n.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+	return n, nil
+}
+
+func (s *Store) ListNodes(ctx context.Context, includeToken bool) ([]model.Node, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, name, group_name, region, note, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
+	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out
+FROM nodes
+ORDER BY sort_order ASC, created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	now := time.Now()
+	var list []model.Node
+	for rows.Next() {
+		var n model.Node
+		var hostJSON string
+		var lastSeen, createdAt, updatedAt int64
+		var ts TrafficState
+		if err := rows.Scan(
+			&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Note, &n.Token, &n.SortOrder,
+			&hostJSON, &lastSeen, &createdAt, &updatedAt,
+			&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
+			&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
+		); err != nil {
+			return nil, err
+		}
+		if !includeToken {
+			n.Token = ""
+		}
+		if hostJSON != "" {
+			var hi model.HostInfo
+			if err := json.Unmarshal([]byte(hostJSON), &hi); err == nil {
+				n.HostInfo = &hi
+			}
+		}
+		if lastSeen > 0 {
+			t := time.Unix(lastSeen, 0).UTC()
+			n.LastSeenAt = &t
+		}
+		n.Traffic = ts.ToStats(now)
+		n.CreatedAt = time.Unix(createdAt, 0).UTC()
+		n.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+		list = append(list, n)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) VerifyAgent(ctx context.Context, id, token string) (bool, error) {
+	if id == "" || token == "" {
+		return false, nil
+	}
+	var stored string
+	err := s.db.QueryRowContext(ctx, `SELECT token FROM nodes WHERE id = ?`, id).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return stored == token, nil
+}
+
+func (s *Store) UpdateNodeHostInfo(ctx context.Context, id string, info model.HostInfo) error {
+	raw, err := json.Marshal(info)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET host_info_json = ?, last_seen_at = ?, updated_at = ? WHERE id = ?`, string(raw), now, now, id)
+	return err
+}
+
+func (s *Store) TouchNodeLastSeen(ctx context.Context, id string, ts int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET last_seen_at = ? WHERE id = ?`, ts, id)
+	return err
+}
+
+func (s *Store) InsertMetric(ctx context.Context, nodeID string, m model.MetricSnapshot) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT OR REPLACE INTO metrics (
+	node_id, ts, cpu_percent, mem_used, mem_total, mem_percent,
+	swap_used, swap_total, disk_used, disk_total, disk_percent,
+	load1, load5, load15, net_in_speed, net_out_speed,
+	net_in_total, net_out_total, uptime, process_count, tcp_conn_count, udp_conn_count
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		nodeID, m.Timestamp, m.CPUPercent, m.MemUsed, m.MemTotal, m.MemPercent,
+		m.SwapUsed, m.SwapTotal, m.DiskUsed, m.DiskTotal, m.DiskPercent,
+		m.Load1, m.Load5, m.Load15, m.NetInSpeed, m.NetOutSpeed,
+		m.NetInTotal, m.NetOutTotal, m.Uptime, m.ProcessCount, m.TCPConnCount, m.UDPConnCount,
+	)
+	return err
+}
+
+func (s *Store) LatestMetric(ctx context.Context, nodeID string) (*model.MetricSnapshot, error) {
+	var m model.MetricSnapshot
+	err := s.db.QueryRowContext(ctx, `
+SELECT ts, cpu_percent, mem_used, mem_total, mem_percent,
+	swap_used, swap_total, disk_used, disk_total, disk_percent,
+	load1, load5, load15, net_in_speed, net_out_speed,
+	net_in_total, net_out_total, uptime, process_count, tcp_conn_count, udp_conn_count
+FROM metrics
+WHERE node_id = ?
+ORDER BY ts DESC
+LIMIT 1`, nodeID).Scan(
+		&m.Timestamp, &m.CPUPercent, &m.MemUsed, &m.MemTotal, &m.MemPercent,
+		&m.SwapUsed, &m.SwapTotal, &m.DiskUsed, &m.DiskTotal, &m.DiskPercent,
+		&m.Load1, &m.Load5, &m.Load15, &m.NetInSpeed, &m.NetOutSpeed,
+		&m.NetInTotal, &m.NetOutTotal, &m.Uptime, &m.ProcessCount, &m.TCPConnCount, &m.UDPConnCount,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// QueryMetrics returns historical metrics for a node since fromUnix, automatically
+// downsampling into buckets of bucketSec seconds when bucketSec > 1.
+func (s *Store) QueryMetrics(ctx context.Context, nodeID string, fromUnix int64, bucketSec int64) ([]model.MetricSnapshot, error) {
+	var rows *sql.Rows
+	var err error
+
+	if bucketSec <= 1 {
+		rows, err = s.db.QueryContext(ctx, `
+SELECT ts, cpu_percent, mem_used, mem_total, mem_percent,
+	swap_used, swap_total, disk_used, disk_total, disk_percent,
+	load1, load5, load15, net_in_speed, net_out_speed,
+	net_in_total, net_out_total, uptime, process_count, tcp_conn_count, udp_conn_count
+FROM metrics
+WHERE node_id = ? AND ts >= ?
+ORDER BY ts ASC`, nodeID, fromUnix)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `
+SELECT
+	(ts / ?) * ? AS bucket_ts,
+	AVG(cpu_percent),
+	CAST(AVG(mem_used) AS INTEGER),
+	MAX(mem_total),
+	AVG(mem_percent),
+	CAST(AVG(swap_used) AS INTEGER),
+	MAX(swap_total),
+	CAST(AVG(disk_used) AS INTEGER),
+	MAX(disk_total),
+	AVG(disk_percent),
+	AVG(load1),
+	AVG(load5),
+	AVG(load15),
+	CAST(AVG(net_in_speed) AS INTEGER),
+	CAST(AVG(net_out_speed) AS INTEGER),
+	MAX(net_in_total),
+	MAX(net_out_total),
+	MAX(uptime),
+	CAST(AVG(process_count) AS INTEGER),
+	CAST(AVG(tcp_conn_count) AS INTEGER),
+	CAST(AVG(udp_conn_count) AS INTEGER)
+FROM metrics
+WHERE node_id = ? AND ts >= ?
+GROUP BY bucket_ts
+ORDER BY bucket_ts ASC`, bucketSec, bucketSec, nodeID, fromUnix)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make([]model.MetricSnapshot, 0, 128)
+	for rows.Next() {
+		var m model.MetricSnapshot
+		if err := rows.Scan(
+			&m.Timestamp, &m.CPUPercent, &m.MemUsed, &m.MemTotal, &m.MemPercent,
+			&m.SwapUsed, &m.SwapTotal, &m.DiskUsed, &m.DiskTotal, &m.DiskPercent,
+			&m.Load1, &m.Load5, &m.Load15, &m.NetInSpeed, &m.NetOutSpeed,
+			&m.NetInTotal, &m.NetOutTotal, &m.Uptime, &m.ProcessCount, &m.TCPConnCount, &m.UDPConnCount,
+		); err != nil {
+			return nil, err
+		}
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) PruneOldMetrics(ctx context.Context, cutoffUnix int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM metrics WHERE ts < ?`, cutoffUnix)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func randomHex(nBytes int) (string, error) {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
