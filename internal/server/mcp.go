@@ -1561,9 +1561,32 @@ func parseExpiresAtInput(raw string) (int64, error) {
 	return 0, fmt.Errorf("invalid expires_at %q (expected YYYY-MM-DD, RFC3339, or Unix seconds)", raw)
 }
 
+func isSafeShellWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		isSafePunct := c == '.' || c == '_' || c == ':' || c == '/' || c == '-'
+		if !isAlpha && !isDigit && !isSafePunct {
+			return false
+		}
+	}
+	return true
+}
+
+func shellQuoteArg(s string) string {
+	if isSafeShellWord(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func buildDeploySnippets(baseURL string, node model.Node) map[string]string {
-	cleanURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if norm, err := store.NormalizePublicURL(cleanURL); err == nil && norm != "" {
+	cleanURL := "http://127.0.0.1:28080"
+	if norm, err := store.NormalizePublicURL(strings.TrimSpace(baseURL)); err == nil && norm != "" {
 		cleanURL = norm
 	}
 
@@ -1586,10 +1609,11 @@ func buildDeploySnippets(baseURL string, node model.Node) map[string]string {
 	if tls {
 		tlsFlag = " --tls"
 	}
-	installCmd := fmt.Sprintf("curl -fsSL %s/install-agent.sh | sudo bash -s -- --host %s --port %d%s --id %s --token %s",
-		cleanURL, host, port, tlsFlag, node.ID, node.Token)
+	scriptURL := cleanURL + "/install-agent.sh"
+	installCmd := fmt.Sprintf("curl -fsSL %s | sudo bash -s -- --host %s --port %d%s --id %s --token %s",
+		shellQuoteArg(scriptURL), shellQuoteArg(host), port, tlsFlag, shellQuoteArg(node.ID), shellQuoteArg(node.Token))
 	manualCmd := fmt.Sprintf("./pharos-agent --host %s --port %d%s --id %s --token %s",
-		host, port, tlsFlag, node.ID, node.Token)
+		shellQuoteArg(host), port, tlsFlag, shellQuoteArg(node.ID), shellQuoteArg(node.Token))
 
 	configYML := fmt.Sprintf(`server:
   host: %q
@@ -1817,7 +1841,13 @@ func (s *Server) mcpGetNodeDeployCommand(ctx context.Context, rawArgs json.RawMe
 		return nil, err
 	}
 	targetURL := strings.TrimSpace(args.ServerURL)
-	if targetURL == "" {
+	if targetURL != "" {
+		norm, err := store.NormalizePublicURL(targetURL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid server_url: %w", err)
+		}
+		targetURL = norm
+	} else {
 		targetURL = baseURL
 	}
 	return map[string]any{

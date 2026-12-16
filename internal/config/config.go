@@ -11,8 +11,10 @@ import (
 
 type ServerConfig struct {
 	Server struct {
-		Host string `yaml:"host"`
-		Port int    `yaml:"port"`
+		Host           string   `yaml:"host"`
+		Port           int      `yaml:"port"`
+		TrustedProxies []string `yaml:"trusted_proxies"`
+		SetupToken     string   `yaml:"setup_token"`
 	} `yaml:"server"`
 	TLS struct {
 		CertFile   string `yaml:"cert_file"`

@@ -129,6 +129,7 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 
 	// Deduplicate TLS cert expiry alerts per target (pick the lowest days left, keeping
 	// the existing firing alert's node_id if one is already active so alerts never flap across nodes).
+	tlsUnreachableTargets := make(map[string]bool)
 	if cfg.AlertTLSDays > 0 && len(tlsStats) > 0 {
 		existingTLSNode := make(map[string]string)
 		for _, a := range active {
@@ -143,6 +144,13 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 			if _, exists := nodeByID[st.NodeID]; !exists {
 				continue
 			}
+			if !st.HasCert {
+				if _, hasValid := bestByTarget[st.TargetID]; !hasValid {
+					tlsUnreachableTargets[st.TargetID] = true
+				}
+				continue
+			}
+			delete(tlsUnreachableTargets, st.TargetID)
 			prev, ok := bestByTarget[st.TargetID]
 			if !ok || st.DaysLeft < prev.DaysLeft {
 				bestByTarget[st.TargetID] = st
@@ -158,11 +166,18 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 				if prevNode, ok := existingTLSNode[targetID]; ok {
 					ownerNodeID = prevNode
 				}
+				title := fmt.Sprintf("TLS 证书临期：%s", st.TargetName)
+				msg := fmt.Sprintf("目标「%s」（%s）证书剩余 %.0f 天（阈值 %d 天）", st.TargetName, st.Target, st.DaysLeft, cfg.AlertTLSDays)
+				if st.DaysLeft <= 0 {
+					sev = "critical"
+					title = fmt.Sprintf("TLS 证书已过期：%s", st.TargetName)
+					msg = fmt.Sprintf("目标「%s」（%s）证书已过期（剩余 %.1f 天）", st.TargetName, st.Target, st.DaysLeft)
+				}
 				rawBreaching[ownerNodeID+"|tls:"+targetID] = alertCondition{
 					Kind:      "tls:" + targetID,
 					Severity:  sev,
-					Title:     fmt.Sprintf("TLS 证书临期：%s", st.TargetName),
-					Message:   fmt.Sprintf("目标「%s」（%s）证书剩余 %.0f 天（阈值 %d 天）", st.TargetName, st.Target, st.DaysLeft, cfg.AlertTLSDays),
+					Title:     title,
+					Message:   msg,
 					Value:     st.DaysLeft,
 					Threshold: float64(cfg.AlertTLSDays),
 				}
@@ -213,6 +228,10 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 		}
 		// When a node is offline, do not falsely resolve live metric alerts (cpu/mem/disk/temp).
 		if offlineNodes[a.NodeID] && isLiveMetricAlertKind(a.Kind) {
+			continue
+		}
+		// Do not falsely resolve an active TLS cert alert while the target is failing TLS handshakes.
+		if strings.HasPrefix(a.Kind, "tls:") && tlsUnreachableTargets[strings.TrimPrefix(a.Kind, "tls:")] {
 			continue
 		}
 		if err := s.store.ResolveAlert(ctx, a.ID, now.Unix()); err != nil {
@@ -461,13 +480,13 @@ func postWebhook(ctx context.Context, endpoint, kind string, payload notifyPaylo
 	defer cancel()
 	req, err := http.NewRequestWithContext(nctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redactURLError("webhook request failed", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "pharos-alert")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return redactURLError("webhook request failed", err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
@@ -493,17 +512,12 @@ func postTelegram(ctx context.Context, token, chatID string, payload notifyPaylo
 	defer cancel()
 	req, err := http.NewRequestWithContext(nctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return redactURLError("telegram request failed", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		// Unwrap *url.Error so the bot token embedded in endpoint is never leaked into logs.
-		var ue *url.Error
-		if errors.As(err, &ue) && ue.Err != nil {
-			return fmt.Errorf("telegram request failed: %w", ue.Err)
-		}
-		return errors.New("telegram request failed")
+		return redactURLError("telegram request failed", err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -511,4 +525,14 @@ func postTelegram(ctx context.Context, token, chatID string, payload notifyPaylo
 		return fmt.Errorf("telegram returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// redactURLError strips embedded URLs (which often contain webhook secrets or bot tokens)
+// from *url.Error before errors are logged or surfaced.
+func redactURLError(prefix string, err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return fmt.Errorf("%s: %w", prefix, ue.Err)
+	}
+	return errors.New(prefix)
 }

@@ -22,19 +22,19 @@ func (s *Server) prometheusAuth(r *http.Request) (allowed bool, authed bool) {
 	if _, _, ok := s.currentSession(r); ok {
 		return true, true
 	}
+	cfg, cfgErr := s.store.GetSettings(r.Context())
 	token := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(token), "bearer ") {
 		token = strings.TrimSpace(token[7:])
 	} else {
 		token = strings.TrimSpace(r.Header.Get("X-API-Key"))
 	}
-	if token != "" {
+	if token != "" && cfgErr == nil && cfg.MCPEnabled {
 		if _, ok, err := s.store.VerifyMCPToken(r.Context(), token); err == nil && ok {
 			return true, true
 		}
 	}
-	cfg, err := s.store.GetSettings(r.Context())
-	if err == nil && cfg.PublicView {
+	if cfgErr == nil && cfg.PublicView {
 		return true, false
 	}
 	return false, false

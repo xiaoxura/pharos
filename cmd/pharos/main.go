@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -115,8 +117,27 @@ func runServer(args []string) error {
 	exeDir, _ := config.ExecutableDir()
 	srv.SetAgentAssetDirs(paths.Agents, exeDir)
 	srv.SetBackupDir(paths.Backups)
+	srv.SetTrustedProxies(cfg.Server.TrustedProxies)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	init, _ := st.IsInitialized(ctx)
+	if !init {
+		setupToken := strings.TrimSpace(os.Getenv("PHAROS_SETUP_TOKEN"))
+		if setupToken == "" {
+			setupToken = strings.TrimSpace(cfg.Server.SetupToken)
+		}
+		if setupToken == "" && !isLoopbackListenHost(cfg.Server.Host) {
+			b := make([]byte, 12)
+			if _, err := rand.Read(b); err == nil {
+				setupToken = hex.EncodeToString(b)
+			}
+		}
+		if setupToken != "" {
+			srv.SetSetupToken(setupToken)
+			logger.Warn("first-run setup protection enabled; use this one-time setup token in the web setup wizard", "setup_token", setupToken)
+		}
+	}
 
 	srv.StartBackground(ctx)
 
@@ -129,7 +150,6 @@ func runServer(args []string) error {
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	init, _ := st.IsInitialized(ctx)
 	logger.Info("pharos server starting",
 		"addr", addr,
 		"data_dir", paths.Root,
@@ -309,4 +329,13 @@ func buildLogger(levelStr string, logFile string) (*slog.Logger, func()) {
 	}
 
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})), closeFn
+}
+
+func isLoopbackListenHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }

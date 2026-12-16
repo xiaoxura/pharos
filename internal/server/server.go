@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -36,19 +38,21 @@ const (
 )
 
 type Server struct {
-	store     *store.Store
-	hub       *Hub
-	logger    *slog.Logger
-	staticFS  fs.FS
-	agentsDir string
-	exeDir    string
-	backupDir    string
-	backupMu     sync.Mutex
-	alertMu      sync.Mutex
-	alertStreaks map[string]int
-	startedAt    time.Time
-	authLimit *authRateLimiter
-	mux       *http.ServeMux
+	store          *store.Store
+	hub            *Hub
+	logger         *slog.Logger
+	staticFS       fs.FS
+	agentsDir      string
+	exeDir         string
+	backupDir      string
+	trustedProxies []netip.Prefix
+	setupToken     string
+	backupMu       sync.Mutex
+	alertMu        sync.Mutex
+	alertStreaks   map[string]int
+	startedAt      time.Time
+	authLimit      *authRateLimiter
+	mux            *http.ServeMux
 }
 
 func New(st *store.Store, logger *slog.Logger, staticFS fs.FS) *Server {
@@ -73,6 +77,55 @@ func (s *Server) SetAgentAssetDirs(agentsDir, exeDir string) {
 
 func (s *Server) SetBackupDir(dir string) {
 	s.backupDir = dir
+}
+
+// SetTrustedProxies configures proxy IP/CIDR entries whose forwarding headers
+// (X-Forwarded-For, X-Real-IP, CF-Connecting-IP, X-Forwarded-Host, X-Forwarded-Proto) are trusted.
+func (s *Server) SetTrustedProxies(entries []string) {
+	var prefixes []netip.Prefix
+	for _, raw := range entries {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(v); err == nil {
+			prefixes = append(prefixes, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(v); err == nil {
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		} else if s.logger != nil {
+			s.logger.Warn("ignoring invalid trusted_proxies entry", "entry", v)
+		}
+	}
+	s.trustedProxies = prefixes
+}
+
+// SetSetupToken configures a one-time bootstrap token required for POST /api/setup.
+func (s *Server) SetSetupToken(token string) {
+	s.setupToken = strings.TrimSpace(token)
+}
+
+func (s *Server) isTrustedProxy(remoteAddr string) bool {
+	if len(s.trustedProxies) == 0 {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range s.trustedProxies {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) StartBackground(ctx context.Context) {
@@ -187,7 +240,7 @@ func (s *Server) currentSession(r *http.Request) (int64, string, bool) {
 }
 
 // verifySameOrigin rejects cross-site state-changing browser requests as defense-in-depth alongside SameSite=Lax.
-func verifySameOrigin(r *http.Request) bool {
+func (s *Server) verifySameOrigin(r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 		return true
 	}
@@ -203,17 +256,28 @@ func verifySameOrigin(r *http.Request) bool {
 		return false
 	}
 	reqHost := strings.TrimSpace(r.Host)
-	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
-		if first, _, _ := strings.Cut(xfHost, ","); strings.TrimSpace(first) != "" {
-			reqHost = strings.TrimSpace(first)
+	if s.isTrustedProxy(r.RemoteAddr) {
+		if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+			if first, _, _ := strings.Cut(xfHost, ","); strings.TrimSpace(first) != "" {
+				reqHost = strings.TrimSpace(first)
+			}
 		}
 	}
-	return strings.EqualFold(u.Host, reqHost)
+	if strings.EqualFold(u.Host, reqHost) {
+		return true
+	}
+	// Also allow the explicitly configured public_url origin when behind a reverse proxy.
+	if cfg, err := s.store.GetSettings(r.Context()); err == nil && cfg.PublicURL != "" {
+		if pu, err := url.Parse(cfg.PublicURL); err == nil && pu.Host != "" && strings.EqualFold(u.Host, pu.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !verifySameOrigin(r) {
+		if !s.verifySameOrigin(r) {
 			writeError(w, http.StatusForbidden, "cross-site request blocked")
 			return
 		}
@@ -275,6 +339,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, model.BootstrapStatus{
 		Initialized:         init,
+		SetupTokenRequired:  !init && s.setupToken != "",
 		SiteName:            cfg.SiteName,
 		SiteSubtitle:        cfg.SiteSubtitle,
 		PublicURL:           pubURL,
@@ -290,15 +355,42 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.verifySameOrigin(r) {
+		writeError(w, http.StatusForbidden, "cross-site request blocked")
+		return
+	}
+	clientIP := s.extractClientIP(r)
+	allowed, retryAfter, release := s.authLimit.TryAcquire("setup:" + clientIP)
+	if !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+		writeError(w, http.StatusTooManyRequests, "初始化尝试过于频繁，请稍后再试")
+		return
+	}
+	failed := false
+	defer func() { release(failed) }()
+
 	var req struct {
-		Username  string `json:"username"`
-		Password  string `json:"password"`
-		SiteName  string `json:"site_name"`
-		PublicURL string `json:"public_url"`
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		SiteName   string `json:"site_name"`
+		PublicURL  string `json:"public_url"`
+		SetupToken string `json:"setup_token"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
+	}
+
+	if s.setupToken != "" {
+		provided := strings.TrimSpace(req.SetupToken)
+		if provided == "" {
+			provided = strings.TrimSpace(r.Header.Get("X-Setup-Token"))
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(s.setupToken)) != 1 {
+			failed = true
+			writeError(w, http.StatusForbidden, "初始化口令不正确，请查看服务端启动日志")
+			return
+		}
 	}
 
 	userID, err := s.store.SetupAdmin(r.Context(), req.Username, req.Password, req.SiteName, req.PublicURL)
@@ -310,13 +402,14 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.authLimit.Reset("setup:" + clientIP)
 
 	tok, expires, err := s.store.CreateSession(r.Context(), userID, sessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	setSessionCookie(w, r, tok, expires)
+	s.setSessionCookie(w, r, tok, expires)
 
 	cfg, _ := s.store.GetSettings(r.Context())
 	writeJSON(w, http.StatusOK, model.BootstrapStatus{
@@ -336,7 +429,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !verifySameOrigin(r) {
+	if !s.verifySameOrigin(r) {
 		writeError(w, http.StatusForbidden, "cross-site request blocked")
 		return
 	}
@@ -350,12 +443,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := extractClientIP(r)
-	if allowed, retryAfter := s.authLimit.Allow(clientIP); !allowed {
+	clientIP := s.extractClientIP(r)
+	allowed, retryAfter, release := s.authLimit.TryAcquire(clientIP)
+	if !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
 		writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
 		return
 	}
+	failed := false
+	defer func() { release(failed) }()
 
 	var req struct {
 		Username string `json:"username"`
@@ -368,7 +464,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	userID, username, err := s.store.Authenticate(r.Context(), req.Username, req.Password)
 	if errors.Is(err, store.ErrInvalidCredentials) {
-		s.authLimit.RecordFailure(clientIP)
+		failed = true
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -376,6 +472,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "authentication failed")
 		return
 	}
+	release(false)
 	s.authLimit.Reset(clientIP)
 
 	tok, expires, err := s.store.CreateSession(r.Context(), userID, sessionTTL)
@@ -383,7 +480,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	setSessionCookie(w, r, tok, expires)
+	s.setSessionCookie(w, r, tok, expires)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
@@ -392,14 +489,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if !verifySameOrigin(r) {
+	if !s.verifySameOrigin(r) {
 		writeError(w, http.StatusForbidden, "cross-site request blocked")
 		return
 	}
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
 		_ = s.store.DeleteSession(r.Context(), c.Value)
 	}
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	secure := s.isSecureRequest(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -516,6 +613,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	send := func() bool {
+		if ok, _, _ := s.canViewDashboard(r); !ok {
+			return false
+		}
 		_, _, authed := s.currentSession(r)
 		nodes, err := s.hub.BuildOverviews(r.Context(), authed)
 		if err != nil {
@@ -867,12 +967,16 @@ func (s *Server) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	clientIP := extractClientIP(r)
-	if allowed, retryAfter := s.authLimit.Allow("acct:" + clientIP); !allowed {
+	clientIP := s.extractClientIP(r)
+	allowed, retryAfter, release := s.authLimit.TryAcquire("acct:" + clientIP)
+	if !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
 		writeError(w, http.StatusTooManyRequests, "密码校验失败次数过多，请稍后再试")
 		return
 	}
+	failed := false
+	defer func() { release(failed) }()
+
 	var req struct {
 		CurrentPassword string `json:"current_password"`
 		NewUsername     string `json:"new_username"`
@@ -891,7 +995,7 @@ func (s *Server) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Request
 		s.currentSessionToken(r),
 	)
 	if errors.Is(err, store.ErrInvalidCredentials) {
-		s.authLimit.RecordFailure("acct:" + clientIP)
+		failed = true
 		writeError(w, http.StatusUnauthorized, "当前密码不正确")
 		return
 	}
@@ -899,6 +1003,7 @@ func (s *Server) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	release(false)
 	s.authLimit.Reset("acct:" + clientIP)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"username":         username,
@@ -1070,25 +1175,38 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.hub.HandleAgent(r.Context(), agentID, conn, extractClientIP(r))
+	s.hub.HandleAgent(r.Context(), agentID, conn, s.extractClientIP(r))
 }
 
-func extractClientIP(r *http.Request) string {
-	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
-		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
-			return v
+func (s *Server) extractClientIP(r *http.Request) string {
+	remoteHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		remoteHost = host
+	}
+	if s.isTrustedProxy(r.RemoteAddr) {
+		for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+			if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+				if addr, err := netip.ParseAddr(strings.Trim(v, "[]")); err == nil {
+					return addr.Unmap().String()
+				}
+			}
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if first, _, _ := strings.Cut(xff, ","); strings.TrimSpace(first) != "" {
+				if addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(first), "[]")); err == nil {
+					return addr.Unmap().String()
+				}
+			}
 		}
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if first, _, _ := strings.Cut(xff, ","); strings.TrimSpace(first) != "" {
-			return strings.TrimSpace(first)
-		}
+	return remoteHost
+}
+
+func (s *Server) isSecureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
@@ -1246,8 +1364,8 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(indexBytes)
 }
 
-func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
-	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
+	secure := s.isSecureRequest(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,

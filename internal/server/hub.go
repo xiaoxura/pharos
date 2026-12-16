@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -15,7 +16,18 @@ import (
 	"github.com/xiaoxura/pharos/internal/store"
 )
 
-const persistIntervalSec = 10
+const (
+	persistIntervalSec       = 10
+	maxAgentClockSkewFuture  = 60
+	maxAgentClockSkewPastSec = 300
+)
+
+func clampAgentTimestamp(ts, nowUnix int64) int64 {
+	if ts <= 0 || ts > nowUnix+maxAgentClockSkewFuture || ts < nowUnix-maxAgentClockSkewPastSec {
+		return nowUnix
+	}
+	return ts
+}
 
 type liveAgent struct {
 	nodeID        string
@@ -113,6 +125,10 @@ func (h *Hub) ReloadTraffic(ctx context.Context, nodeID string) {
 	}
 	h.mu.Lock()
 	if prev, ok := h.traffic[nodeID]; ok {
+		if ts.Version < prev.Version {
+			h.mu.Unlock()
+			return
+		}
 		if prev.LastRawIn > 0 || prev.LastRawOut > 0 {
 			ts.LastRawIn = prev.LastRawIn
 			ts.LastRawOut = prev.LastRawOut
@@ -166,7 +182,9 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 
 		if flushCopy != nil {
 			fctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = h.store.SaveTrafficState(fctx, nodeID, *flushCopy)
+			if err := h.store.SaveTrafficState(fctx, nodeID, *flushCopy); errors.Is(err, store.ErrStaleTrafficState) {
+				h.ReloadTraffic(fctx, nodeID)
+			}
 			cancel()
 		}
 
@@ -219,9 +237,7 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 		case "metrics":
 			if msg.Metrics != nil {
 				snap := *msg.Metrics
-				if snap.Timestamp <= 0 {
-					snap.Timestamp = now.Unix()
-				}
+				snap.Timestamp = clampAgentTimestamp(snap.Timestamp, now.Unix())
 				shouldPersist := false
 				var trafficToSave *store.TrafficState
 
@@ -249,7 +265,9 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 						h.logger.Error("insert metric failed", "node_id", nodeID, "err", err)
 					}
 					if trafficToSave != nil {
-						if err := h.store.SaveTrafficState(ctx, nodeID, *trafficToSave); err != nil {
+						if err := h.store.SaveTrafficState(ctx, nodeID, *trafficToSave); errors.Is(err, store.ErrStaleTrafficState) {
+							h.ReloadTraffic(ctx, nodeID)
+						} else if err != nil {
 							h.logger.Error("save traffic state failed", "node_id", nodeID, "err", err)
 						}
 					}
@@ -258,7 +276,13 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 			}
 		case "probe_results":
 			if len(msg.ProbeResults) > 0 {
-				if err := h.store.InsertProbeResults(ctx, nodeID, msg.ProbeResults); err != nil {
+				sanitized := make([]model.ProbeResult, len(msg.ProbeResults))
+				nowUnix := now.Unix()
+				for i, r := range msg.ProbeResults {
+					r.Timestamp = clampAgentTimestamp(r.Timestamp, nowUnix)
+					sanitized[i] = r
+				}
+				if err := h.store.InsertProbeResults(ctx, nodeID, sanitized); err != nil {
 					h.logger.Error("insert probe results failed", "node_id", nodeID, "err", err)
 				}
 			}

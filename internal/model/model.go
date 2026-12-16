@@ -259,6 +259,7 @@ type ServerMessage struct {
 // BootstrapStatus tells the frontend whether initial setup is needed and auth state.
 type BootstrapStatus struct {
 	Initialized         bool   `json:"initialized"`
+	SetupTokenRequired  bool   `json:"setup_token_required,omitempty"`
 	SiteName            string `json:"site_name"`
 	SiteSubtitle        string `json:"site_subtitle"`
 	PublicURL           string `json:"public_url,omitempty"`

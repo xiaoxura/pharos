@@ -2,6 +2,12 @@
 server:
   host: 0.0.0.0
   port: 28080
+  # 可选：仅对显式声明的反向代理 IP/CIDR 信任 X-Forwarded-For / X-Forwarded-Host 等头
+  # trusted_proxies:
+  #   - 127.0.0.1
+  #   - ::1
+  # 可选：首次初始化口令（未设置且监听非回环地址时，启动日志会自动生成一次性随机口令）
+  # setup_token: ""
 
 log:
   level: info
