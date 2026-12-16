@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   ArrowLeft,
+  ArrowUpCircle,
   Bell,
   Bot,
   Copy,
@@ -203,6 +204,44 @@ export function AdminView({
   }, [nodes, query])
 
   const onlineCount = useMemo(() => nodes.filter((n) => n.online).length, [nodes])
+  const cleanControllerVer = version.replace(/^v/, '')
+  const isAgentOutdated = useCallback(
+    (n: AdminNode) => {
+      const av = (n.host_info?.agent_version || '').replace(/^v/, '')
+      return Boolean(n.online && av && cleanControllerVer && av !== cleanControllerVer)
+    },
+    [cleanControllerVer],
+  )
+  const outdatedOnlineCount = useMemo(
+    () => nodes.filter((n) => isAgentOutdated(n)).length,
+    [nodes, isAgentOutdated],
+  )
+  const [updatingAll, setUpdatingAll] = useState(false)
+
+  async function handleTriggerNodeUpdate(n: AdminNode) {
+    try {
+      await api.adminTriggerNodeUpdate(n.id)
+      toast.success(tf('已向「{0}」下发更新指令，节点将自动校验并热重启', n.name))
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('下发更新失败'))
+    }
+  }
+
+  async function handleTriggerUpdateAll() {
+    setUpdatingAll(true)
+    try {
+      const res = await api.adminTriggerUpdateAll(false)
+      if (res.sent_count > 0) {
+        toast.success(tf('已向 {0} 台在线节点下发更新指令', res.sent_count))
+      } else {
+        toast(t('所有在线节点已是最新版本'))
+      }
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('下发更新失败'))
+    } finally {
+      setUpdatingAll(false)
+    }
+  }
 
   function openCreate() {
     setEditingNode(null)
@@ -241,10 +280,12 @@ export function AdminView({
           tags: n.tags ?? '',
           note: n.note,
           hide_for_guest: Boolean(n.hide_for_guest),
+          bandwidth_in_mbps: n.bandwidth_in_mbps ?? 0,
+          bandwidth_out_mbps: n.bandwidth_out_mbps ?? 0,
           sort_order: n.sort_order,
           traffic_limit_bytes: n.traffic?.limit_bytes ?? 0,
           traffic_mode: n.traffic?.mode || 'both',
-          traffic_reset_day: n.traffic?.reset_day || 1,
+          traffic_reset_day: n.traffic?.reset_day ?? 1,
           billing_price: n.billing?.price ?? 0,
           billing_currency: n.billing?.currency || 'CNY',
           billing_cycle: n.billing?.cycle || '',
@@ -498,7 +539,7 @@ export function AdminView({
             </div>
 
             {tab === 'nodes' && (
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <div className="hidden sm:block w-56 lg:w-64">
                   <SearchInput
                     size="sm"
@@ -507,6 +548,21 @@ export function AdminView({
                     placeholder={t('搜索节点 / 分组 / 地区')}
                   />
                 </div>
+                {outdatedOnlineCount > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={updatingAll}
+                    onClick={() => void handleTriggerUpdateAll()}
+                  >
+                    <ArrowUpCircle className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {tf('更新节点 ({0})', outdatedOnlineCount)}
+                    </span>
+                    <span className="sm:hidden">{outdatedOnlineCount}</span>
+                  </Button>
+                )}
                 <Button type="button" variant="primary" size="sm" onClick={openCreate}>
                   <Plus className="w-3.5 h-3.5" />
                   {t('添加节点')}
@@ -699,9 +755,17 @@ export function AdminView({
                                     {t('隐藏')}
                                   </Badge>
                                 )}
+                                {isAgentOutdated(n) && (
+                                  <Badge tone="warning">
+                                    {t('可更新')}
+                                  </Badge>
+                                )}
                               </div>
                               <div className="text-[11px] ph-text-3 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span>{n.id}</span>
+                                {n.host_info?.agent_version && (
+                                  <span className="tabular">· v{n.host_info.agent_version.replace(/^v/, '')}</span>
+                                )}
                                 {(n.host_info?.public_ipv4 || n.host_info?.public_ipv6) && (
                                   <button
                                     type="button"
@@ -776,7 +840,9 @@ export function AdminView({
                                   </span>
                                   <span className="ph-text-3">
                                     {n.traffic.used_percent.toFixed(1)}% ·{' '}
-                                    {tf('每月 {0} 日重置', n.traffic.reset_day)}
+                                    {n.traffic.reset_day === 0
+                                      ? t('不清零')
+                                      : tf('每月 {0} 日重置', n.traffic.reset_day)}
                                   </span>
                                 </div>
                                 <Progress
@@ -794,7 +860,9 @@ export function AdminView({
                                   <span className="ph-text-3">/ {t('不限')}</span>
                                 </span>
                                 <span className="text-[11px] ph-text-3">
-                                  {tf('每月 {0} 日重置', n.traffic?.reset_day || 1)}
+                                  {(n.traffic?.reset_day ?? 1) === 0
+                                    ? t('不清零')
+                                    : tf('每月 {0} 日重置', n.traffic?.reset_day ?? 1)}
                                 </span>
                               </div>
                             )}
@@ -836,6 +904,13 @@ export function AdminView({
                                 </Button>
                               }
                             >
+                              <MenuItem
+                                icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
+                                disabled={!n.online}
+                                onSelect={() => void handleTriggerNodeUpdate(n)}
+                              >
+                                {t('立即更新 Agent')}
+                              </MenuItem>
                               <MenuItem
                                 icon={<RotateCcw className="w-3.5 h-3.5" />}
                                 onSelect={() => requestResetCycleUsage(n)}
@@ -895,9 +970,17 @@ export function AdminView({
                                     {t('隐藏')}
                                   </Badge>
                                 )}
+                                {isAgentOutdated(n) && (
+                                  <Badge tone="warning">
+                                    {t('可更新')}
+                                  </Badge>
+                                )}
                               </div>
                               <div className="text-[11px] ph-text-3 pl-4 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span>{n.id}</span>
+                                {n.host_info?.agent_version && (
+                                  <span className="tabular">· v{n.host_info.agent_version.replace(/^v/, '')}</span>
+                                )}
                                 {(n.host_info?.public_ipv4 || n.host_info?.public_ipv6) && (
                                   <button
                                     type="button"
@@ -993,7 +1076,10 @@ export function AdminView({
                                     label={tf('{0} 月流量使用率', n.name)}
                                   />
                                   <div className="text-[11px] ph-text-3">
-                                    {t(trafficModeLabel(n.traffic.mode))} · {tf('每月 {0} 日重置', n.traffic.reset_day)}
+                                    {t(trafficModeLabel(n.traffic.mode))} ·{' '}
+                                    {n.traffic.reset_day === 0
+                                      ? t('不清零')
+                                      : tf('每月 {0} 日重置', n.traffic.reset_day)}
                                   </div>
                                 </div>
                               ) : (
@@ -1003,7 +1089,9 @@ export function AdminView({
                                     <span className="ph-text-3 ml-1">/ {t('不限')}</span>
                                   </div>
                                   <div className="text-[11px] ph-text-3 mt-0.5">
-                                    {tf('每月 {0} 日重置', n.traffic?.reset_day || 1)}
+                                    {(n.traffic?.reset_day ?? 1) === 0
+                                      ? t('不清零')
+                                      : tf('每月 {0} 日重置', n.traffic?.reset_day ?? 1)}
                                   </div>
                                 </div>
                               )}
@@ -1044,6 +1132,13 @@ export function AdminView({
                                     </Button>
                                   }
                                 >
+                                  <MenuItem
+                                    icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
+                                    disabled={!n.online}
+                                    onSelect={() => void handleTriggerNodeUpdate(n)}
+                                  >
+                                    {t('立即更新 Agent')}
+                                  </MenuItem>
                                   <MenuItem
                                     icon={<RotateCcw className="w-3.5 h-3.5" />}
                                     onSelect={() => requestResetCycleUsage(n)}

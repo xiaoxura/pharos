@@ -1,5 +1,6 @@
 import type {
   AdminNode,
+  AgentBinaryUploadResult,
   AlertEvent,
   AlertSettings,
   BackupsResponse,
@@ -18,6 +19,9 @@ import type {
   PruneResponse,
   SiteSettings,
   SystemStatsResponse,
+  SystemUpdateApplyResult,
+  SystemUpdateCheckResult,
+  SystemUpdateInfo,
   TimeRange,
   TrafficMode,
 } from './types'
@@ -73,6 +77,8 @@ export interface NodeUpsertPayload {
   tags?: string
   note: string
   hide_for_guest?: boolean
+  bandwidth_in_mbps?: number
+  bandwidth_out_mbps?: number
   sort_order?: number
   traffic_limit_bytes: number
   traffic_mode: TrafficMode
@@ -174,6 +180,24 @@ export const api = {
       `/api/admin/nodes/${encodeURIComponent(id)}/rotate-token`,
       { method: 'POST' },
     ),
+
+  adminTriggerNodeUpdate: (id: string) =>
+    request<{ ok: boolean; node_id: string; target_version: string }>(
+      `/api/admin/nodes/${encodeURIComponent(id)}/update`,
+      { method: 'POST' },
+    ),
+
+  adminTriggerUpdateAll: (force = false) =>
+    request<{
+      ok: boolean
+      sent_count: number
+      node_ids: string[]
+      skipped_count: number
+      target_version: string
+    }>('/api/admin/nodes/update-all', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
 
   adminDeleteNode: (id: string) =>
     request<{ ok: boolean }>(`/api/admin/nodes/${encodeURIComponent(id)}`, {
@@ -301,33 +325,67 @@ export const api = {
       method: 'POST',
     }),
 
-  adminRestoreBackup: async (file: File) => {
+  adminRestoreBackup: (file: File) => {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch('/api/admin/system/restore', {
-      method: 'POST',
-      credentials: 'same-origin',
-      body: form,
-    })
-    const text = await res.text()
-    let data: unknown = null
-    if (text) {
-      try {
-        data = JSON.parse(text)
-      } catch {
-        data = { error: text }
-      }
-    }
-    if (!res.ok) {
-      if (shouldNotifyUnauthorized('/api/admin/system/restore', res.status)) {
-        unauthorizedHandler?.()
-      }
-      const msg =
-        typeof data === 'object' && data !== null && 'error' in data
-          ? String((data as { error: unknown }).error)
-          : `HTTP ${res.status}`
-      throw new Error(msg)
-    }
-    return data as { ok: boolean }
+    return uploadForm<{ ok: boolean }>('/api/admin/system/restore', form)
   },
+
+  adminUpdateInfo: () => request<SystemUpdateInfo>('/api/admin/system/update/info'),
+
+  adminUpdateCheck: () =>
+    request<SystemUpdateCheckResult>('/api/admin/system/update/check', {
+      method: 'POST',
+    }),
+
+  adminUpdateFromGitHub: (payload: {
+    mirror?: string
+    sync_agents?: boolean
+    force?: boolean
+  }) =>
+    request<SystemUpdateApplyResult>('/api/admin/system/update/github', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateUpload: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return uploadForm<SystemUpdateApplyResult>('/api/admin/system/update/upload', form)
+  },
+
+  adminUploadAgentBinary: (file: File, name: string) => {
+    const form = new FormData()
+    form.append('name', name)
+    form.append('file', file)
+    return uploadForm<AgentBinaryUploadResult>('/api/admin/system/agents/upload', form)
+  },
+}
+
+async function uploadForm<T>(url: string, form: FormData): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  })
+  const text = await res.text()
+  let data: unknown = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = { error: text }
+    }
+  }
+  if (!res.ok) {
+    if (shouldNotifyUnauthorized(url, res.status)) {
+      unauthorizedHandler?.()
+    }
+    const msg =
+      typeof data === 'object' && data !== null && 'error' in data
+        ? String((data as { error: unknown }).error)
+        : `HTTP ${res.status}`
+    throw new Error(msg)
+  }
+  return data as T
 }

@@ -21,6 +21,14 @@ export function formatSpeed(bytesPerSec?: number): string {
   return `${formatBytes(bytesPerSec)}/s`
 }
 
+export function formatMbps(mbps?: number): string {
+  if (!mbps || mbps <= 0) return ''
+  if (mbps >= 1000 && mbps % 1000 === 0) {
+    return `${mbps / 1000} Gbps`
+  }
+  return `${mbps} Mbps`
+}
+
 export function formatUptime(sec?: number): string {
   if (!sec || sec <= 0) return '-'
   const days = Math.floor(sec / 86400)

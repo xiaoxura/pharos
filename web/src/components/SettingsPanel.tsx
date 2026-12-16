@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
+  ArrowUpCircle,
   Database,
   DatabaseBackup,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   LayoutGrid,
   List,
   LogOut,
+  Package,
   RefreshCw,
   Trash2,
   Upload,
@@ -28,7 +31,16 @@ import {
 } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
-import type { AdminNode, BackupInfo, BackupsResponse, SiteSettings, SystemStatsResponse } from '../types'
+import type {
+  AdminNode,
+  BackupInfo,
+  BackupsResponse,
+  HostedAgentInfo,
+  SiteSettings,
+  SystemStatsResponse,
+  SystemUpdateCheckResult,
+  SystemUpdateInfo,
+} from '../types'
 import { formatBytes, formatUptime } from '../utils/format'
 import type { SettingsSection } from '../utils/route'
 import { resolveEndpoint } from '../utils/url'
@@ -90,6 +102,20 @@ export function SettingsPanel({
   const [exportNodeId, setExportNodeId] = useState('')
   const [exportRange, setExportRange] = useState('7d')
 
+  // Controller Self-Update & Hosted Agent Binaries
+  const [updateInfo, setUpdateInfo] = useState<SystemUpdateInfo | null>(null)
+  const [checkResult, setCheckResult] = useState<SystemUpdateCheckResult | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateMirror, setUpdateMirror] = useState('')
+  const [syncAgentsOnUpdate, setSyncAgentsOnUpdate] = useState(true)
+  const [updatingController, setUpdatingController] = useState(false)
+  const [confirmGitHubUpdate, setConfirmGitHubUpdate] = useState(false)
+  const [controllerFile, setControllerFile] = useState<File | null>(null)
+  const [confirmUploadUpdate, setConfirmUploadUpdate] = useState(false)
+  const [restartingNotice, setRestartingNotice] = useState('')
+  const [agentUploadTarget, setAgentUploadTarget] = useState('pharos-agent-linux-amd64')
+  const [uploadingAgent, setUploadingAgent] = useState(false)
+
   // Only re-sync form state when the saved settings content actually changes,
   // not on every parent re-render (which recreates the `settings` object and
   // would otherwise clobber unsaved edits like the default view mode toggle).
@@ -114,13 +140,15 @@ export function SettingsPanel({
   const loadStats = useCallback(async () => {
     setLoadingStats(true)
     try {
-      const [res, backups, nodesRes] = await Promise.all([
+      const [res, backups, nodesRes, updInfo] = await Promise.all([
         api.adminSystemStats(),
         api.adminListBackups().catch(() => null),
         api.adminListNodes().catch(() => ({ nodes: [] as AdminNode[] })),
+        api.adminUpdateInfo().catch(() => null),
       ])
       setSysInfo(res)
       if (backups) setBackupsInfo(backups)
+      if (updInfo) setUpdateInfo(updInfo)
       const list = nodesRes.nodes ?? []
       setExportNodes(list)
       setExportNodeId((prev) => (prev && list.some((n) => n.id === prev) ? prev : (list[0]?.id ?? '')))
@@ -273,6 +301,117 @@ export function SettingsPanel({
       setRestoring(false)
     }
   }
+
+  function waitForRestartAndReload(targetVersion: string) {
+    setRestartingNotice(
+      tf('主控已切换至 v{0} 并正在平滑重启，服务恢复后将自动刷新页面...', targetVersion),
+    )
+    let attempts = 0
+    const poll = async () => {
+      attempts += 1
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' })
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { version?: string } | null
+          if (!data || data.version === targetVersion || attempts >= 4) {
+            window.location.reload()
+            return
+          }
+        }
+      } catch {
+        // Expected while server is restarting
+      }
+      if (attempts < 25) {
+        window.setTimeout(() => void poll(), 1500)
+      } else {
+        window.location.reload()
+      }
+    }
+    window.setTimeout(() => void poll(), 2000)
+  }
+
+  async function handleCheckUpdate() {
+    setCheckingUpdate(true)
+    try {
+      const res = await api.adminUpdateCheck()
+      setCheckResult(res)
+      if (res.has_update) {
+        toast.success(tf('发现新版本 v{0}', res.latest_version))
+      } else {
+        toast.info(tf('当前已是最新版本 v{0}', res.current_version))
+      }
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('检查更新失败'))
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  async function handleGitHubUpdate() {
+    setUpdatingController(true)
+    try {
+      const res = await api.adminUpdateFromGitHub({
+        mirror: updateMirror.trim() || undefined,
+        sync_agents: syncAgentsOnUpdate,
+        force: true,
+      })
+      setConfirmGitHubUpdate(false)
+      toast.success(tf('主控已更新至 v{0}，正在重启...', res.to_version))
+      waitForRestartAndReload(res.to_version)
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('在线更新失败'))
+      setConfirmGitHubUpdate(false)
+    } finally {
+      setUpdatingController(false)
+    }
+  }
+
+  async function handleUploadControllerUpdate() {
+    if (!controllerFile) return
+    setUpdatingController(true)
+    try {
+      const res = await api.adminUpdateUpload(controllerFile)
+      setConfirmUploadUpdate(false)
+      setControllerFile(null)
+      toast.success(tf('主控已更新至 v{0}，正在重启...', res.to_version))
+      waitForRestartAndReload(res.to_version)
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('上传更新失败'))
+      setConfirmUploadUpdate(false)
+      setControllerFile(null)
+    } finally {
+      setUpdatingController(false)
+    }
+  }
+
+  const allowedAgentTargets = [
+    'pharos-agent-linux-amd64',
+    'pharos-agent-linux-arm64',
+    'pharos-agent-darwin-amd64',
+    'pharos-agent-darwin-arm64',
+    'pharos-agent-windows-amd64.exe',
+  ]
+
+  async function handleUploadAgentBinary(file: File) {
+    const matchedTarget = allowedAgentTargets.includes(file.name) ? file.name : agentUploadTarget
+    if (matchedTarget !== agentUploadTarget) {
+      setAgentUploadTarget(matchedTarget)
+    }
+    setUploadingAgent(true)
+    try {
+      const res = await api.adminUploadAgentBinary(file, matchedTarget)
+      setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
+      toast.success(tf('已上传托管 {0}（{1}）', res.name, formatBytes(res.size_bytes)))
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('上传 Agent 二进制失败'))
+    } finally {
+      setUploadingAgent(false)
+    }
+  }
+
+  const expectedControllerAsset = updateInfo
+    ? `pharos-${updateInfo.os}-${updateInfo.arch}`
+    : 'pharos-linux-amd64'
 
   const resolvedOrigin = resolveEndpoint(publicUrl).origin
 
@@ -567,6 +706,192 @@ export function SettingsPanel({
       </div>
 
       <div className="space-y-2">
+        <div className="px-1 text-xs ph-text-3">{t('主控在线更新')}</div>
+        {restartingNotice && <Alert tone="info">{restartingNotice}</Alert>}
+        {updateInfo && !updateInfo.can_self_update && updateInfo.reason && (
+          <Alert tone="warning">{updateInfo.reason}</Alert>
+        )}
+        <Group>
+          <Row
+            label={t('当前版本与检查')}
+            description={
+              <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                <span className="tabular">
+                  v{updateInfo?.current_version ?? sysInfo?.version ?? '—'}
+                  {updateInfo ? ` · ${updateInfo.os}/${updateInfo.arch}` : ''}
+                </span>
+                {checkResult &&
+                  (checkResult.has_update ? (
+                    <Badge tone="warning" variant="soft">
+                      {tf('发现新版本 v{0}', checkResult.latest_version)}
+                    </Badge>
+                  ) : (
+                    <Badge tone="success" variant="soft">
+                      {t('已是最新')}
+                    </Badge>
+                  ))}
+                {checkResult?.release_url && (
+                  <a
+                    href={checkResult.release_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--ok-accent)] hover:underline"
+                  >
+                    Release
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            }
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={checkingUpdate}
+              onClick={() => void handleCheckUpdate()}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {t('检查新版本')}
+            </Button>
+          </Row>
+
+          <Row
+            label={t('从 GitHub 在线更新')}
+            description={t('下载最新 Release 并严格校验 SHA-256 与二进制自检，国内服务器可填写 https:// 加速镜像前缀')}
+            controlWidth={380}
+            stack="auto"
+          >
+            <div className="space-y-2 w-full">
+              <Input
+                size="sm"
+                value={updateMirror}
+                onChange={setUpdateMirror}
+                placeholder={t('可选镜像前缀，如 https://gh-proxy.com/')}
+                clearable
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs ph-text-2 cursor-pointer">
+                  <Switch checked={syncAgentsOnUpdate} onChange={setSyncAgentsOnUpdate} />
+                  <span>{t('同步 Linux Agent 到主控')}</span>
+                </label>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={!updateInfo?.can_self_update || updatingController}
+                  loading={updatingController && confirmGitHubUpdate}
+                  onClick={() => setConfirmGitHubUpdate(true)}
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {t('在线拉取更新')}
+                </Button>
+              </div>
+            </div>
+          </Row>
+
+          <Row
+            label={t('上传二进制热更新')}
+            description={tf(
+              '适合国内主控无法直连 GitHub 的场景：直接上传 {0}，校验通过后原子替换并平滑重启（旧文件备份为 .prev）',
+              expectedControllerAsset,
+            )}
+          >
+            <label
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--ok-r-2)] border ph-border text-xs ph-text-2 ${
+                !updateInfo?.can_self_update || updatingController
+                  ? 'opacity-50 pointer-events-none'
+                  : 'hover:bg-[var(--ok-hover)] cursor-pointer'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {t('选择主控二进制')}
+              <input
+                type="file"
+                className="hidden"
+                disabled={!updateInfo?.can_self_update || updatingController}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null
+                  if (f) {
+                    setControllerFile(f)
+                    setConfirmUploadUpdate(true)
+                  }
+                  e.target.value = ''
+                }}
+              />
+            </label>
+          </Row>
+        </Group>
+      </div>
+
+      <div className="space-y-2">
+        <div className="px-1 text-xs ph-text-3">{t('托管 Agent 二进制')}</div>
+        <Group>
+          <Row
+            label={t('上传 Agent 到主控')}
+            description={t('存入 pharos-data/agents/，供节点安装选择「仅主控」或一键更新 Agent 时直接下载（选择标准文件名会自动匹配架构）')}
+            controlWidth={380}
+            stack="auto"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-52 flex-1">
+                <Select
+                  size="sm"
+                  value={agentUploadTarget}
+                  onChange={(v) => setAgentUploadTarget(String(v))}
+                  aria-label={t('Agent 目标架构')}
+                  options={allowedAgentTargets.map((name) => ({ value: name, label: name }))}
+                />
+              </div>
+              <label
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--ok-r-2)] border ph-border text-xs ph-text-2 ${
+                  uploadingAgent
+                    ? 'opacity-50 pointer-events-none'
+                    : 'hover:bg-[var(--ok-hover)] cursor-pointer'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {uploadingAgent ? t('上传中...') : t('上传托管')}
+                <input
+                  type="file"
+                  className="hidden"
+                  disabled={uploadingAgent}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null
+                    if (f) void handleUploadAgentBinary(f)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+            </div>
+          </Row>
+
+          {!updateInfo || updateInfo.hosted_agents.length === 0 ? (
+            <Row
+              label={<span className="ph-text-3">{t('尚未托管 Agent 二进制')}</span>}
+              description={t('在线更新勾选「同步 Linux Agent」或手动上传后，国内节点即可直接从主控拉取安装与升级')}
+            >
+              <Package className="w-4 h-4 ph-text-3" />
+            </Row>
+          ) : (
+            updateInfo.hosted_agents.map((ag: HostedAgentInfo) => (
+              <Row
+                key={ag.name}
+                label={<span className="tabular font-mono text-xs">{ag.name}</span>}
+                description={
+                  <span className="tabular">
+                    SHA-256: {ag.sha256.slice(0, 12)}… · {new Date(ag.updated_at * 1000).toLocaleString()}
+                  </span>
+                }
+              >
+                <span className="text-xs ph-text-2 tabular">{formatBytes(ag.size_bytes)}</span>
+              </Row>
+            ))
+          )}
+        </Group>
+      </div>
+
+      <div className="space-y-2">
         <div className="px-1 text-xs ph-text-3">{t('维护与备份')}</div>
         <Group>
           <Row
@@ -776,6 +1101,45 @@ export function SettingsPanel({
           if (!restoring) {
             setConfirmRestore(false)
             setRestoreFile(null)
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmGitHubUpdate}
+        title={t('确认在线更新主控')}
+        description={
+          updateMirror.trim()
+            ? tf('将通过镜像 {0} 拉取最新 Release 并重启主控（重启期间连接将短暂中断约 2 秒）。', updateMirror.trim())
+            : t('将直接从 GitHub Releases 拉取最新版本并重启主控（重启期间连接将短暂中断约 2 秒）。')
+        }
+        confirmText={t('立即更新')}
+        loading={updatingController}
+        onConfirm={() => void handleGitHubUpdate()}
+        onClose={() => {
+          if (!updatingController) setConfirmGitHubUpdate(false)
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmUploadUpdate}
+        title={t('确认上传并热更新主控')}
+        description={
+          controllerFile
+            ? tf(
+                '将上传「{0}」({1})，通过 ELF 与 version 自检后替换当前主控并平滑重启。',
+                controllerFile.name,
+                formatBytes(controllerFile.size),
+              )
+            : ''
+        }
+        confirmText={t('上传并更新')}
+        loading={updatingController}
+        onConfirm={() => void handleUploadControllerUpdate()}
+        onClose={() => {
+          if (!updatingController) {
+            setConfirmUploadUpdate(false)
+            setControllerFile(null)
           }
         }}
       />

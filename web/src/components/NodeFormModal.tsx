@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   Alert,
   Button,
@@ -33,6 +33,14 @@ const QUOTA_PRESETS: { label: string; value: string; unit: 'GB' | 'TB' }[] = [
   { label: '1 TB', value: '1', unit: 'TB' },
   { label: '2 TB', value: '2', unit: 'TB' },
   { label: '5 TB', value: '5', unit: 'TB' },
+]
+
+const BANDWIDTH_PRESETS: { label: string; mbps: string }[] = [
+  { label: '不设置', mbps: '' },
+  { label: '100M', mbps: '100' },
+  { label: '200M', mbps: '200' },
+  { label: '500M', mbps: '500' },
+  { label: '1G', mbps: '1000' },
 ]
 
 const CYCLE_OPTIONS: SelectOptions = [
@@ -75,9 +83,15 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   const [hideForGuest, setHideForGuest] = useState(false)
   const [sortOrder, setSortOrder] = useState('0')
 
+  const [bwSymmetric, setBwSymmetric] = useState(true)
+  const [bwSymMbps, setBwSymMbps] = useState('')
+  const [bwInMbps, setBwInMbps] = useState('')
+  const [bwOutMbps, setBwOutMbps] = useState('')
+
   const [limitVal, setLimitVal] = useState('')
   const [limitUnit, setLimitUnit] = useState<'GB' | 'TB'>('GB')
   const [mode, setMode] = useState<TrafficMode>('both')
+  const [resetStrategy, setResetStrategy] = useState<'monthly' | 'never'>('monthly')
   const [resetDay, setResetDay] = useState('1')
   const [calibrateGB, setCalibrateGB] = useState('')
 
@@ -134,10 +148,30 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setNote(node.note)
       setHideForGuest(Boolean(node.hide_for_guest))
       setSortOrder(String(node.sort_order ?? 0))
+      const inM = node.bandwidth_in_mbps ?? 0
+      const outM = node.bandwidth_out_mbps ?? 0
+      if (inM === outM) {
+        setBwSymmetric(true)
+        setBwSymMbps(inM > 0 ? String(inM) : '')
+        setBwInMbps(inM > 0 ? String(inM) : '')
+        setBwOutMbps(outM > 0 ? String(outM) : '')
+      } else {
+        setBwSymmetric(false)
+        setBwSymMbps(inM > 0 ? String(inM) : outM > 0 ? String(outM) : '')
+        setBwInMbps(inM > 0 ? String(inM) : '')
+        setBwOutMbps(outM > 0 ? String(outM) : '')
+      }
       setLimitVal(split.value)
       setLimitUnit(split.unit)
       setMode(node.traffic?.mode || 'both')
-      setResetDay(String(node.traffic?.reset_day || 1))
+      const rd = node.traffic?.reset_day ?? 1
+      if (rd === 0) {
+        setResetStrategy('never')
+        setResetDay('1')
+      } else {
+        setResetStrategy('monthly')
+        setResetDay(String(rd))
+      }
       setCalibrateGB('')
       const b = node.billing
       setBillingPrice(b?.price ? String(b.price) : '')
@@ -153,9 +187,14 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setNote('')
       setHideForGuest(false)
       setSortOrder('0')
+      setBwSymmetric(true)
+      setBwSymMbps('')
+      setBwInMbps('')
+      setBwOutMbps('')
       setLimitVal('')
       setLimitUnit('GB')
       setMode('both')
+      setResetStrategy('monthly')
       setResetDay('1')
       setCalibrateGB('')
       setBillingPrice('')
@@ -208,6 +247,12 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         : 0
 
       const cycleVal = (billingCycle === '__none__' ? '' : billingCycle) as BillingCycle
+      const parseMbps = (raw: string) => {
+        const v = Number(raw)
+        return raw.trim() !== '' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0
+      }
+      const finalBwIn = bwSymmetric ? parseMbps(bwSymMbps) : parseMbps(bwInMbps)
+      const finalBwOut = bwSymmetric ? parseMbps(bwSymMbps) : parseMbps(bwOutMbps)
 
       const payload = {
         name: name.trim(),
@@ -216,10 +261,13 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         tags: tags.trim(),
         note: note.trim(),
         hide_for_guest: hideForGuest,
+        bandwidth_in_mbps: finalBwIn,
+        bandwidth_out_mbps: finalBwOut,
         sort_order: Number(sortOrder) || 0,
         traffic_limit_bytes: limitBytes,
         traffic_mode: mode,
-        traffic_reset_day: Math.min(31, Math.max(1, Number(resetDay) || 1)),
+        traffic_reset_day:
+          resetStrategy === 'never' ? 0 : Math.min(31, Math.max(1, Number(resetDay) || 1)),
         calibrate_used_bytes: calibrateBytes,
         billing_price: Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0,
         billing_currency: billingCurrency || 'CNY',
@@ -328,7 +376,98 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           </div>
         </div>
 
-        {/* Section 2: Monthly traffic quota */}
+        {/* Section 2: Bandwidth */}
+        <div className="space-y-3 pt-4 border-t ph-border">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium ph-text">{t('带宽规格')}</span>
+            <Segmented
+              size="sm"
+              value={bwSymmetric ? 'sym' : 'asym'}
+              onChange={(v) => {
+                if (v === 'sym') {
+                  setBwSymmetric(true)
+                  setBwSymMbps((prev) => prev || bwInMbps || bwOutMbps)
+                } else {
+                  setBwSymmetric(false)
+                  setBwInMbps((prev) => prev || bwSymMbps)
+                  setBwOutMbps((prev) => prev || bwSymMbps)
+                }
+              }}
+              options={[
+                { value: 'sym', label: t('上下行对等') },
+                { value: 'asym', label: t('独立设置') },
+              ]}
+            />
+          </div>
+
+          {bwSymmetric ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                <div className="sm:col-span-5">
+                  <label className="flex items-center gap-1 text-[11px] ph-text-3 mb-1.5">
+                    <ArrowUpDown className="w-3 h-3" />
+                    <span>{t('对等带宽（Mbps）')}</span>
+                  </label>
+                  <Input
+                    size="sm"
+                    type="number"
+                    min="0"
+                    step="1"
+                    placeholder={t('留空不展示，如 200 / 1000')}
+                    value={bwSymMbps}
+                    onChange={setBwSymMbps}
+                  />
+                </div>
+                <div className="sm:col-span-7 flex items-center gap-1.5 flex-wrap sm:pt-5">
+                  {BANDWIDTH_PRESETS.map((p) => (
+                    <Chip
+                      key={p.label}
+                      selected={bwSymMbps === p.mbps}
+                      onClick={() => setBwSymMbps(p.mbps)}
+                    >
+                      {t(p.label)}
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="flex items-center gap-1 text-[11px] ph-text-3 mb-1.5">
+                  <ArrowDown className="w-3 h-3 text-[var(--ok-success)]" />
+                  <span>{t('下行带宽（Mbps）')}</span>
+                </label>
+                <Input
+                  size="sm"
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder={t('如 200（0 或留空表示不显示）')}
+                  value={bwInMbps}
+                  onChange={setBwInMbps}
+                />
+              </div>
+              <div>
+                <label className="flex items-center gap-1 text-[11px] ph-text-3 mb-1.5">
+                  <ArrowUp className="w-3 h-3 text-[var(--ok-accent)]" />
+                  <span>{t('上行带宽（Mbps）')}</span>
+                </label>
+                <Input
+                  size="sm"
+                  type="number"
+                  min="0"
+                  step="1"
+                  placeholder={t('如 50（0 或留空表示不显示）')}
+                  value={bwOutMbps}
+                  onChange={setBwOutMbps}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Section 3: Monthly traffic quota */}
         <div className="space-y-3.5 pt-4 border-t ph-border">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium ph-text">{t('月流量配额')}</span>
@@ -351,7 +490,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
             <div>
               <label className="block text-[11px] ph-text-3 mb-1.5">
                 {t('总配额（留空或 0 表示不限）')}
@@ -379,18 +518,38 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
               </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] ph-text-3 mb-1.5">{t('每月重置日')}</label>
-              <Input
-                size="sm"
-                type="number"
-                min={1}
-                max={31}
-                value={resetDay}
-                onChange={setResetDay}
-                prefix={<span className="text-xs ph-text-3">{t('每月')}</span>}
-                suffix={<span className="text-xs ph-text-3">{t('日')}</span>}
-              />
+            <div className="space-y-2">
+              <label className="block text-[11px] ph-text-3">{t('重置策略')}</label>
+              <div className="flex items-center gap-2">
+                <Segmented
+                  size="sm"
+                  value={resetStrategy}
+                  onChange={(v) => setResetStrategy(v as 'monthly' | 'never')}
+                  options={[
+                    { value: 'monthly', label: t('按月重置') },
+                    { value: 'never', label: t('不清零') },
+                  ]}
+                />
+                {resetStrategy === 'monthly' && (
+                  <div className="flex-1 min-w-24">
+                    <Input
+                      size="sm"
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={resetDay}
+                      onChange={setResetDay}
+                      prefix={<span className="text-xs ph-text-3">{t('每月')}</span>}
+                      suffix={<span className="text-xs ph-text-3">{t('日')}</span>}
+                    />
+                  </div>
+                )}
+              </div>
+              {resetStrategy === 'never' && (
+                <div className="text-[11px] ph-text-3">
+                  {t('跨月不清零，重启后持续累加（适合流量包）')}
+                </div>
+              )}
             </div>
           </div>
 
@@ -416,19 +575,52 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           <div>
             <label className="block text-[11px] ph-text-3 mb-1.5">
               {node
-                ? tf('校准当前周期已用流量（当前 {0}，留空不改动）', formatBytes(node.traffic?.used_total))
-                : t('初始已用流量（选填，适合月中接入已有流量的机器）')}
+                ? tf(
+                    resetStrategy === 'never'
+                      ? '校准当前累计已用流量（当前 {0}，留空不改动）'
+                      : '校准当前周期已用流量（当前 {0}，留空不改动）',
+                    formatBytes(node.traffic?.used_total),
+                  )
+                : t('初始已用流量（选填，适合接入已有流量的机器）')}
             </label>
-            <Input
-              size="sm"
-              type="number"
-              min={0}
-              step="any"
-              placeholder={node ? t('留空保持当前累计') : '0'}
-              value={calibrateGB}
-              onChange={setCalibrateGB}
-              suffix={<span className="text-xs ph-text-3">GB</span>}
-            />
+            {(() => {
+              const bootIn = node?.traffic?.boot_in ?? 0
+              const bootOut = node?.traffic?.boot_out ?? 0
+              const bootForMode =
+                mode === 'out'
+                  ? bootOut
+                  : mode === 'in'
+                    ? bootIn
+                    : mode === 'max'
+                      ? Math.max(bootIn, bootOut)
+                      : bootIn + bootOut
+              return (
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  <Input
+                    size="sm"
+                    type="number"
+                    min={0}
+                    step="any"
+                    placeholder={node ? t('留空保持当前累计') : '0'}
+                    value={calibrateGB}
+                    onChange={setCalibrateGB}
+                    suffix={<span className="text-xs ph-text-3">GB</span>}
+                    className="flex-1 min-w-0"
+                  />
+                  {node && bootForMode > 0 && (
+                    <Button
+                      type="button"
+                      variant="soft"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={() => setCalibrateGB((bootForMode / GIB).toFixed(2))}
+                    >
+                      {tf('填入开机累计 ({0})', formatBytes(bootForMode))}
+                    </Button>
+                  )}
+                </div>
+              )
+            })()}
           </div>
         </div>
 

@@ -38,6 +38,7 @@ import {
   type SelectOptions,
 } from 'oink-ui'
 import { api, setUnauthorizedHandler } from './api'
+import { BandwidthBadge } from './components/BandwidthBadge'
 import { DeployModal } from './components/DeployModal'
 import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
@@ -230,27 +231,112 @@ export function App() {
     if (!canWatchNodes) return
     let es: EventSource | null = null
     let closed = false
+    let lastEventAt = Date.now()
+    let retryTimer: number | null = null
+    let retryDelay = 1500
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer)
+        retryTimer = null
+      }
+    }
+
+    const scheduleReconnect = () => {
+      if (closed || retryTimer !== null) return
+      if (document.visibilityState === 'hidden') return
+      const delay = retryDelay
+      retryDelay = Math.min(15000, Math.round(retryDelay * 1.8))
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null
+        if (!closed && document.visibilityState !== 'hidden') {
+          connect()
+        }
+      }, delay)
+    }
+
+    const connect = () => {
+      if (closed) return
+      clearRetry()
+      if (es) {
+        es.close()
+        es = null
+      }
+      lastEventAt = Date.now()
+      const next = new EventSource('/api/stream')
+      es = next
+
+      next.addEventListener('nodes', (e) => {
+        if (closed || es !== next) return
+        lastEventAt = Date.now()
+        retryDelay = 1500
+        try {
+          const parsed = JSON.parse((e as MessageEvent).data) as { nodes: NodeOverview[] }
+          setNodes(parsed.nodes ?? [])
+          setLiveConnected(true)
+        } catch {
+          // Ignore malformed frame
+        }
+      })
+
+      next.onerror = () => {
+        if (closed || es !== next) return
+        setLiveConnected(false)
+        // Mobile browsers frequently freeze/kill SSE sockets on backgrounding and
+        // leave EventSource stuck in CLOSED or half-open state; manage reconnect explicitly.
+        next.close()
+        es = null
+        scheduleReconnect()
+      }
+    }
+
+    const resumeIfNeeded = () => {
+      if (closed || document.visibilityState === 'hidden') return
+      void refreshNodes()
+      const stale = Date.now() - lastEventAt > 6000
+      if (!es || es.readyState !== EventSource.OPEN || stale) {
+        retryDelay = 1500
+        connect()
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        clearRetry()
+      } else {
+        resumeIfNeeded()
+      }
+    }
+
+    const onPageShow = () => resumeIfNeeded()
+    const onOnline = () => resumeIfNeeded()
+
+    // Watchdog: server pushes every 2s, so >10s silence while visible indicates a zombie TCP socket.
+    const watchdog = window.setInterval(() => {
+      if (closed || document.visibilityState === 'hidden') return
+      if (!es || es.readyState !== EventSource.OPEN || Date.now() - lastEventAt > 10000) {
+        setLiveConnected(false)
+        void refreshNodes()
+        connect()
+      }
+    }, 4000)
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pageshow', onPageShow)
+    window.addEventListener('online', onOnline)
 
     void refreshNodes()
-
-    es = new EventSource('/api/stream')
-    es.addEventListener('nodes', (e) => {
-      if (closed) return
-      try {
-        const parsed = JSON.parse((e as MessageEvent).data) as { nodes: NodeOverview[] }
-        setNodes(parsed.nodes ?? [])
-        setLiveConnected(true)
-      } catch {
-        // Ignore malformed frame
-      }
-    })
-    es.onerror = () => {
-      if (!closed) setLiveConnected(false)
-    }
+    connect()
 
     return () => {
       closed = true
+      clearRetry()
+      window.clearInterval(watchdog)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pageshow', onPageShow)
+      window.removeEventListener('online', onOnline)
       es?.close()
+      es = null
     }
   }, [canWatchNodes, refreshNodes])
 
@@ -369,10 +455,12 @@ export function App() {
         tags: resetConfirmNode.tags ?? '',
         note: resetConfirmNode.note,
         hide_for_guest: Boolean(resetConfirmNode.hide_for_guest),
+        bandwidth_in_mbps: resetConfirmNode.bandwidth_in_mbps ?? 0,
+        bandwidth_out_mbps: resetConfirmNode.bandwidth_out_mbps ?? 0,
         sort_order: resetConfirmNode.sort_order,
         traffic_limit_bytes: resetConfirmNode.traffic?.limit_bytes ?? 0,
         traffic_mode: resetConfirmNode.traffic?.mode || 'both',
-        traffic_reset_day: resetConfirmNode.traffic?.reset_day || 1,
+        traffic_reset_day: resetConfirmNode.traffic?.reset_day ?? 1,
         billing_price: resetConfirmNode.billing?.price ?? 0,
         billing_currency: resetConfirmNode.billing?.currency || 'CNY',
         billing_cycle: resetConfirmNode.billing?.cycle || '',
@@ -608,7 +696,7 @@ export function App() {
   return (
     <div className="min-h-screen ph-canvas flex flex-col">
       <header className="sticky top-0 z-30 ph-surface border-b ph-border pt-[env(safe-area-inset-top)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
@@ -620,13 +708,32 @@ export function App() {
                 {boot.site_name}
               </span>
             </button>
-            <Badge tone={liveConnected ? 'success' : 'neutral'} dot ping={liveConnected}>
-              <span className="hidden sm:inline">{liveConnected ? t('实时同步') : t('连接中')}</span>
-              <span className="sm:hidden">{liveConnected ? t('在线') : '...'}</span>
-            </Badge>
+            <span
+              className="sm:hidden relative inline-flex h-2 w-2 shrink-0"
+              title={liveConnected ? t('实时同步') : t('连接中')}
+              aria-label={liveConnected ? t('实时同步') : t('连接中')}
+            >
+              {liveConnected && (
+                <span
+                  className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-60"
+                  style={{ backgroundColor: 'var(--ok-success)' }}
+                />
+              )}
+              <span
+                className="relative inline-flex rounded-full h-2 w-2"
+                style={{
+                  backgroundColor: liveConnected ? 'var(--ok-success)' : 'var(--ok-text-3)',
+                }}
+              />
+            </span>
+            <div className="hidden sm:inline-flex shrink-0">
+              <Badge tone={liveConnected ? 'success' : 'neutral'} dot ping={liveConnected}>
+                {liveConnected ? t('实时同步') : t('连接中')}
+              </Badge>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
             <div className="md:hidden">
               <Button
                 type="button"
@@ -705,7 +812,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-7">
         {page === 'detail' && selectedNode ? (
           <Suspense fallback={lazyFallback}>
             <NodeDetailView
@@ -717,7 +824,7 @@ export function App() {
             />
           </Suspense>
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-4 sm:space-y-6">
             {boot.site_subtitle && (
               <div className="ph-card px-4 py-2.5 text-xs ph-text-2 flex items-center gap-2.5">
                 <span
@@ -752,70 +859,68 @@ export function App() {
             ))}
 
             {/* Summary KPI Strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-              <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">{t('在线节点')}</div>
-                <div className="text-xl font-medium ph-text tabular mt-1">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+              <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('在线节点')}</div>
+                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 whitespace-nowrap">
                   {summary.online}
-                  <span className="text-sm font-normal ph-text-3"> / {summary.total}</span>
+                  <span className="text-xs sm:text-sm font-normal ph-text-3"> / {summary.total}</span>
                 </div>
               </div>
 
-              <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">{t('平均 CPU / 内存')}</div>
-                <div className="text-xl font-medium ph-text tabular mt-1">
+              <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('平均 CPU / 内存')}</div>
+                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 whitespace-nowrap truncate">
                   {summary.avgCpu.toFixed(1)}%
-                  <span className="text-sm font-normal ph-text-3">
+                  <span className="text-xs sm:text-sm font-normal ph-text-3">
                     {' '}
                     · {summary.avgMem.toFixed(1)}%
                   </span>
                 </div>
               </div>
 
-              <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">{t('总实时下行')}</div>
-                <div className="text-xl font-medium ph-text tabular mt-1 flex items-center gap-1.5">
-                  <ArrowDown className="w-4 h-4 text-[var(--ok-success)]" />
-                  {formatSpeed(summary.totalIn)}
+              <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('总实时下行')}</div>
+                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
+                  <ArrowDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ok-success)] shrink-0" />
+                  <span className="truncate">{formatSpeed(summary.totalIn)}</span>
                 </div>
               </div>
 
-              <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">{t('总实时上行')}</div>
-                <div className="text-xl font-medium ph-text tabular mt-1 flex items-center gap-1.5">
-                  <ArrowUp className="w-4 h-4 text-[var(--ok-accent)]" />
-                  {formatSpeed(summary.totalOut)}
+              <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('总实时上行')}</div>
+                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
+                  <ArrowUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ok-accent)] shrink-0" />
+                  <span className="truncate">{formatSpeed(summary.totalOut)}</span>
                 </div>
               </div>
             </div>
 
             {/* Toolbar: group filter + sort + card/table switch + add node */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {groups.length > 0 && (
-                  <>
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+              {groups.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0 -mx-0.5 px-0.5">
+                  <Chip
+                    selected={activeGroup === 'ALL'}
+                    onClick={() => setActiveGroup('ALL')}
+                  >
+                    {t('全部')} ({nodes.length})
+                  </Chip>
+                  {groups.map((g) => (
                     <Chip
-                      selected={activeGroup === 'ALL'}
-                      onClick={() => setActiveGroup('ALL')}
+                      key={g}
+                      selected={activeGroup === g}
+                      onClick={() => setActiveGroup(g)}
                     >
-                      {t('全部')} ({nodes.length})
+                      {g}
                     </Chip>
-                    {groups.map((g) => (
-                      <Chip
-                        key={g}
-                        selected={activeGroup === g}
-                        onClick={() => setActiveGroup(g)}
-                      >
-                        {g}
-                      </Chip>
-                    ))}
-                  </>
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto sm:ml-auto">
                 {nodes.length > 0 && (
-                  <>
+                  <div className="flex items-center gap-2 min-w-0">
                     <Button
                       type="button"
                       variant="outline"
@@ -836,7 +941,11 @@ export function App() {
                       )}
                       aria-label={t('排序方式')}
                     />
+                  </div>
+                )}
 
+                <div className="flex items-center gap-2 shrink-0">
+                  {nodes.length > 0 && (
                     <Segmented
                       size="sm"
                       value={viewMode}
@@ -854,23 +963,25 @@ export function App() {
                         },
                       ]}
                     />
-                  </>
-                )}
+                  )}
 
-                {boot.authenticated && (
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setQuickEditNode(null)
-                      setQuickFormOpen(true)
-                    }}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    {t('添加节点')}
-                  </Button>
-                )}
+                  {boot.authenticated && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      title={t('添加节点')}
+                      aria-label={t('添加节点')}
+                      onClick={() => {
+                        setQuickEditNode(null)
+                        setQuickFormOpen(true)
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{t('添加节点')}</span>
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -902,7 +1013,7 @@ export function App() {
             ) : viewMode === 'table' ? (
               <div className="ph-card overflow-hidden">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs ph-table">
+                  <table className="w-full min-w-[680px] text-left text-xs ph-table">
                     <thead>
                       <tr>
                         <th className="py-3 px-4">{t('节点')}</th>
@@ -955,9 +1066,14 @@ export function App() {
                                 const tagList = splitTags(n.tags)
                                 const expDays = expiryDaysLeft(n.billing?.expires_at)
                                 const hasPrice = (n.billing?.price ?? 0) > 0
-                                if (tagList.length === 0 && expDays === null && !hasPrice) return null
+                                const hasBw = (n.bandwidth_in_mbps ?? 0) > 0 || (n.bandwidth_out_mbps ?? 0) > 0
+                                if (!hasBw && tagList.length === 0 && expDays === null && !hasPrice) return null
                                 return (
                                   <div className="pl-4 mt-1 flex flex-wrap items-center gap-1">
+                                    <BandwidthBadge
+                                      inMbps={n.bandwidth_in_mbps}
+                                      outMbps={n.bandwidth_out_mbps}
+                                    />
                                     {tagList.map((tag) => (
                                       <span
                                         key={tag}
@@ -1106,7 +1222,7 @@ export function App() {
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                 {filteredNodes.map((n) => {
                   const m = n.latest
                   const hi = n.host_info
@@ -1122,11 +1238,11 @@ export function App() {
                           navigate({ page: 'detail', nodeId: n.id })
                         }
                       }}
-                      className="text-left ph-card-interactive p-5 space-y-4 cursor-pointer group"
+                      className="text-left ph-card-interactive p-4 sm:p-5 space-y-3.5 sm:space-y-4 cursor-pointer group"
                     >
                       {/* Card header */}
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                        <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
                             <span
                               className="w-2 h-2 rounded-full shrink-0"
@@ -1195,9 +1311,14 @@ export function App() {
                         const tagList = splitTags(n.tags)
                         const expDays = expiryDaysLeft(n.billing?.expires_at)
                         const hasPrice = (n.billing?.price ?? 0) > 0
-                        if (tagList.length === 0 && expDays === null && !hasPrice) return null
+                        const hasBw = (n.bandwidth_in_mbps ?? 0) > 0 || (n.bandwidth_out_mbps ?? 0) > 0
+                        if (!hasBw && tagList.length === 0 && expDays === null && !hasPrice) return null
                         return (
                           <div className="flex flex-wrap items-center gap-1.5 -mt-1">
+                            <BandwidthBadge
+                              inMbps={n.bandwidth_in_mbps}
+                              outMbps={n.bandwidth_out_mbps}
+                            />
                             {tagList.map((tag) => (
                               <span
                                 key={tag}
@@ -1262,7 +1383,7 @@ export function App() {
                           <div className="space-y-1.5 pt-0.5">
                             <div className="flex items-center justify-between text-xs gap-2">
                               <span className="ph-text-2 inline-flex items-center gap-1">
-                                {t('月流量')}
+                                {n.traffic.reset_day === 0 ? t('累计流量') : t('月流量')}
                                 <span className="text-[10px] ph-text-3">
                                   ({trafficModeShort(n.traffic.mode)})
                                 </span>
@@ -1284,12 +1405,16 @@ export function App() {
                             />
                             <div className="flex items-center justify-between text-[11px] ph-text-3 tabular">
                               <span>{t('剩余')} {formatBytes(n.traffic.remaining_bytes)}</span>
-                              <span>{tf('{0} 天后重置', daysUntil(n.traffic.next_reset_at))}</span>
+                              <span>
+                                {n.traffic.reset_day === 0
+                                  ? t('不清零')
+                                  : tf('{0} 天后重置', daysUntil(n.traffic.next_reset_at))}
+                              </span>
                             </div>
                           </div>
                         ) : (
                           <div className="flex items-center justify-between text-xs pt-0.5 ph-text-2">
-                            <span>{t('周期流量')}</span>
+                            <span>{n.traffic?.reset_day === 0 ? t('累计流量') : t('周期流量')}</span>
                             <span className="tabular ph-text">
                               {formatBytes(n.traffic?.used_total)}
                               <span className="ph-text-3 ml-1">/ {t('不限')}</span>
@@ -1299,12 +1424,12 @@ export function App() {
                       </div>
 
                       {/* Footer: speed & load */}
-                      <div className="pt-2.5 border-t ph-border flex items-center justify-between text-xs ph-text-2 tabular">
-                        <div className="flex items-center gap-3">
+                      <div className="pt-2.5 border-t ph-border flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs ph-text-2 tabular">
+                        <div className="flex items-center gap-2.5 sm:gap-3 whitespace-nowrap">
                           <span>↓ {formatSpeed(m?.net_in_speed)}</span>
                           <span>↑ {formatSpeed(m?.net_out_speed)}</span>
                         </div>
-                        <span>Load {m ? m.load1.toFixed(2) : '-'}</span>
+                        <span className="whitespace-nowrap">Load {m ? m.load1.toFixed(2) : '-'}</span>
                       </div>
                     </div>
                   )

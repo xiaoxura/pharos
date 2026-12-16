@@ -25,10 +25,13 @@ function psQuoteArg(value: string): string {
 export function DeployModal({ node, publicUrl, onClose }: Props) {
   const { t } = useI18n()
   const [deployTab, setDeployTab] = useState<'systemd' | 'cross' | 'manual' | 'yaml'>('systemd')
+  const [downloadSource, setDownloadSource] = useState<'auto' | 'controller' | 'github'>('auto')
   const { origin, host, port, isTLS, fromConfig } = resolveEndpoint(publicUrl)
+  const githubReleaseBase = 'https://github.com/xiaoxura/pharos/releases/latest/download'
 
   function buildInstallCmd(n: AdminNode): string {
-    return `curl -fsSL ${shellQuoteArg(`${origin}/install-agent.sh`)} | sudo bash -s -- --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}`
+    const srcFlag = ` --source ${downloadSource}`
+    return `curl -fsSL ${shellQuoteArg(`${origin}/install-agent.sh`)} | sudo bash -s -- --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}${srcFlag}`
   }
 
   function buildUninstallCmd(): string {
@@ -36,11 +39,13 @@ export function DeployModal({ node, publicUrl, onClose }: Props) {
   }
 
   function buildMacCmd(n: AdminNode): string {
-    return `ARCH=$(uname -m | sed 's/x86_64/amd64/;s/arm64/arm64/') && curl -fsSL ${shellQuoteArg(`${origin}/downloads/pharos-agent-darwin-`)}"$ARCH" -o pharos-agent && chmod +x pharos-agent && ./pharos-agent --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}`
+    const base = downloadSource === 'github' ? githubReleaseBase : `${origin}/downloads`
+    return `ARCH=$(uname -m | sed 's/x86_64/amd64/;s/arm64/arm64/') && curl -fsSL ${shellQuoteArg(`${base}/pharos-agent-darwin-`)}"$ARCH" -o pharos-agent && chmod +x pharos-agent && ./pharos-agent --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}`
   }
 
   function buildWindowsCmd(n: AdminNode): string {
-    return `Invoke-WebRequest -Uri ${psQuoteArg(`${origin}/downloads/pharos-agent-windows-amd64.exe`)} -OutFile "pharos-agent.exe"; .\\pharos-agent.exe --host ${psQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${psQuoteArg(n.id)} --token ${psQuoteArg(n.token)}`
+    const base = downloadSource === 'github' ? githubReleaseBase : `${origin}/downloads`
+    return `Invoke-WebRequest -Uri ${psQuoteArg(`${base}/pharos-agent-windows-amd64.exe`)} -OutFile "pharos-agent.exe"; .\\pharos-agent.exe --host ${psQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${psQuoteArg(n.id)} --token ${psQuoteArg(n.token)}`
   }
 
   function buildAgentCmd(n: AdminNode): string {
@@ -92,6 +97,22 @@ report:
             </span>
           </div>
 
+          {(deployTab === 'systemd' || deployTab === 'cross') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[var(--ok-r-2)] bg-[var(--ok-fill)]">
+              <span className="text-xs ph-text-2">{t('二进制下载源')}</span>
+              <Segmented
+                size="sm"
+                value={downloadSource}
+                onChange={(v) => setDownloadSource(v as 'auto' | 'controller' | 'github')}
+                options={[
+                  { value: 'auto', label: t('自动') },
+                  { value: 'controller', label: t('仅主控') },
+                  { value: 'github', label: 'GitHub' },
+                ]}
+              />
+            </div>
+          )}
+
           {deployTab === 'systemd' && (
             <div className="space-y-4">
               <div className="space-y-2">
@@ -103,7 +124,11 @@ report:
                   onCopy={() => toast.success(t('已复制一键安装命令'))}
                 />
                 <p className="text-[11px] ph-text-3 leading-relaxed">
-                  {t('执行时会提示选择是否开启 Agent 自动更新（每 6 小时检查主控 / GitHub 新版本并热更新）；二进制优先从当前主控下载，缺失时回退 GitHub Releases。')}
+                  {downloadSource === 'controller'
+                    ? t('仅从当前主控下载 Agent 二进制（适合国内节点，请确保已在主控托管对应架构二进制）。')
+                    : downloadSource === 'github'
+                      ? t('直接从 GitHub Releases 下载并校验 SHA-256（适合海外节点，不消耗主控带宽）。')
+                      : t('优先从当前主控下载，缺失时自动回退 GitHub Releases；执行时会提示选择是否开启每 6 小时自动更新。')}
                 </p>
               </div>
 

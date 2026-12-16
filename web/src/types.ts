@@ -15,6 +15,8 @@ export interface TrafficStats {
   used_total: number
   remaining_bytes: number
   used_percent: number
+  boot_in?: number
+  boot_out?: number
 }
 
 export interface BillingInfo {
@@ -185,6 +187,8 @@ export interface NodeOverview {
   tags?: string
   note?: string
   hide_for_guest?: boolean
+  bandwidth_in_mbps?: number
+  bandwidth_out_mbps?: number
   sort_order: number
   online: boolean
   last_seen_at?: string
@@ -204,6 +208,8 @@ export interface AdminNode {
   tags?: string
   note: string
   hide_for_guest?: boolean
+  bandwidth_in_mbps?: number
+  bandwidth_out_mbps?: number
   token: string
   sort_order: number
   online: boolean
@@ -343,4 +349,50 @@ export interface BackupsResponse {
   interval_hours: number
   keep_count: number
   directory: string
+}
+
+export interface HostedAgentInfo {
+  name: string
+  size_bytes: number
+  sha256: string
+  updated_at: number
+}
+
+export interface SystemUpdateInfo {
+  current_version: string
+  commit: string
+  os: string
+  arch: string
+  executable: string
+  can_self_update: boolean
+  reason?: string
+  hosted_agents: HostedAgentInfo[]
+}
+
+export interface SystemUpdateCheckResult {
+  current_version: string
+  latest_version: string
+  tag_name: string
+  has_update: boolean
+  release_url: string
+  published_at: string
+  notes: string
+  asset_name: string
+  asset_available: boolean
+}
+
+export interface SystemUpdateApplyResult {
+  ok: boolean
+  from_version: string
+  to_version: string
+  synced_agents?: string[]
+  restarting: boolean
+}
+
+export interface AgentBinaryUploadResult {
+  ok: boolean
+  name: string
+  size_bytes: number
+  sha256: string
+  hosted_agents: HostedAgentInfo[]
 }

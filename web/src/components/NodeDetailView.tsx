@@ -19,6 +19,7 @@ import {
   splitTags,
   trafficModeLabel,
 } from '../utils/format'
+import { BandwidthBadge } from './BandwidthBadge'
 import { MetricChart } from './MetricChart'
 import { RegionBadge } from './RegionBadge'
 
@@ -130,9 +131,24 @@ export function NodeDetailView({
     void loadMetrics()
     if (range === 'custom') return
     const timer = window.setInterval(() => {
-      void loadMetrics()
+      if (document.visibilityState !== 'hidden') {
+        void loadMetrics()
+      }
     }, 15000)
-    return () => window.clearInterval(timer)
+    const onResume = () => {
+      if (document.visibilityState !== 'hidden') {
+        void loadMetrics()
+      }
+    }
+    document.addEventListener('visibilitychange', onResume)
+    window.addEventListener('pageshow', onResume)
+    window.addEventListener('online', onResume)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onResume)
+      window.removeEventListener('pageshow', onResume)
+      window.removeEventListener('online', onResume)
+    }
   }, [loadMetrics, range])
 
   const labels = useMemo(
@@ -172,138 +188,213 @@ export function NodeDetailView({
   const primaryLine = isDark ? '#E4E4E7' : '#1B1C22'
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <Button type="button" variant="outline" size="sm" onClick={onBack}>
-            <ArrowLeft className="w-3.5 h-3.5" />
-            {t('返回')}
-          </Button>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{
-                  backgroundColor: node.online ? 'var(--ok-success)' : 'var(--ok-text-3)',
-                }}
-              />
-              <h2 className="text-lg font-medium ph-text">{node.name}</h2>
-              <RegionBadge code={node.region} showName />
-              {node.group_name && <Badge tone="neutral">{node.group_name}</Badge>}
-              {node.hide_for_guest && (
-                <Badge tone="warning">
-                  <EyeOff className="w-3 h-3" />
-                  {t('对游客隐藏')}
-                </Badge>
+    <div className="space-y-4 sm:space-y-5">
+      <div className="space-y-3">
+        {/* Top row on mobile: back button + admin actions; desktop merges cleanly */}
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <Button type="button" variant="outline" size="sm" onClick={onBack}>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {t('返回')}
+              </Button>
+              {isAdmin && (
+                <div className="flex items-center gap-1.5 sm:hidden">
+                  <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
+                    <Terminal className="w-3.5 h-3.5" />
+                    {t('接入')}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
+                    <Pencil className="w-3.5 h-3.5" />
+                    {t('编辑配额')}
+                  </Button>
+                </div>
               )}
-              {splitTags(node.tags).map((tag) => (
-                <Badge key={tag} tone="neutral">
-                  {tag}
-                </Badge>
-              ))}
             </div>
-            <p className="text-xs ph-text-2 mt-1">
-              {hi
-                ? [
-                    isAdmin ? hi.hostname : '',
-                    `${hi.platform || hi.os} ${hi.platform_version} (${hi.arch})`.trim(),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : t('等待节点上报主机信息')}
-            </p>
-            {((isAdmin && (hi?.public_ipv4 || hi?.public_ipv6)) || expDays !== null || hasPrice || (node.uptime_30d ?? 0) > 0) && (
-              <div className="flex flex-wrap items-center gap-2 mt-2">
-                {isAdmin && (hi?.public_ipv4 || hi?.public_ipv6) && (
-                  <>
-                    <span className="inline-flex items-center gap-1 text-[11px] ph-text-3">
-                      <Lock className="w-3 h-3" />
-                      {t('公网 IP')}
-                    </span>
-                    {hi.public_ipv4 && (
-                      <button
-                        type="button"
-                        onClick={() => copyIP(hi.public_ipv4!)}
-                        className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer"
-                        title={t('点击复制 IPv4')}
-                      >
-                        <span>{hi.public_ipv4}</span>
-                        <Copy className="w-3 h-3 ph-text-3" />
-                      </button>
-                    )}
-                    {hi.public_ipv6 && (
-                      <button
-                        type="button"
-                        onClick={() => copyIP(hi.public_ipv6!)}
-                        className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer"
-                        title={t('点击复制 IPv6')}
-                      >
-                        <span>{hi.public_ipv6}</span>
-                        <Copy className="w-3 h-3 ph-text-3" />
-                      </button>
-                    )}
-                  </>
-                )}
-                {hasPrice && node.billing && (
-                  <Badge tone="neutral">
-                    {`${currencySymbol(node.billing.currency)}${node.billing.price}${node.billing.cycle ? `/${t(billingCycleLabel(node.billing.cycle))}` : ''}`}
+
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: node.online ? 'var(--ok-success)' : 'var(--ok-text-3)',
+                  }}
+                />
+                <h2 className="text-base sm:text-lg font-medium ph-text break-words">{node.name}</h2>
+                <RegionBadge code={node.region} showName />
+                {node.group_name && <Badge tone="neutral">{node.group_name}</Badge>}
+                <BandwidthBadge
+                  inMbps={node.bandwidth_in_mbps}
+                  outMbps={node.bandwidth_out_mbps}
+                  variant="badge"
+                />
+                {node.hide_for_guest && (
+                  <Badge tone="warning">
+                    <EyeOff className="w-3 h-3" />
+                    {t('对游客隐藏')}
                   </Badge>
                 )}
-                {expDays !== null && (
-                  <Badge tone={expDays <= 0 ? 'danger' : expDays <= 7 ? 'warning' : 'neutral'}>
-                    {node.billing?.auto_renew && <RefreshCw className="w-3 h-3" />}
-                    {expDays <= 0
-                      ? `${t('已到期')} (${formatFullDate(node.billing?.expires_at)})`
-                      : `${tf('剩余 {0} 天', expDays)} (${formatFullDate(node.billing?.expires_at)})${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                {splitTags(node.tags).map((tag) => (
+                  <Badge key={tag} tone="neutral">
+                    {tag}
                   </Badge>
-                )}
-                {(node.uptime_30d ?? 0) > 0 && (
-                  <Badge tone="success">{`${t('30 天可用率')} ${node.uptime_30d!.toFixed(2)}%`}</Badge>
-                )}
+                ))}
+              </div>
+              <p className="text-xs ph-text-2 mt-1 break-words">
+                {hi
+                  ? [
+                      isAdmin ? hi.hostname : '',
+                      `${hi.platform || hi.os} ${hi.platform_version} (${hi.arch})`.trim(),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : t('等待节点上报主机信息')}
+              </p>
+              {((isAdmin && (hi?.public_ipv4 || hi?.public_ipv6)) || expDays !== null || hasPrice || (node.uptime_30d ?? 0) > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2">
+                  {isAdmin && (hi?.public_ipv4 || hi?.public_ipv6) && (
+                    <>
+                      <span className="inline-flex items-center gap-1 text-[11px] ph-text-3">
+                        <Lock className="w-3 h-3" />
+                        {t('公网 IP')}
+                      </span>
+                      {hi.public_ipv4 && (
+                        <button
+                          type="button"
+                          onClick={() => copyIP(hi.public_ipv4!)}
+                          className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer max-w-full"
+                          title={t('点击复制 IPv4')}
+                        >
+                          <span className="truncate">{hi.public_ipv4}</span>
+                          <Copy className="w-3 h-3 ph-text-3 shrink-0" />
+                        </button>
+                      )}
+                      {hi.public_ipv6 && (
+                        <button
+                          type="button"
+                          onClick={() => copyIP(hi.public_ipv6!)}
+                          className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer max-w-full"
+                          title={t('点击复制 IPv6')}
+                        >
+                          <span className="truncate">{hi.public_ipv6}</span>
+                          <Copy className="w-3 h-3 ph-text-3 shrink-0" />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {hasPrice && node.billing && (
+                    <Badge tone="neutral">
+                      {`${currencySymbol(node.billing.currency)}${node.billing.price}${node.billing.cycle ? `/${t(billingCycleLabel(node.billing.cycle))}` : ''}`}
+                    </Badge>
+                  )}
+                  {expDays !== null && (
+                    <Badge
+                      tone={expDays <= 0 ? 'danger' : expDays <= 7 ? 'warning' : 'neutral'}
+                      title={`${formatFullDate(node.billing?.expires_at)}${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                    >
+                      {node.billing?.auto_renew && <RefreshCw className="w-3 h-3 shrink-0" />}
+                      <span className="sm:hidden">
+                        {expDays <= 0
+                          ? `${t('已到期')} · ${formatDateShort(node.billing?.expires_at)}`
+                          : `${tf('剩余 {0} 天', expDays)} · ${formatDateShort(node.billing?.expires_at)}`}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {expDays <= 0
+                          ? `${t('已到期')} (${formatFullDate(node.billing?.expires_at)})`
+                          : `${tf('剩余 {0} 天', expDays)} (${formatFullDate(node.billing?.expires_at)})${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                      </span>
+                    </Badge>
+                  )}
+                  {(node.uptime_30d ?? 0) > 0 && (
+                    <Badge tone="success">{`${t('30 天可用率')} ${node.uptime_30d!.toFixed(2)}%`}</Badge>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
+            {isAdmin && (
+              <div className="hidden sm:flex items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
+                  <Terminal className="w-3.5 h-3.5" />
+                  {t('接入')}
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
+                  <Pencil className="w-3.5 h-3.5" />
+                  {t('编辑配额')}
+                </Button>
               </div>
             )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
-            <>
-              <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
-                <Terminal className="w-3.5 h-3.5" />
-                {t('接入')}
+            <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
+              <div className="overflow-x-auto max-w-full min-w-0">
+                <Segmented
+                  size="sm"
+                  value={range}
+                  onChange={(v) => setRange(v as TimeRange)}
+                  options={[
+                    {
+                      value: '1h',
+                      label: (
+                        <>
+                          <span className="sm:hidden">1h</span>
+                          <span className="hidden sm:inline">{t('1 小时')}</span>
+                        </>
+                      ),
+                    },
+                    {
+                      value: '6h',
+                      label: (
+                        <>
+                          <span className="sm:hidden">6h</span>
+                          <span className="hidden sm:inline">{t('6 小时')}</span>
+                        </>
+                      ),
+                    },
+                    {
+                      value: '24h',
+                      label: (
+                        <>
+                          <span className="sm:hidden">24h</span>
+                          <span className="hidden sm:inline">{t('24 小时')}</span>
+                        </>
+                      ),
+                    },
+                    {
+                      value: '7d',
+                      label: (
+                        <>
+                          <span className="sm:hidden">7d</span>
+                          <span className="hidden sm:inline">{t('7 天')}</span>
+                        </>
+                      ),
+                    },
+                    {
+                      value: '30d',
+                      label: (
+                        <>
+                          <span className="sm:hidden">30d</span>
+                          <span className="hidden sm:inline">{t('30 天')}</span>
+                        </>
+                      ),
+                    },
+                    { value: 'custom', label: t('自定义') },
+                  ]}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                iconOnly
+                onClick={() => void loadMetrics()}
+                aria-label={t('刷新')}
+                title={t('刷新')}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
-                <Pencil className="w-3.5 h-3.5" />
-                {t('编辑配额')}
-              </Button>
-            </>
-          )}
-          <div className="overflow-x-auto max-w-full">
-            <Segmented
-              size="sm"
-              value={range}
-              onChange={(v) => setRange(v as TimeRange)}
-              options={[
-                { value: '1h', label: t('1 小时') },
-                { value: '6h', label: t('6 小时') },
-                { value: '24h', label: t('24 小时') },
-                { value: '7d', label: t('7 天') },
-                { value: '30d', label: t('30 天') },
-                { value: 'custom', label: t('自定义') },
-              ]}
-            />
+            </div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            iconOnly
-            onClick={() => void loadMetrics()}
-            aria-label={t('刷新')}
-            title={t('刷新')}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
         </div>
       </div>
 
@@ -328,10 +419,10 @@ export function NodeDetailView({
       )}
 
       {/* Hardware & live specs summary */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-        <div className="ph-card p-4">
-          <div className="text-xs ph-text-3">CPU</div>
-          <div className="text-lg font-medium ph-text tabular mt-1">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div className="ph-card p-3.5 sm:p-4 min-w-0">
+          <div className="text-[11px] sm:text-xs ph-text-3">CPU</div>
+          <div className="text-base sm:text-lg font-medium ph-text tabular mt-1 whitespace-nowrap">
             {formatPercent(latest?.cpu_percent)}
           </div>
           <div className="text-[11px] ph-text-3 truncate mt-1" title={hi?.cpu_model}>
@@ -339,35 +430,42 @@ export function NodeDetailView({
           </div>
         </div>
 
-        <div className="ph-card p-4">
-          <div className="text-xs ph-text-3">{t('内存')}</div>
-          <div className="text-lg font-medium ph-text tabular mt-1">
+        <div className="ph-card p-3.5 sm:p-4 min-w-0">
+          <div className="text-[11px] sm:text-xs ph-text-3">{t('内存')}</div>
+          <div className="text-base sm:text-lg font-medium ph-text tabular mt-1 whitespace-nowrap">
             {formatPercent(latest?.mem_percent)}
           </div>
-          <div className="text-[11px] ph-text-3 tabular mt-1">
+          <div className="text-[11px] ph-text-3 tabular truncate mt-1">
             {formatBytes(latest?.mem_used)} / {formatBytes(latest?.mem_total || hi?.mem_total)}
           </div>
         </div>
 
-        <div className="ph-card p-4">
-          <div className="text-xs ph-text-3">{t('磁盘')}</div>
-          <div className="text-lg font-medium ph-text tabular mt-1">
+        <div className="ph-card p-3.5 sm:p-4 min-w-0">
+          <div className="text-[11px] sm:text-xs ph-text-3">{t('磁盘')}</div>
+          <div className="text-base sm:text-lg font-medium ph-text tabular mt-1 whitespace-nowrap">
             {formatPercent(latest?.disk_percent)}
           </div>
-          <div className="text-[11px] ph-text-3 tabular mt-1">
+          <div className="text-[11px] ph-text-3 tabular truncate mt-1">
             {formatBytes(latest?.disk_used)} / {formatBytes(latest?.disk_total || hi?.disk_total)}
           </div>
         </div>
 
-        <div className="ph-card p-4">
-          <div className="text-xs ph-text-3">{t('运行时间 / 负载')}</div>
-          <div className="text-lg font-medium ph-text tabular mt-1">
+        <div className="ph-card p-3.5 sm:p-4 min-w-0">
+          <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('运行时间 / 负载')}</div>
+          <div className="text-base sm:text-lg font-medium ph-text tabular mt-1 whitespace-nowrap">
             {formatUptime(latest?.uptime)}
           </div>
-          <div className="text-[11px] ph-text-3 tabular mt-1">
+          <div
+            className="text-[11px] ph-text-3 tabular truncate mt-1"
+            title={
+              latest
+                ? `Load ${latest.load1.toFixed(2)} / ${latest.load5.toFixed(2)} / ${latest.load15.toFixed(2)}`
+                : undefined
+            }
+          >
             Load{' '}
             {latest
-              ? `${latest.load1.toFixed(2)} / ${latest.load5.toFixed(2)} / ${latest.load15.toFixed(2)}`
+              ? `${latest.load1.toFixed(2)} · ${latest.load5.toFixed(2)} · ${latest.load15.toFixed(2)}`
               : '-'}
           </div>
         </div>
@@ -375,15 +473,24 @@ export function NodeDetailView({
 
       {/* Billing cycle traffic quota card */}
       {node.traffic && (
-        <div className="ph-card p-5 space-y-3.5">
+        <div className="ph-card p-4 sm:p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium ph-text">{t('周期流量统计')}</h3>
+              <h3 className="text-sm font-medium ph-text">
+                {node.traffic.reset_day === 0 ? t('累计流量统计') : t('周期流量统计')}
+              </h3>
               <Badge tone="neutral">{t(trafficModeLabel(node.traffic.mode))}</Badge>
             </div>
             <div className="text-xs ph-text-2 tabular">
-              {tf('每月 {0} 日重置', node.traffic.reset_day)} · {t('下次')} {formatDateShort(node.traffic.next_reset_at)}
-              （{t('剩余')} {daysUntil(node.traffic.next_reset_at)} {t('天')}）
+              {node.traffic.reset_day === 0 ? (
+                t('跨月不清零 · 持续累加')
+              ) : (
+                <>
+                  {tf('每月 {0} 日重置', node.traffic.reset_day)} · {t('下次')}{' '}
+                  {formatDateShort(node.traffic.next_reset_at)}
+                  （{t('剩余')} {daysUntil(node.traffic.next_reset_at)} {t('天')}）
+                </>
+              )}
             </div>
           </div>
 
@@ -424,8 +531,14 @@ export function NodeDetailView({
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t ph-border text-xs ph-text-2 tabular">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-              <span>{t('本周期入站')} ↓ {formatBytes(node.traffic.used_in)}</span>
-              <span>{t('本周期出站')} ↑ {formatBytes(node.traffic.used_out)}</span>
+              <span>
+                {node.traffic.reset_day === 0 ? t('累计入站') : t('本周期入站')} ↓{' '}
+                {formatBytes(node.traffic.used_in)}
+              </span>
+              <span>
+                {node.traffic.reset_day === 0 ? t('累计出站') : t('本周期出站')} ↑{' '}
+                {formatBytes(node.traffic.used_out)}
+              </span>
               {node.traffic.offset_bytes !== 0 && (
                 <span className="ph-text-3">
                   {t('含校准偏移')} {node.traffic.offset_bytes > 0 ? '+' : '-'}

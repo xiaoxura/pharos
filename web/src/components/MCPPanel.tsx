@@ -56,6 +56,7 @@ const ADMIN_TOOLS = [
   { name: 'delete_node', desc: '删除节点及其历史数据（需 confirm=true 二次确认）' },
   { name: 'get_node_deploy_command', desc: '获取指定节点的一键安装脚本与 agent config.yml' },
   { name: 'rotate_node_token', desc: '重置节点 Agent 密钥并断开旧连接（需 confirm=true）' },
+  { name: 'trigger_node_update', desc: '通过 WebSocket 主动向指定或全部在线旧版本节点下发立即更新指令' },
   { name: 'create_probe / update_probe / delete_probe', desc: '增删改网络拨测目标（TCP / HTTP / ICMP / DNS / TLS）并实时广播给在线 Agent' },
   { name: 'create_incident / update_incident / delete_incident', desc: '创建或结束维护窗口、事件与首页公告' },
   { name: 'update_settings', desc: '修改站点名称、访问地址、离线超时与保留天数' },
