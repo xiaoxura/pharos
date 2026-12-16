@@ -42,20 +42,23 @@ type Server struct {
 	staticFS  fs.FS
 	agentsDir string
 	exeDir    string
-	backupDir string
-	backupMu  sync.Mutex
-	startedAt time.Time
+	backupDir    string
+	backupMu     sync.Mutex
+	alertMu      sync.Mutex
+	alertStreaks map[string]int
+	startedAt    time.Time
 	authLimit *authRateLimiter
 	mux       *http.ServeMux
 }
 
 func New(st *store.Store, logger *slog.Logger, staticFS fs.FS) *Server {
 	s := &Server{
-		store:     st,
-		hub:       NewHub(st, logger),
-		logger:    logger,
-		staticFS:  staticFS,
-		startedAt: time.Now(),
+		store:        st,
+		hub:          NewHub(st, logger),
+		logger:       logger,
+		staticFS:     staticFS,
+		alertStreaks: make(map[string]int),
+		startedAt:    time.Now(),
 		authLimit: newAuthRateLimiter(10, 5*time.Minute),
 		mux:       http.NewServeMux(),
 	}
@@ -820,7 +823,10 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		AlertTraffic:        current.AlertTraffic,
 		AlertExpireDays:     current.AlertExpireDays,
 		AlertProbeLoss:      current.AlertProbeLoss,
+		AlertTLSDays:        current.AlertTLSDays,
+		AlertHoldCount:      current.AlertHoldCount,
 		NotifyWebhook:       current.NotifyWebhook,
+		NotifyWebhookKind:   current.NotifyWebhookKind,
 		NotifyTelegramToken: current.NotifyTelegramToken,
 		NotifyTelegramChat:  current.NotifyTelegramChat,
 	}

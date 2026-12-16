@@ -101,7 +101,10 @@ type alertSettingsDTO struct {
 	AlertTraffic        int    `json:"alert_traffic"`
 	AlertExpireDays     int    `json:"alert_expire_days"`
 	AlertProbeLoss      int    `json:"alert_probe_loss"`
+	AlertTLSDays        int    `json:"alert_tls_days"`
+	AlertHoldCount      int    `json:"alert_hold_count"`
 	NotifyWebhook       string `json:"notify_webhook"`
+	NotifyWebhookKind   string `json:"notify_webhook_kind"`
 	NotifyTelegramToken string `json:"notify_telegram_token"`
 	NotifyTelegramChat  string `json:"notify_telegram_chat"`
 }
@@ -116,7 +119,10 @@ func alertSettingsFrom(cfg store.SiteSettings) alertSettingsDTO {
 		AlertTraffic:        cfg.AlertTraffic,
 		AlertExpireDays:     cfg.AlertExpireDays,
 		AlertProbeLoss:      cfg.AlertProbeLoss,
+		AlertTLSDays:        cfg.AlertTLSDays,
+		AlertHoldCount:      cfg.AlertHoldCount,
 		NotifyWebhook:       cfg.NotifyWebhook,
+		NotifyWebhookKind:   cfg.NotifyWebhookKind,
 		NotifyTelegramToken: cfg.NotifyTelegramToken,
 		NotifyTelegramChat:  cfg.NotifyTelegramChat,
 	}
@@ -150,7 +156,14 @@ func (s *Server) handleAdminUpdateAlertSettings(w http.ResponseWriter, r *http.R
 	cfg.AlertTraffic = req.AlertTraffic
 	cfg.AlertExpireDays = req.AlertExpireDays
 	cfg.AlertProbeLoss = req.AlertProbeLoss
+	cfg.AlertTLSDays = req.AlertTLSDays
+	if req.AlertHoldCount > 0 {
+		cfg.AlertHoldCount = req.AlertHoldCount
+	}
 	cfg.NotifyWebhook = req.NotifyWebhook
+	if req.NotifyWebhookKind != "" {
+		cfg.NotifyWebhookKind = req.NotifyWebhookKind
+	}
 	cfg.NotifyTelegramToken = req.NotifyTelegramToken
 	cfg.NotifyTelegramChat = req.NotifyTelegramChat
 	if err := s.store.UpdateSettings(r.Context(), cfg); err != nil {
@@ -211,6 +224,7 @@ func (s *Server) handleAdminTestAlert(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && r.ContentLength != 0 {
 		var override struct {
 			NotifyWebhook       *string `json:"notify_webhook"`
+			NotifyWebhookKind   *string `json:"notify_webhook_kind"`
 			NotifyTelegramToken *string `json:"notify_telegram_token"`
 			NotifyTelegramChat  *string `json:"notify_telegram_chat"`
 		}
@@ -225,6 +239,9 @@ func (s *Server) handleAdminTestAlert(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				cfg.NotifyWebhook = wh
+			}
+			if override.NotifyWebhookKind != nil {
+				cfg.NotifyWebhookKind = store.NormalizeWebhookKind(*override.NotifyWebhookKind)
 			}
 			if override.NotifyTelegramToken != nil {
 				cfg.NotifyTelegramToken = strings.TrimSpace(*override.NotifyTelegramToken)

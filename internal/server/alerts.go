@@ -81,6 +81,10 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 	if cfg.AlertProbeLoss <= 0 {
 		probeStats = nil
 	}
+	var tlsStats []store.TLSProbeStatus
+	if cfg.AlertTLSDays > 0 {
+		tlsStats, _ = s.store.RecentTLSProbeStatus(ctx, now.Add(-24*time.Hour).Unix())
+	}
 
 	active, err := s.store.ListActiveAlerts(ctx)
 	if err != nil {
@@ -91,7 +95,7 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 		activeByKey[a.NodeID+"|"+a.Kind] = a
 	}
 
-	firing := make(map[string]alertCondition)
+	rawBreaching := make(map[string]alertCondition)
 	offlineNodes := make(map[string]bool)
 	for _, n := range nodes {
 		if !n.Online {
@@ -119,9 +123,83 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 			}
 		}
 		for _, c := range list {
-			firing[n.ID+"|"+c.Kind] = c
+			rawBreaching[n.ID+"|"+c.Kind] = c
 		}
 	}
+
+	// Deduplicate TLS cert expiry alerts per target (pick the lowest days left, keeping
+	// the existing firing alert's node_id if one is already active so alerts never flap across nodes).
+	if cfg.AlertTLSDays > 0 && len(tlsStats) > 0 {
+		existingTLSNode := make(map[string]string)
+		for _, a := range active {
+			if strings.HasPrefix(a.Kind, "tls:") {
+				if _, ok := nodeByID[a.NodeID]; ok {
+					existingTLSNode[strings.TrimPrefix(a.Kind, "tls:")] = a.NodeID
+				}
+			}
+		}
+		bestByTarget := make(map[string]store.TLSProbeStatus)
+		for _, st := range tlsStats {
+			if _, exists := nodeByID[st.NodeID]; !exists {
+				continue
+			}
+			prev, ok := bestByTarget[st.TargetID]
+			if !ok || st.DaysLeft < prev.DaysLeft {
+				bestByTarget[st.TargetID] = st
+			}
+		}
+		for targetID, st := range bestByTarget {
+			if st.DaysLeft <= float64(cfg.AlertTLSDays) {
+				sev := "warning"
+				if st.DaysLeft <= 3 {
+					sev = "critical"
+				}
+				ownerNodeID := st.NodeID
+				if prevNode, ok := existingTLSNode[targetID]; ok {
+					ownerNodeID = prevNode
+				}
+				rawBreaching[ownerNodeID+"|tls:"+targetID] = alertCondition{
+					Kind:      "tls:" + targetID,
+					Severity:  sev,
+					Title:     fmt.Sprintf("TLS 证书临期：%s", st.TargetName),
+					Message:   fmt.Sprintf("目标「%s」（%s）证书剩余 %.0f 天（阈值 %d 天）", st.TargetName, st.Target, st.DaysLeft, cfg.AlertTLSDays),
+					Value:     st.DaysLeft,
+					Threshold: float64(cfg.AlertTLSDays),
+				}
+			}
+		}
+	}
+
+	// Apply consecutive hold count debounce for instant live-metric conditions (cpu/mem/disk/temp).
+	holdCount := cfg.AlertHoldCount
+	if holdCount < 1 {
+		holdCount = 1
+	}
+	firing := make(map[string]alertCondition, len(rawBreaching))
+	s.alertMu.Lock()
+	if s.alertStreaks == nil {
+		s.alertStreaks = make(map[string]int)
+	}
+	for key, c := range rawBreaching {
+		if isLiveMetricAlertKind(c.Kind) {
+			s.alertStreaks[key]++
+			if _, alreadyActive := activeByKey[key]; alreadyActive || s.alertStreaks[key] >= holdCount {
+				firing[key] = c
+			}
+		} else {
+			firing[key] = c
+		}
+	}
+	for key := range s.alertStreaks {
+		if _, ok := rawBreaching[key]; !ok {
+			nodeID, kind, _ := strings.Cut(key, "|")
+			if offlineNodes[nodeID] && isLiveMetricAlertKind(kind) {
+				continue
+			}
+			delete(s.alertStreaks, key)
+		}
+	}
+	s.alertMu.Unlock()
 
 	// Resolve alerts whose condition is no longer firing.
 	for key, a := range activeByKey {
@@ -325,8 +403,8 @@ func (s *Server) sendAlertNotification(ctx context.Context, cfg store.SiteSettin
 func (s *Server) deliverNotification(ctx context.Context, cfg store.SiteSettings, payload notifyPayload) bool {
 	ok := false
 	if cfg.NotifyWebhook != "" {
-		if err := postWebhook(ctx, cfg.NotifyWebhook, payload); err != nil {
-			s.logger.Warn("webhook notification failed", "err", err)
+		if err := postWebhook(ctx, cfg.NotifyWebhook, cfg.NotifyWebhookKind, payload); err != nil {
+			s.logger.Warn("webhook notification failed", "kind", cfg.NotifyWebhookKind, "err", err)
 		} else {
 			ok = true
 		}
@@ -341,8 +419,41 @@ func (s *Server) deliverNotification(ctx context.Context, cfg store.SiteSettings
 	return ok
 }
 
-func postWebhook(ctx context.Context, endpoint string, payload notifyPayload) error {
-	body, err := json.Marshal(payload)
+func buildWebhookBody(kind string, payload notifyPayload) ([]byte, error) {
+	text := fmt.Sprintf("%s\n%s", payload.Title, payload.Message)
+	switch store.NormalizeWebhookKind(kind) {
+	case "feishu":
+		return json.Marshal(map[string]any{
+			"msg_type": "text",
+			"content":  map[string]string{"text": text},
+		})
+	case "dingtalk", "wecom":
+		return json.Marshal(map[string]any{
+			"msgtype": "text",
+			"text":    map[string]string{"content": text},
+		})
+	case "bark":
+		barkLevel := "active"
+		if payload.Level == "critical" {
+			barkLevel = "timeSensitive"
+		}
+		return json.Marshal(map[string]any{
+			"title": payload.Title,
+			"body":  payload.Message,
+			"group": "Pharos",
+			"level": barkLevel,
+		})
+	case "discord":
+		return json.Marshal(map[string]any{
+			"content": fmt.Sprintf("**%s**\n%s", payload.Title, payload.Message),
+		})
+	default:
+		return json.Marshal(payload)
+	}
+}
+
+func postWebhook(ctx context.Context, endpoint, kind string, payload notifyPayload) error {
+	body, err := buildWebhookBody(kind, payload)
 	if err != nil {
 		return err
 	}

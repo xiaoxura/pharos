@@ -37,8 +37,8 @@ flowchart LR
   - 主控内置 `/install-agent.sh` 与 `/downloads/pharos-agent-linux-{arch}`，优先从主控 `pharos-data/agents/` 分发，缺失时回退 GitHub Releases。
   - Agent 支持可选的每 6 小时自动更新（安装时交互式询问，或通过 `--auto-update` / `--no-auto-update` 指定），升级前校验 SHA-256 与 ELF 头并原子热替换。
 - **告警与通知**
-  - 全局阈值告警：节点离线、CPU / 内存 / 磁盘 / 温度超限、周期流量超限、账单临期/到期、近 10 分钟拨测丢包率超限；恢复时自动标记并推送恢复通知。
-  - 通知渠道极简：通用 Webhook（POST JSON，含 `title` / `message` / `level` / `event` / `node_name` 等字段）与 Telegram Bot（Token + Chat ID），留空则只记录告警；后台支持发送测试通知。
+  - 全局阈值告警：节点离线、CPU / 内存 / 磁盘 / 温度超限（支持连续触发防抖避免毛刺误报）、周期流量超限、账单临期/到期、近 10 分钟拨测丢包率超限、TLS 证书临期；恢复时自动标记并推送恢复通知。
+  - 通知渠道极简：Webhook 支持自动适配通用 JSON / 飞书 / 钉钉 / 企业微信 / Bark / Discord 格式，另支持 Telegram Bot（Token + Chat ID），留空则只记录告警；后台支持未保存直接发送测试通知。
   - 告警历史保留触发与恢复记录，支持删除单条或清空已恢复记录；维护窗口期间自动暂停全部告警评估与通知。
 - **公开状态页与事件管理**
   - 内置 `/status` 公开状态页：节点分组在线状态、CPU / 内存 / 流量概览、30 天可用率（SLA），以及进行中的事件、公告与维护窗口。

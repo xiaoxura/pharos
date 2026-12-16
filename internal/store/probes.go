@@ -449,6 +449,45 @@ GROUP BY pr.node_id, pr.target_id, pt.name`, sinceUnix)
 	return out, rows.Err()
 }
 
+// TLSProbeStatus holds the latest successful TLS probe certificate expiry reading for a node/target pair.
+type TLSProbeStatus struct {
+	NodeID     string
+	TargetID   string
+	TargetName string
+	Target     string
+	DaysLeft   float64
+}
+
+func (s *Store) RecentTLSProbeStatus(ctx context.Context, sinceUnix int64) ([]TLSProbeStatus, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT pr.node_id, pr.target_id, pt.name, pt.target, pr.extra
+FROM probe_results pr
+JOIN probe_targets pt ON pt.id = pr.target_id
+JOIN (
+	SELECT node_id, target_id, MAX(ts) AS max_ts
+	FROM probe_results
+	WHERE ts >= ? AND success = 1
+	GROUP BY node_id, target_id
+) latest ON latest.node_id = pr.node_id AND latest.target_id = pr.target_id AND latest.max_ts = pr.ts
+WHERE pt.enabled = 1 AND pt.type = 'tls'
+ORDER BY pr.target_id ASC, pr.node_id ASC`, sinceUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TLSProbeStatus
+	for rows.Next() {
+		var st TLSProbeStatus
+		if err := rows.Scan(&st.NodeID, &st.TargetID, &st.TargetName, &st.Target, &st.DaysLeft); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) PruneOldProbeResults(ctx context.Context, cutoffUnix int64) (int64, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()

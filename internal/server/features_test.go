@@ -326,3 +326,96 @@ func TestAlertOfflineDoesNotFalselyResolveAndMCPPreservesProbeFields(t *testing.
 		t.Fatalf("postTelegram leaked token in error: %v", err)
 	}
 }
+
+func TestWebhookAdaptersDebounceAndTLSCertAlert(t *testing.T) {
+	// 1. Webhook payload adapters for all 6 supported platforms.
+	p := notifyPayload{Title: "CPU high", Message: "node-1 at 95%", Level: "critical", Event: "firing"}
+	checks := map[string]string{
+		"generic":  `"event":"firing"`,
+		"feishu":   `"msg_type":"text"`,
+		"dingtalk": `"msgtype":"text"`,
+		"wecom":    `"msgtype":"text"`,
+		"bark":     `"timeSensitive"`,
+		"discord":  `**CPU high**`,
+	}
+	for kind, want := range checks {
+		b, err := buildWebhookBody(kind, p)
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Fatalf("webhook kind %q expected %q in %s (err=%v)", kind, want, b, err)
+		}
+	}
+
+	// 2. Alert hold-count debounce + TLS certificate expiry alert.
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "pharos.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_, _ = st.SetupAdmin(ctx, "admin", "password123", "Lab", "")
+	cfg, _ := st.GetSettings(ctx)
+	cfg.AlertCPU = 80
+	cfg.AlertHoldCount = 2
+	cfg.AlertTLSDays = 14
+	if err := st.UpdateSettings(ctx, cfg); err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+
+	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	node, err := st.CreateNode(ctx, store.NodeUpsertInput{Name: "tls-node"})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	// Simulate an online agent with high CPU.
+	now := time.Now()
+	srv.hub.mu.Lock()
+	srv.hub.agents[node.ID] = &liveAgent{
+		nodeID:   node.ID,
+		lastSeen: now,
+		latest:   &model.MetricSnapshot{Timestamp: now.Unix(), CPUPercent: 95},
+	}
+	srv.hub.mu.Unlock()
+
+	// Create TLS probe with 10 days remaining (<= 14 threshold).
+	tlsProbe, err := st.CreateProbeTarget(ctx, "MainTLS", model.ProbeTypeTLS, "example.com:443", 60, true, 0, "")
+	if err != nil {
+		t.Fatalf("create tls probe: %v", err)
+	}
+	if err := st.InsertProbeResults(ctx, node.ID, []model.ProbeResult{
+		{TargetID: tlsProbe.ID, Timestamp: now.Unix(), LatencyMs: 20, Success: true, Detail: "证书剩余 10 天", Extra: 10},
+	}); err != nil {
+		t.Fatalf("insert tls result: %v", err)
+	}
+
+	// First tick: CPU alert should be held (streak 1 < 2), TLS cert alert fires immediately.
+	srv.evaluateAlerts(ctx)
+	active, _ := st.ListActiveAlerts(ctx)
+	hasCPU, hasTLS := false, false
+	for _, a := range active {
+		if a.Kind == "cpu" {
+			hasCPU = true
+		}
+		if a.Kind == "tls:"+tlsProbe.ID {
+			hasTLS = true
+		}
+	}
+	if hasCPU {
+		t.Fatalf("expected CPU alert to be debounced on first evaluation tick")
+	}
+	if !hasTLS {
+		t.Fatalf("expected TLS cert expiry alert to fire, active=%+v", active)
+	}
+
+	// Second tick: CPU streak reaches 2 -> CPU alert now fires.
+	srv.evaluateAlerts(ctx)
+	active, _ = st.ListActiveAlerts(ctx)
+	for _, a := range active {
+		if a.Kind == "cpu" {
+			hasCPU = true
+		}
+	}
+	if !hasCPU {
+		t.Fatalf("expected CPU alert to fire on second consecutive breach tick")
+	}
+}

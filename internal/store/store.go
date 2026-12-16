@@ -53,7 +53,10 @@ type SiteSettings struct {
 	AlertTraffic        int    `json:"alert_traffic"`
 	AlertExpireDays     int    `json:"alert_expire_days"`
 	AlertProbeLoss      int    `json:"alert_probe_loss"`
+	AlertTLSDays        int    `json:"alert_tls_days"`
+	AlertHoldCount      int    `json:"alert_hold_count"`
 	NotifyWebhook       string `json:"notify_webhook"`
+	NotifyWebhookKind   string `json:"notify_webhook_kind"`
 	NotifyTelegramToken string `json:"notify_telegram_token"`
 	NotifyTelegramChat  string `json:"notify_telegram_chat"`
 }
@@ -309,7 +312,10 @@ CREATE TABLE IF NOT EXISTS availability (
 		"alert_traffic":         "90",
 		"alert_expire_days":     "7",
 		"alert_probe_loss":      "50",
+		"alert_tls_days":        "14",
+		"alert_hold_count":      "2",
 		"notify_webhook":        "",
+		"notify_webhook_kind":   "generic",
 		"notify_telegram_token": "",
 		"notify_telegram_chat":  "",
 	}
@@ -650,6 +656,9 @@ func (s *Store) GetSettings(ctx context.Context) (SiteSettings, error) {
 		AlertTraffic:        90,
 		AlertExpireDays:     7,
 		AlertProbeLoss:      50,
+		AlertTLSDays:        14,
+		AlertHoldCount:      2,
+		NotifyWebhookKind:   "generic",
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
 	if err != nil {
@@ -717,8 +726,18 @@ func (s *Store) GetSettings(ctx context.Context) (SiteSettings, error) {
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 100 {
 				cfg.AlertProbeLoss = n
 			}
+		case "alert_tls_days":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 90 {
+				cfg.AlertTLSDays = n
+			}
+		case "alert_hold_count":
+			if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 10 {
+				cfg.AlertHoldCount = n
+			}
 		case "notify_webhook":
 			cfg.NotifyWebhook = v
+		case "notify_webhook_kind":
+			cfg.NotifyWebhookKind = NormalizeWebhookKind(v)
 		case "notify_telegram_token":
 			cfg.NotifyTelegramToken = v
 		case "notify_telegram_chat":
@@ -793,7 +812,18 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg SiteSettings) error {
 	} else if cfg.AlertProbeLoss > 100 {
 		cfg.AlertProbeLoss = 100
 	}
+	if cfg.AlertTLSDays < 0 {
+		cfg.AlertTLSDays = 0
+	} else if cfg.AlertTLSDays > 90 {
+		cfg.AlertTLSDays = 90
+	}
+	if cfg.AlertHoldCount < 1 {
+		cfg.AlertHoldCount = 1
+	} else if cfg.AlertHoldCount > 10 {
+		cfg.AlertHoldCount = 10
+	}
 	cfg.NotifyWebhook = strings.TrimSpace(cfg.NotifyWebhook)
+	cfg.NotifyWebhookKind = NormalizeWebhookKind(cfg.NotifyWebhookKind)
 	if len(cfg.NotifyWebhook) > 500 {
 		cfg.NotifyWebhook = cfg.NotifyWebhook[:500]
 	}
@@ -832,7 +862,10 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg SiteSettings) error {
 		"alert_traffic":         strconv.Itoa(cfg.AlertTraffic),
 		"alert_expire_days":     strconv.Itoa(cfg.AlertExpireDays),
 		"alert_probe_loss":      strconv.Itoa(cfg.AlertProbeLoss),
+		"alert_tls_days":        strconv.Itoa(cfg.AlertTLSDays),
+		"alert_hold_count":      strconv.Itoa(cfg.AlertHoldCount),
 		"notify_webhook":        cfg.NotifyWebhook,
+		"notify_webhook_kind":   cfg.NotifyWebhookKind,
 		"notify_telegram_token": cfg.NotifyTelegramToken,
 		"notify_telegram_chat":  cfg.NotifyTelegramChat,
 	}
@@ -842,6 +875,15 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg SiteSettings) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func NormalizeWebhookKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "feishu", "dingtalk", "wecom", "bark", "discord":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "generic"
+	}
 }
 
 func validateHTTPURL(raw string) error {
