@@ -60,11 +60,13 @@ func (s *Server) runAlertLoop(ctx context.Context) {
 }
 
 func (s *Server) evaluateAlerts(ctx context.Context) {
+	now := time.Now()
+	_, _ = s.store.AdvanceAutoRenewNodes(ctx, now)
+
 	cfg, err := s.store.GetSettings(ctx)
 	if err != nil || !cfg.AlertEnabled {
 		return
 	}
-	now := time.Now()
 	if underMaintenance, err := s.store.ActiveMaintenanceAt(ctx, now.Unix()); err != nil || underMaintenance {
 		return
 	}
@@ -375,11 +377,15 @@ func evaluateNodeConditions(cfg store.SiteSettings, n model.NodeOverview) []aler
 			})
 		} else if daysLeft <= int64(cfg.AlertExpireDays) {
 			remDays := int64(math.Ceil(float64(diffSec) / 86400.0))
+			msg := fmt.Sprintf("节点「%s」将在 %d 天内到期（%s）", name, remDays, time.Unix(n.Billing.ExpiresAt, 0).Format("2006-01-02"))
+			if n.Billing.AutoRenew {
+				msg += "（已开启自动续费）"
+			}
 			out = append(out, alertCondition{
 				Kind:      "expire",
 				Severity:  "warning",
 				Title:     "节点即将到期：" + name,
-				Message:   fmt.Sprintf("节点「%s」将在 %d 天内到期（%s）", name, remDays, time.Unix(n.Billing.ExpiresAt, 0).Format("2006-01-02")),
+				Message:   msg,
 				Value:     float64(remDays),
 				Threshold: float64(cfg.AlertExpireDays),
 			})

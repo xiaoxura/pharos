@@ -367,19 +367,24 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 
 	h.mu.RLock()
 	for _, n := range nodes {
+		if !includePrivate && n.HideForGuest {
+			continue
+		}
 		ov := model.NodeOverview{
-			ID:         n.ID,
-			Name:       n.Name,
-			GroupName:  n.GroupName,
-			Region:     n.Region,
-			Note:       n.Note,
-			SortOrder:  n.SortOrder,
-			LastSeenAt: n.LastSeenAt,
-			HostInfo:   n.HostInfo,
-			Traffic:    n.Traffic,
-			Billing:    n.Billing,
-			Uptime30d:  uptimeMap[n.ID],
-			CreatedAt:  n.CreatedAt,
+			ID:           n.ID,
+			Name:         n.Name,
+			GroupName:    n.GroupName,
+			Region:       n.Region,
+			Tags:         n.Tags,
+			Note:         n.Note,
+			HideForGuest: n.HideForGuest,
+			SortOrder:    n.SortOrder,
+			LastSeenAt:   n.LastSeenAt,
+			HostInfo:     n.HostInfo,
+			Traffic:      n.Traffic,
+			Billing:      n.Billing,
+			Uptime30d:    uptimeMap[n.ID],
+			CreatedAt:    n.CreatedAt,
 		}
 		if ts, ok := h.traffic[n.ID]; ok {
 			ov.Traffic = ts.ToStats(now)
@@ -430,6 +435,9 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 	if err != nil {
 		return model.NodeOverview{}, err
 	}
+	if !includePrivate && n.HideForGuest {
+		return model.NodeOverview{}, store.ErrNotFound
+	}
 
 	now := time.Now()
 	h.mu.RLock()
@@ -444,17 +452,19 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 	h.mu.RUnlock()
 
 	ov := model.NodeOverview{
-		ID:         n.ID,
-		Name:       n.Name,
-		GroupName:  n.GroupName,
-		Region:     n.Region,
-		Note:       n.Note,
-		SortOrder:  n.SortOrder,
-		LastSeenAt: n.LastSeenAt,
-		HostInfo:   n.HostInfo,
-		Traffic:    n.Traffic,
-		Billing:    n.Billing,
-		CreatedAt:  n.CreatedAt,
+		ID:           n.ID,
+		Name:         n.Name,
+		GroupName:    n.GroupName,
+		Region:       n.Region,
+		Tags:         n.Tags,
+		Note:         n.Note,
+		HideForGuest: n.HideForGuest,
+		SortOrder:    n.SortOrder,
+		LastSeenAt:   n.LastSeenAt,
+		HostInfo:     n.HostInfo,
+		Traffic:      n.Traffic,
+		Billing:      n.Billing,
+		CreatedAt:    n.CreatedAt,
 	}
 	if liveTraffic != nil {
 		ov.Traffic = *liveTraffic
@@ -491,7 +501,7 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 
 func redactOverview(ov *model.NodeOverview) {
 	ov.Note = ""
-	ov.Billing = model.BillingInfo{}
+	ov.HideForGuest = false
 	if ov.HostInfo != nil {
 		cp := *ov.HostInfo
 		cp.Hostname = ""

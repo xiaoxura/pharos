@@ -198,3 +198,78 @@ func TestUpdateAdminAccountAndSQLitePragmas(t *testing.T) {
 		t.Fatalf("expected canceled context error from InsertProbeResults")
 	}
 }
+
+func TestNodeTagsHideForGuestAndAutoRenew(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "pharos.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	// Month-end clamping: Jan 31 + 1 month => Feb 28 (non-leap year 2025).
+	jan31 := time.Date(2025, 1, 31, 23, 59, 59, 0, time.UTC)
+	feb1 := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	nextExp, changed := AdvanceBillingExpiry(model.BillingInfo{
+		Cycle:     "monthly",
+		ExpiresAt: jan31.Unix(),
+		AutoRenew: true,
+	}, feb1)
+	if !changed {
+		t.Fatalf("expected monthly auto-renew to advance")
+	}
+	got := time.Unix(nextExp, 0).UTC()
+	if got.Year() != 2025 || got.Month() != 2 || got.Day() != 28 {
+		t.Fatalf("expected 2025-02-28, got %s", got.Format(time.RFC3339))
+	}
+
+	// Onetime cycle must not allow auto-renew.
+	past := time.Now().Add(-48 * time.Hour).Unix()
+	n1, err := st.CreateNode(ctx, NodeUpsertInput{
+		Name:         "Hidden-HK",
+		Tags:         "CN2 GIA, 1Gbps",
+		HideForGuest: true,
+		Billing: model.BillingInfo{
+			Price:     19.9,
+			Currency:  "USD",
+			Cycle:     "monthly",
+			ExpiresAt: past,
+			AutoRenew: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	if n1.Tags != "CN2 GIA, 1Gbps" || !n1.HideForGuest || !n1.Billing.AutoRenew {
+		t.Fatalf("unexpected created node metadata: %+v", n1)
+	}
+	if n1.Billing.ExpiresAt <= time.Now().Unix() {
+		t.Fatalf("expected auto-renew node read to report rolled-forward expires_at, got %d", n1.Billing.ExpiresAt)
+	}
+
+	updated, err := st.AdvanceAutoRenewNodes(ctx, time.Now())
+	if err != nil || updated != 1 {
+		t.Fatalf("expected 1 auto-renew DB update, got updated=%d err=%v", updated, err)
+	}
+	// Second run should be a no-op since DB was updated.
+	updated2, err := st.AdvanceAutoRenewNodes(ctx, time.Now())
+	if err != nil || updated2 != 0 {
+		t.Fatalf("expected 0 auto-renew updates on second pass, got %d err=%v", updated2, err)
+	}
+
+	// Onetime disables auto_renew.
+	n2, err := st.CreateNode(ctx, NodeUpsertInput{
+		Name: "OneTime",
+		Billing: model.BillingInfo{
+			Cycle:     "onetime",
+			ExpiresAt: past,
+			AutoRenew: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create onetime node: %v", err)
+	}
+	if n2.Billing.AutoRenew {
+		t.Fatalf("expected onetime cycle to normalize auto_renew=false")
+	}
+}

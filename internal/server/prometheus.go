@@ -93,21 +93,19 @@ func (s *Server) handlePrometheus(w http.ResponseWriter, r *http.Request) {
 		write("pharos_node_traffic_used_percent{%s} %.2f\n", labels[i], n.Traffic.UsedPercent)
 	})
 
-	if authed {
-		hasExpires := false
-		for _, n := range nodes {
+	hasExpires := false
+	for _, n := range nodes {
+		if n.Billing.ExpiresAt > 0 {
+			hasExpires = true
+			break
+		}
+	}
+	if hasExpires {
+		emitFamily("pharos_node_billing_expires_timestamp_seconds", "Unix timestamp when the node subscription expires.", "gauge", func(i int, n model.NodeOverview) {
 			if n.Billing.ExpiresAt > 0 {
-				hasExpires = true
-				break
+				write("pharos_node_billing_expires_timestamp_seconds{%s} %d\n", labels[i], n.Billing.ExpiresAt)
 			}
-		}
-		if hasExpires {
-			emitFamily("pharos_node_billing_expires_timestamp_seconds", "Unix timestamp when the node subscription expires.", "gauge", func(i int, n model.NodeOverview) {
-				if n.Billing.ExpiresAt > 0 {
-					write("pharos_node_billing_expires_timestamp_seconds{%s} %d\n", labels[i], n.Billing.ExpiresAt)
-				}
-			})
-		}
+		})
 	}
 
 	emitLatestFloat := func(name, help string, get func(m *model.MetricSnapshot) float64) {

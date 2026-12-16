@@ -499,6 +499,9 @@ func (s *Store) ensureNodeColumns() error {
 		{"billing_currency", "ALTER TABLE nodes ADD COLUMN billing_currency TEXT NOT NULL DEFAULT 'CNY'"},
 		{"billing_cycle", "ALTER TABLE nodes ADD COLUMN billing_cycle TEXT NOT NULL DEFAULT ''"},
 		{"expires_at", "ALTER TABLE nodes ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0"},
+		{"billing_auto_renew", "ALTER TABLE nodes ADD COLUMN billing_auto_renew INTEGER NOT NULL DEFAULT 0"},
+		{"tags", "ALTER TABLE nodes ADD COLUMN tags TEXT NOT NULL DEFAULT ''"},
+		{"hide_for_guest", "ALTER TABLE nodes ADD COLUMN hide_for_guest INTEGER NOT NULL DEFAULT 0"},
 		{"latest_detail_json", "ALTER TABLE nodes ADD COLUMN latest_detail_json TEXT NOT NULL DEFAULT ''"},
 		{"traffic_version", "ALTER TABLE nodes ADD COLUMN traffic_version INTEGER NOT NULL DEFAULT 0"},
 	}
@@ -942,12 +945,23 @@ type NodeUpsertInput struct {
 	Name               string
 	GroupName          string
 	Region             string
+	Tags               string
 	Note               string
+	HideForGuest       bool
 	SortOrder          int
 	Traffic            model.TrafficConfig
 	Billing            model.BillingInfo
 	CalibrateUsedBytes *uint64
 	ResetCycleUsage    bool
+}
+
+func normalizeTags(raw string) string {
+	s := strings.TrimSpace(raw)
+	runes := []rune(s)
+	if len(runes) > 200 {
+		s = string(runes[:200])
+	}
+	return s
 }
 
 func normalizeBilling(b model.BillingInfo) model.BillingInfo {
@@ -966,7 +980,109 @@ func normalizeBilling(b model.BillingInfo) model.BillingInfo {
 	if b.ExpiresAt < 0 {
 		b.ExpiresAt = 0
 	}
+	if b.Cycle == "" || b.Cycle == "onetime" {
+		b.AutoRenew = false
+	}
 	return b
+}
+
+func billingCycleMonths(cycle string) int {
+	switch cycle {
+	case "monthly":
+		return 1
+	case "quarterly":
+		return 3
+	case "semiannual":
+		return 6
+	case "annual":
+		return 12
+	default:
+		return 0
+	}
+}
+
+// AdvanceBillingExpiry rolls an expired auto-renewing subscription forward by its recurring cycle
+// until it is strictly after now. Returns (newExpiresAt, changed).
+func AdvanceBillingExpiry(b model.BillingInfo, now time.Time) (int64, bool) {
+	if !b.AutoRenew || b.ExpiresAt <= 0 {
+		return b.ExpiresAt, false
+	}
+	months := billingCycleMonths(b.Cycle)
+	if months <= 0 {
+		return b.ExpiresAt, false
+	}
+	nowUnix := now.Unix()
+	if b.ExpiresAt > nowUnix {
+		return b.ExpiresAt, false
+	}
+
+	cur := time.Unix(b.ExpiresAt, 0).In(now.Location())
+	y, m, origDay := cur.Date()
+	hh, mm, ss := cur.Clock()
+
+	for step := 1; step <= 1200; step++ {
+		ny, nm := addMonths(y, m, months*step)
+		day := origDay
+		if maxD := daysInMonth(ny, nm, now.Location()); day > maxD {
+			day = maxD
+		}
+		cand := time.Date(ny, nm, day, hh, mm, ss, 0, now.Location())
+		if cand.Unix() > nowUnix {
+			return cand.Unix(), true
+		}
+	}
+	return b.ExpiresAt, false
+}
+
+// AdvanceAutoRenewNodes persists rolled-forward expiration dates for auto-renewing nodes whose
+// current expiration timestamp has passed.
+func (s *Store) AdvanceAutoRenewNodes(ctx context.Context, now time.Time) (int, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+
+	nowUnix := now.Unix()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, billing_cycle, expires_at
+FROM nodes
+WHERE billing_auto_renew = 1 AND expires_at > 0 AND expires_at <= ?`, nowUnix)
+	if err != nil {
+		return 0, err
+	}
+	type pending struct {
+		id    string
+		cycle string
+		exp   int64
+	}
+	var list []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.cycle, &p.exp); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		list = append(list, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	updated := 0
+	for _, p := range list {
+		nextExp, changed := AdvanceBillingExpiry(model.BillingInfo{
+			Cycle:     p.cycle,
+			ExpiresAt: p.exp,
+			AutoRenew: true,
+		}, now)
+		if !changed {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE nodes SET expires_at = ?, updated_at = ? WHERE id = ?`, nextExp, nowUnix, p.id); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node, error) {
@@ -997,18 +1113,28 @@ func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node,
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 
+	hideInt := 0
+	if in.HideForGuest {
+		hideInt = 1
+	}
+	autoRenewInt := 0
+	if billing.AutoRenew {
+		autoRenewInt = 1
+	}
+
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO nodes (
-	id, name, group_name, region, note, token, sort_order,
+	id, name, group_name, region, tags, note, hide_for_guest, token, sort_order,
 	host_info_json, last_seen_at, created_at, updated_at,
 	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
-	billing_price, billing_currency, billing_cycle, expires_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?)`,
-		id, name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), strings.TrimSpace(in.Note),
+	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?, ?)`,
+		id, name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), normalizeTags(in.Tags),
+		strings.TrimSpace(in.Note), hideInt,
 		token, in.SortOrder, ts, ts,
 		in.Traffic.LimitBytes, mode, resetDay, cycleStart.Unix(), offset,
-		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt,
+		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt, autoRenewInt,
 	)
 	if err != nil {
 		return model.Node{}, err
@@ -1078,18 +1204,28 @@ FROM nodes WHERE id = ?`, id).Scan(
 		cur.OffsetBytes = int64(*in.CalibrateUsedBytes) - raw
 	}
 
+	hideInt := 0
+	if in.HideForGuest {
+		hideInt = 1
+	}
+	autoRenewInt := 0
+	if billing.AutoRenew {
+		autoRenewInt = 1
+	}
+
 	res, err := tx.ExecContext(ctx, `
 UPDATE nodes
-SET name = ?, group_name = ?, region = ?, note = ?, sort_order = ?, updated_at = ?,
+SET name = ?, group_name = ?, region = ?, tags = ?, note = ?, hide_for_guest = ?, sort_order = ?, updated_at = ?,
 	traffic_limit = ?, traffic_mode = ?, traffic_reset_day = ?, traffic_cycle_start = ?,
 	traffic_used_in = ?, traffic_used_out = ?, traffic_offset = ?, traffic_version = traffic_version + 1,
-	billing_price = ?, billing_currency = ?, billing_cycle = ?, expires_at = ?
+	billing_price = ?, billing_currency = ?, billing_cycle = ?, expires_at = ?, billing_auto_renew = ?
 WHERE id = ?`,
-		name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), strings.TrimSpace(in.Note),
+		name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), normalizeTags(in.Tags),
+		strings.TrimSpace(in.Note), hideInt,
 		in.SortOrder, now.Unix(),
 		cur.LimitBytes, cur.Mode, cur.ResetDay, cur.CycleStart,
 		cur.UsedIn, cur.UsedOut, cur.OffsetBytes,
-		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt, id,
+		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt, autoRenewInt, id,
 	)
 	if err != nil {
 		return model.Node{}, err
@@ -1186,24 +1322,31 @@ func (s *Store) getNodeLocked(ctx context.Context, id string, includeToken bool)
 	var n model.Node
 	var hostJSON string
 	var lastSeen, createdAt, updatedAt int64
+	var hideInt, autoRenewInt int
 	var ts TrafficState
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, group_name, region, note, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
+SELECT id, name, group_name, region, tags, note, hide_for_guest, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
 	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
-	billing_price, billing_currency, billing_cycle, expires_at
+	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
 FROM nodes WHERE id = ?`, id).Scan(
-		&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Note, &n.Token, &n.SortOrder,
+		&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.Token, &n.SortOrder,
 		&hostJSON, &lastSeen, &createdAt, &updatedAt,
 		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
 		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
-		&n.Billing.Price, &n.Billing.Currency, &n.Billing.Cycle, &n.Billing.ExpiresAt,
+		&n.Billing.Price, &n.Billing.Currency, &n.Billing.Cycle, &n.Billing.ExpiresAt, &autoRenewInt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Node{}, ErrNotFound
 	}
 	if err != nil {
 		return model.Node{}, err
+	}
+	n.HideForGuest = hideInt != 0
+	n.Billing.AutoRenew = autoRenewInt != 0
+	now := time.Now()
+	if nextExp, changed := AdvanceBillingExpiry(n.Billing, now); changed {
+		n.Billing.ExpiresAt = nextExp
 	}
 	if !includeToken {
 		n.Token = ""
@@ -1218,7 +1361,7 @@ FROM nodes WHERE id = ?`, id).Scan(
 		t := time.Unix(lastSeen, 0).UTC()
 		n.LastSeenAt = &t
 	}
-	n.Traffic = ts.ToStats(time.Now())
+	n.Traffic = ts.ToStats(now)
 	n.CreatedAt = time.Unix(createdAt, 0).UTC()
 	n.UpdatedAt = time.Unix(updatedAt, 0).UTC()
 	return n, nil
@@ -1228,10 +1371,10 @@ func (s *Store) ListNodes(ctx context.Context, includeToken bool) ([]model.Node,
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, group_name, region, note, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
+SELECT id, name, group_name, region, tags, note, hide_for_guest, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
 	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
-	billing_price, billing_currency, billing_cycle, expires_at
+	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
 FROM nodes
 ORDER BY sort_order ASC, created_at ASC`)
 	if err != nil {
@@ -1245,15 +1388,21 @@ ORDER BY sort_order ASC, created_at ASC`)
 		var n model.Node
 		var hostJSON string
 		var lastSeen, createdAt, updatedAt int64
+		var hideInt, autoRenewInt int
 		var ts TrafficState
 		if err := rows.Scan(
-			&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Note, &n.Token, &n.SortOrder,
+			&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.Token, &n.SortOrder,
 			&hostJSON, &lastSeen, &createdAt, &updatedAt,
 			&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
 			&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
-			&n.Billing.Price, &n.Billing.Currency, &n.Billing.Cycle, &n.Billing.ExpiresAt,
+			&n.Billing.Price, &n.Billing.Currency, &n.Billing.Cycle, &n.Billing.ExpiresAt, &autoRenewInt,
 		); err != nil {
 			return nil, err
+		}
+		n.HideForGuest = hideInt != 0
+		n.Billing.AutoRenew = autoRenewInt != 0
+		if nextExp, changed := AdvanceBillingExpiry(n.Billing, now); changed {
+			n.Billing.ExpiresAt = nextExp
 		}
 		if !includeToken {
 			n.Token = ""

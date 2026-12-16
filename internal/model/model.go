@@ -40,12 +40,13 @@ type TrafficStats struct {
 	UsedPercent    float64 `json:"used_percent"`
 }
 
-// BillingInfo stores optional VPS renewal & cost metadata (price/currency redacted for guests).
+// BillingInfo stores optional VPS renewal & cost metadata.
 type BillingInfo struct {
 	Price     float64 `json:"price,omitempty"`
 	Currency  string  `json:"currency,omitempty"` // CNY | USD | EUR | HKD | JPY
 	Cycle     string  `json:"cycle,omitempty"`    // monthly | quarterly | semiannual | annual | onetime
 	ExpiresAt int64   `json:"expires_at,omitempty"`
+	AutoRenew bool    `json:"auto_renew,omitempty"`
 }
 
 // ProbeTarget defines a network latency/loss target pushed to agents.
@@ -208,37 +209,41 @@ type MetricDetail struct {
 
 // Node represents a managed server registered in the controller.
 type Node struct {
-	ID         string       `json:"id"`
-	Name       string       `json:"name"`
-	GroupName  string       `json:"group_name"`
-	Region     string       `json:"region"`
-	Note       string       `json:"note"`
-	Token      string       `json:"token,omitempty"`
-	SortOrder  int          `json:"sort_order"`
-	Traffic    TrafficStats `json:"traffic"`
-	Billing    BillingInfo  `json:"billing"`
-	HostInfo   *HostInfo    `json:"host_info,omitempty"`
-	LastSeenAt *time.Time   `json:"last_seen_at,omitempty"`
-	CreatedAt  time.Time    `json:"created_at"`
-	UpdatedAt  time.Time    `json:"updated_at"`
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	GroupName    string       `json:"group_name"`
+	Region       string       `json:"region"`
+	Tags         string       `json:"tags,omitempty"`
+	Note         string       `json:"note"`
+	HideForGuest bool         `json:"hide_for_guest,omitempty"`
+	Token        string       `json:"token,omitempty"`
+	SortOrder    int          `json:"sort_order"`
+	Traffic      TrafficStats `json:"traffic"`
+	Billing      BillingInfo  `json:"billing"`
+	HostInfo     *HostInfo    `json:"host_info,omitempty"`
+	LastSeenAt   *time.Time   `json:"last_seen_at,omitempty"`
+	CreatedAt    time.Time    `json:"created_at"`
+	UpdatedAt    time.Time    `json:"updated_at"`
 }
 
 // NodeOverview combines stored node metadata with live status and latest snapshot.
 type NodeOverview struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	GroupName  string          `json:"group_name"`
-	Region     string          `json:"region"`
-	Note       string          `json:"note,omitempty"`
-	SortOrder  int             `json:"sort_order"`
-	Online     bool            `json:"online"`
-	LastSeenAt *time.Time      `json:"last_seen_at,omitempty"`
-	HostInfo   *HostInfo       `json:"host_info,omitempty"`
-	Latest     *MetricSnapshot `json:"latest,omitempty"`
-	Traffic    TrafficStats    `json:"traffic"`
-	Billing    BillingInfo     `json:"billing"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Uptime30d  float64         `json:"uptime_30d,omitempty"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	GroupName    string          `json:"group_name"`
+	Region       string          `json:"region"`
+	Tags         string          `json:"tags,omitempty"`
+	Note         string          `json:"note,omitempty"`
+	HideForGuest bool            `json:"hide_for_guest,omitempty"`
+	SortOrder    int             `json:"sort_order"`
+	Online       bool            `json:"online"`
+	LastSeenAt   *time.Time      `json:"last_seen_at,omitempty"`
+	HostInfo     *HostInfo       `json:"host_info,omitempty"`
+	Latest       *MetricSnapshot `json:"latest,omitempty"`
+	Traffic      TrafficStats    `json:"traffic"`
+	Billing      BillingInfo     `json:"billing"`
+	CreatedAt    time.Time       `json:"created_at"`
+	Uptime30d    float64         `json:"uptime_30d,omitempty"`
 }
 
 // AgentMessage is the envelope sent over WebSocket from Agent to Server.

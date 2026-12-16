@@ -648,11 +648,11 @@ func (s *Server) handleAdminExportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = cw.Write([]string{
-		"id", "name", "group", "region", "online", "ipv4", "ipv6",
+		"id", "name", "group", "region", "tags", "hide_for_guest", "online", "ipv4", "ipv6",
 		"cpu_percent", "mem_percent", "disk_percent", "uptime_30d",
 		"traffic_used_in", "traffic_used_out", "traffic_used_total", "traffic_limit",
 		"traffic_used_percent", "billing_price", "billing_currency", "billing_cycle",
-		"expires_at", "note",
+		"billing_auto_renew", "expires_at", "note",
 	})
 	for _, n := range nodes {
 		ipv4, ipv6 := "", ""
@@ -669,7 +669,7 @@ func (s *Server) handleAdminExportCSV(w http.ResponseWriter, r *http.Request) {
 			expires = time.Unix(n.Billing.ExpiresAt, 0).Format(time.RFC3339)
 		}
 		_ = cw.Write([]string{
-			n.ID, n.Name, n.GroupName, n.Region, strconv.FormatBool(n.Online), ipv4, ipv6,
+			n.ID, n.Name, n.GroupName, n.Region, n.Tags, strconv.FormatBool(n.HideForGuest), strconv.FormatBool(n.Online), ipv4, ipv6,
 			fmt.Sprintf("%.2f", cpu), fmt.Sprintf("%.2f", mem), fmt.Sprintf("%.2f", disk),
 			fmt.Sprintf("%.2f", n.Uptime30d),
 			strconv.FormatUint(n.Traffic.UsedIn, 10),
@@ -678,7 +678,7 @@ func (s *Server) handleAdminExportCSV(w http.ResponseWriter, r *http.Request) {
 			strconv.FormatUint(n.Traffic.LimitBytes, 10),
 			fmt.Sprintf("%.2f", n.Traffic.UsedPercent),
 			fmt.Sprintf("%.2f", n.Billing.Price),
-			n.Billing.Currency, n.Billing.Cycle, expires, n.Note,
+			n.Billing.Currency, n.Billing.Cycle, strconv.FormatBool(n.Billing.AutoRenew), expires, n.Note,
 		})
 	}
 	cw.Flush()

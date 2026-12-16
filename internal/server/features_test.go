@@ -157,15 +157,15 @@ func TestFeatureAPIs(t *testing.T) {
 		!strings.Contains(prom, "pharos_node_billing_expires_timestamp_seconds") {
 		t.Fatalf("unexpected authenticated prometheus output: %s", prom)
 	}
-	// Public (unauthenticated) scrape must omit billing expiry.
+	// Public (unauthenticated) scrape also exposes billing expiry (only private note and sensitive host fields are admin-only).
 	pubResp, err := http.Get(ts.URL + "/metrics")
 	if err != nil || pubResp.StatusCode != http.StatusOK {
 		t.Fatalf("public metrics endpoint: %v %v", pubResp.StatusCode, err)
 	}
 	pubPromBytes, _ := io.ReadAll(pubResp.Body)
 	pubResp.Body.Close()
-	if strings.Contains(string(pubPromBytes), "pharos_node_billing_expires_timestamp_seconds") {
-		t.Fatalf("public prometheus output should not expose billing expiry")
+	if !strings.Contains(string(pubPromBytes), "pharos_node_billing_expires_timestamp_seconds") {
+		t.Fatalf("public prometheus output should include billing expiry")
 	}
 	if strings.Contains(prom, "203.0.113") {
 		t.Fatalf("prometheus output should not leak private IPs")

@@ -548,7 +548,9 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := s.store.GetNode(r.Context(), id, false); errors.Is(err, store.ErrNotFound) {
+	_, _, authed := s.currentSession(r)
+	node, err := s.store.GetNode(r.Context(), id, false)
+	if errors.Is(err, store.ErrNotFound) || (!authed && err == nil && node.HideForGuest) {
 		writeError(w, http.StatusNotFound, "node not found")
 		return
 	} else if err != nil {
@@ -575,7 +577,9 @@ func (s *Server) handleNodeProbes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, err := s.store.GetNode(r.Context(), id, false); errors.Is(err, store.ErrNotFound) {
+	_, _, authed := s.currentSession(r)
+	node, err := s.store.GetNode(r.Context(), id, false)
+	if errors.Is(err, store.ErrNotFound) || (!authed && err == nil && node.HideForGuest) {
 		writeError(w, http.StatusNotFound, "node not found")
 		return
 	} else if err != nil {
@@ -679,7 +683,10 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		Name               string  `json:"name"`
 		GroupName          string  `json:"group_name"`
 		Region             string  `json:"region"`
+		Tags               string  `json:"tags"`
 		Note               string  `json:"note"`
+		HideForGuest       bool    `json:"hide_for_guest"`
+		SortOrder          int     `json:"sort_order"`
 		TrafficLimitBytes  uint64  `json:"traffic_limit_bytes"`
 		TrafficMode        string  `json:"traffic_mode"`
 		TrafficResetDay    int     `json:"traffic_reset_day"`
@@ -688,16 +695,20 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		BillingCurrency    string  `json:"billing_currency"`
 		BillingCycle       string  `json:"billing_cycle"`
 		ExpiresAt          int64   `json:"expires_at"`
+		BillingAutoRenew   bool    `json:"billing_auto_renew"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 	node, err := s.store.CreateNode(r.Context(), store.NodeUpsertInput{
-		Name:      req.Name,
-		GroupName: req.GroupName,
-		Region:    req.Region,
-		Note:      req.Note,
+		Name:         req.Name,
+		GroupName:    req.GroupName,
+		Region:       req.Region,
+		Tags:         req.Tags,
+		Note:         req.Note,
+		HideForGuest: req.HideForGuest,
+		SortOrder:    req.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: req.TrafficLimitBytes,
 			Mode:       req.TrafficMode,
@@ -708,6 +719,7 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 			Currency:  req.BillingCurrency,
 			Cycle:     req.BillingCycle,
 			ExpiresAt: req.ExpiresAt,
+			AutoRenew: req.BillingAutoRenew,
 		},
 		CalibrateUsedBytes: req.CalibrateUsedBytes,
 	})
@@ -724,7 +736,9 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Name               string  `json:"name"`
 		GroupName          string  `json:"group_name"`
 		Region             string  `json:"region"`
+		Tags               string  `json:"tags"`
 		Note               string  `json:"note"`
+		HideForGuest       bool    `json:"hide_for_guest"`
 		SortOrder          int     `json:"sort_order"`
 		TrafficLimitBytes  uint64  `json:"traffic_limit_bytes"`
 		TrafficMode        string  `json:"traffic_mode"`
@@ -735,17 +749,20 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		BillingCurrency    string  `json:"billing_currency"`
 		BillingCycle       string  `json:"billing_cycle"`
 		ExpiresAt          int64   `json:"expires_at"`
+		BillingAutoRenew   bool    `json:"billing_auto_renew"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 	node, err := s.store.UpdateNode(r.Context(), id, store.NodeUpsertInput{
-		Name:      req.Name,
-		GroupName: req.GroupName,
-		Region:    req.Region,
-		Note:      req.Note,
-		SortOrder: req.SortOrder,
+		Name:         req.Name,
+		GroupName:    req.GroupName,
+		Region:       req.Region,
+		Tags:         req.Tags,
+		Note:         req.Note,
+		HideForGuest: req.HideForGuest,
+		SortOrder:    req.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: req.TrafficLimitBytes,
 			Mode:       req.TrafficMode,
@@ -756,6 +773,7 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 			Currency:  req.BillingCurrency,
 			Cycle:     req.BillingCycle,
 			ExpiresAt: req.ExpiresAt,
+			AutoRenew: req.BillingAutoRenew,
 		},
 		CalibrateUsedBytes: req.CalibrateUsedBytes,
 		ResetCycleUsage:    req.ResetCycleUsage,

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -327,5 +328,109 @@ func TestSSEDisconnectsOnAuthRevocation(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatalf("SSE stream did not disconnect after public_view was disabled")
+	}
+}
+
+func TestHideForGuestEnforcedAcrossPublicEndpoints(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "pharos.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if _, err := st.SetupAdmin(ctx, "admin", "password123", "Pharos", ""); err != nil {
+		t.Fatalf("setup admin: %v", err)
+	}
+	pubNode, err := st.CreateNode(ctx, store.NodeUpsertInput{
+		Name: "Public-JP",
+		Tags: "IIJ, 1Gbps",
+	})
+	if err != nil {
+		t.Fatalf("create pub node: %v", err)
+	}
+	privNode, err := st.CreateNode(ctx, store.NodeUpsertInput{
+		Name:         "Secret-Lab",
+		Tags:         "Internal",
+		HideForGuest: true,
+	})
+	if err != nil {
+		t.Fatalf("create hidden node: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := New(st, logger, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Guest /api/nodes lists only Public-JP and preserves public tags.
+	resp, err := http.Get(ts.URL + "/api/nodes")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("guest list nodes: %v %v", err, resp)
+	}
+	var listRes struct {
+		Nodes []model.NodeOverview `json:"nodes"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&listRes)
+	resp.Body.Close()
+	if len(listRes.Nodes) != 1 || listRes.Nodes[0].ID != pubNode.ID || listRes.Nodes[0].Tags != "IIJ, 1Gbps" {
+		t.Fatalf("expected only Public-JP with tags for guest, got %+v", listRes.Nodes)
+	}
+
+	// 2. Guest direct access to hidden node detail, metrics, and probes must all 404.
+	for _, path := range []string{
+		"/api/nodes/" + privNode.ID,
+		"/api/nodes/" + privNode.ID + "/metrics?range=1h",
+		"/api/nodes/" + privNode.ID + "/probes?range=1h",
+	} {
+		r, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for guest %s, got %d", path, r.StatusCode)
+		}
+	}
+
+	// 3. Guest /metrics must not include Secret-Lab.
+	mResp, err := http.Get(ts.URL + "/metrics")
+	if err != nil || mResp.StatusCode != http.StatusOK {
+		t.Fatalf("guest /metrics: %v %v", err, mResp)
+	}
+	mBody, _ := io.ReadAll(mResp.Body)
+	mResp.Body.Close()
+	if strings.Contains(string(mBody), "Secret-Lab") {
+		t.Fatalf("guest /metrics leaked hidden node: %s", string(mBody))
+	}
+
+	// 4. Logged-in admin sees both nodes and hide_for_guest flag.
+	jar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Jar: jar}
+	loginResp, err := adminClient.Post(ts.URL+"/api/auth/login", "application/json", strings.NewReader(`{"username":"admin","password":"password123"}`))
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("admin login: %v %v", err, loginResp)
+	}
+	loginResp.Body.Close()
+
+	aResp, err := adminClient.Get(ts.URL + "/api/nodes")
+	if err != nil || aResp.StatusCode != http.StatusOK {
+		t.Fatalf("admin list nodes: %v %v", err, aResp)
+	}
+	var adminList struct {
+		Nodes []model.NodeOverview `json:"nodes"`
+	}
+	_ = json.NewDecoder(aResp.Body).Decode(&adminList)
+	aResp.Body.Close()
+	if len(adminList.Nodes) != 2 {
+		t.Fatalf("expected admin to see 2 nodes, got %d", len(adminList.Nodes))
+	}
+	foundHidden := false
+	for _, n := range adminList.Nodes {
+		if n.ID == privNode.ID && n.HideForGuest {
+			foundHidden = true
+		}
+	}
+	if !foundHidden {
+		t.Fatalf("expected admin list to include Secret-Lab with hide_for_guest=true, got %+v", adminList.Nodes)
 	}
 }

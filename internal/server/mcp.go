@@ -632,7 +632,10 @@ func mcpToolCatalog() []mcpToolDef {
 					"name":                map[string]any{"type": "string", "description": "Display name for the server (1-80 chars)"},
 					"group_name":          map[string]any{"type": "string", "description": "Optional group name, e.g. HK, JP, Production"},
 					"region":              map[string]any{"type": "string", "description": "Optional ISO country/region code (e.g. HK, JP, US, SG); leave empty for auto-detection by public IP"},
+					"tags":                map[string]any{"type": "string", "description": "Optional public tags / route labels (comma-separated, e.g. CN2 GIA, 1Gbps), visible to guests"},
 					"note":                map[string]any{"type": "string", "description": "Private admin note (hidden from unauthenticated visitors)"},
+					"hide_for_guest":      map[string]any{"type": "boolean", "description": "Hide this node from unauthenticated visitors"},
+					"sort_order":          map[string]any{"type": "integer", "description": "Display sort order (smaller appears first)"},
 					"traffic_limit_gb":    map[string]any{"type": "number", "description": "Monthly traffic quota in GiB (0 = unlimited)"},
 					"traffic_limit_bytes": map[string]any{"type": "integer", "description": "Exact monthly traffic quota in bytes (overrides traffic_limit_gb if set)"},
 					"traffic_mode":        map[string]any{"type": "string", "enum": []string{"both", "out", "in", "max"}, "description": "Traffic billing mode (default: both)"},
@@ -640,6 +643,7 @@ func mcpToolCatalog() []mcpToolDef {
 					"billing_price":       map[string]any{"type": "number", "description": "Renewal price amount"},
 					"billing_currency":    map[string]any{"type": "string", "enum": []string{"CNY", "USD", "EUR", "HKD", "JPY"}, "description": "Currency code (default: CNY)"},
 					"billing_cycle":       map[string]any{"type": "string", "enum": []string{"", "monthly", "quarterly", "semiannual", "annual", "onetime"}, "description": "Billing renewal cycle"},
+					"billing_auto_renew":  map[string]any{"type": "boolean", "description": "Auto-advance expiration date by billing cycle when due"},
 					"expires_at":          map[string]any{"type": "string", "description": "Expiration date as YYYY-MM-DD, RFC3339, or Unix seconds (empty or 0 = none)"},
 				},
 				"required": []string{"name"},
@@ -657,7 +661,9 @@ func mcpToolCatalog() []mcpToolDef {
 					"name":                 map[string]any{"type": "string"},
 					"group_name":           map[string]any{"type": "string"},
 					"region":               map[string]any{"type": "string", "description": "ISO region code or empty string for auto-detection"},
+					"tags":                 map[string]any{"type": "string", "description": "Public tags / route labels (comma-separated)"},
 					"note":                 map[string]any{"type": "string"},
+					"hide_for_guest":       map[string]any{"type": "boolean", "description": "Hide this node from unauthenticated visitors"},
 					"sort_order":           map[string]any{"type": "integer"},
 					"traffic_limit_gb":     map[string]any{"type": "number", "description": "Monthly traffic quota in GiB (0 = unlimited)"},
 					"traffic_limit_bytes":  map[string]any{"type": "integer"},
@@ -669,6 +675,7 @@ func mcpToolCatalog() []mcpToolDef {
 					"billing_price":        map[string]any{"type": "number"},
 					"billing_currency":     map[string]any{"type": "string", "enum": []string{"CNY", "USD", "EUR", "HKD", "JPY"}},
 					"billing_cycle":        map[string]any{"type": "string", "enum": []string{"", "monthly", "quarterly", "semiannual", "annual", "onetime"}},
+					"billing_auto_renew":   map[string]any{"type": "boolean"},
 					"expires_at":           map[string]any{"type": "string", "description": "Expiration date as YYYY-MM-DD, RFC3339, Unix seconds, or empty to clear"},
 				},
 				"required": []string{"node_id"},
@@ -1230,7 +1237,7 @@ func (s *Server) mcpListNodes(ctx context.Context, rawArgs json.RawMessage) (any
 			if n.HostInfo != nil {
 				hostname = n.HostInfo.Hostname
 			}
-			hay := strings.ToLower(n.ID + " " + n.Name + " " + n.GroupName + " " + n.Region + " " + hostname + " " + n.Note)
+			hay := strings.ToLower(n.ID + " " + n.Name + " " + n.GroupName + " " + n.Region + " " + n.Tags + " " + hostname + " " + n.Note)
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -1640,7 +1647,10 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 		Name              string   `json:"name"`
 		GroupName         string   `json:"group_name"`
 		Region            string   `json:"region"`
+		Tags              string   `json:"tags"`
 		Note              string   `json:"note"`
+		HideForGuest      bool     `json:"hide_for_guest"`
+		SortOrder         int      `json:"sort_order"`
 		TrafficLimitGB    *float64 `json:"traffic_limit_gb"`
 		TrafficLimitBytes *uint64  `json:"traffic_limit_bytes"`
 		TrafficMode       string   `json:"traffic_mode"`
@@ -1648,6 +1658,7 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 		BillingPrice      float64  `json:"billing_price"`
 		BillingCurrency   string   `json:"billing_currency"`
 		BillingCycle      string   `json:"billing_cycle"`
+		BillingAutoRenew  bool     `json:"billing_auto_renew"`
 		ExpiresAt         string   `json:"expires_at"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -1667,10 +1678,13 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 	}
 
 	node, err := s.store.CreateNode(ctx, store.NodeUpsertInput{
-		Name:      args.Name,
-		GroupName: args.GroupName,
-		Region:    args.Region,
-		Note:      args.Note,
+		Name:         args.Name,
+		GroupName:    args.GroupName,
+		Region:       args.Region,
+		Tags:         args.Tags,
+		Note:         args.Note,
+		HideForGuest: args.HideForGuest,
+		SortOrder:    args.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: limitBytes,
 			Mode:       args.TrafficMode,
@@ -1681,6 +1695,7 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 			Currency:  args.BillingCurrency,
 			Cycle:     args.BillingCycle,
 			ExpiresAt: expUnix,
+			AutoRenew: args.BillingAutoRenew,
 		},
 	})
 	if err != nil {
@@ -1699,7 +1714,9 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 		Name               *string  `json:"name"`
 		GroupName          *string  `json:"group_name"`
 		Region             *string  `json:"region"`
+		Tags               *string  `json:"tags"`
 		Note               *string  `json:"note"`
+		HideForGuest       *bool    `json:"hide_for_guest"`
 		SortOrder          *int     `json:"sort_order"`
 		TrafficLimitGB     *float64 `json:"traffic_limit_gb"`
 		TrafficLimitBytes  *uint64  `json:"traffic_limit_bytes"`
@@ -1711,6 +1728,7 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 		BillingPrice       *float64 `json:"billing_price"`
 		BillingCurrency    *string  `json:"billing_currency"`
 		BillingCycle       *string  `json:"billing_cycle"`
+		BillingAutoRenew   *bool    `json:"billing_auto_renew"`
 		ExpiresAt          *string  `json:"expires_at"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -1727,11 +1745,13 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 	}
 
 	in := store.NodeUpsertInput{
-		Name:      existing.Name,
-		GroupName: existing.GroupName,
-		Region:    existing.Region,
-		Note:      existing.Note,
-		SortOrder: existing.SortOrder,
+		Name:         existing.Name,
+		GroupName:    existing.GroupName,
+		Region:       existing.Region,
+		Tags:         existing.Tags,
+		Note:         existing.Note,
+		HideForGuest: existing.HideForGuest,
+		SortOrder:    existing.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: existing.Traffic.LimitBytes,
 			Mode:       existing.Traffic.Mode,
@@ -1750,8 +1770,14 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 	if args.Region != nil {
 		in.Region = *args.Region
 	}
+	if args.Tags != nil {
+		in.Tags = *args.Tags
+	}
 	if args.Note != nil {
 		in.Note = *args.Note
+	}
+	if args.HideForGuest != nil {
+		in.HideForGuest = *args.HideForGuest
 	}
 	if args.SortOrder != nil {
 		in.SortOrder = *args.SortOrder
@@ -1785,6 +1811,9 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 	}
 	if args.BillingCycle != nil {
 		in.Billing.Cycle = *args.BillingCycle
+	}
+	if args.BillingAutoRenew != nil {
+		in.Billing.AutoRenew = *args.BillingAutoRenew
 	}
 	if args.ExpiresAt != nil {
 		expUnix, err := parseExpiresAtInput(*args.ExpiresAt)

@@ -67,7 +67,7 @@ func TestServerSetupAuthAndAgentFlow(t *testing.T) {
 	resp.Body.Close()
 
 	// 4. Create a node via admin API (cookie automatically sent) with 1000 MB monthly limit
-	nodeReq := `{"name":"Edge-HK","group_name":"Production","region":"HK","note":"Test node","traffic_limit_bytes":1000000,"traffic_mode":"both","traffic_reset_day":1}`
+	nodeReq := `{"name":"Edge-HK","group_name":"Production","region":"HK","note":"Test node","traffic_limit_bytes":1000000,"traffic_mode":"both","traffic_reset_day":1,"billing_price":29.9,"billing_currency":"USD","billing_cycle":"annual","expires_at":1900000000}`
 	resp, err = client.Post(ts.URL+"/api/admin/nodes", "application/json", strings.NewReader(nodeReq))
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create node failed: status=%v err=%v", resp.StatusCode, err)
@@ -197,7 +197,7 @@ func TestServerSetupAuthAndAgentFlow(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Verify anonymous /api/nodes redacts hostname and note
+	// Verify anonymous /api/nodes redacts hostname, public IPs and private note while keeping billing public
 	resp, err = client.Get(ts.URL + "/api/nodes")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("anon list nodes failed: %v %v", resp.StatusCode, err)
@@ -208,10 +208,11 @@ func TestServerSetupAuthAndAgentFlow(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&anonList)
 	resp.Body.Close()
 	if len(anonList.Nodes) != 1 || anonList.Nodes[0].Note != "" ||
+		anonList.Nodes[0].Billing.Price != 29.9 || anonList.Nodes[0].Billing.ExpiresAt != 1900000000 ||
 		(anonList.Nodes[0].HostInfo != nil && (anonList.Nodes[0].HostInfo.Hostname != "" ||
 			anonList.Nodes[0].HostInfo.PublicIPv4 != "" ||
 			anonList.Nodes[0].HostInfo.PublicIPv6 != "")) {
-		t.Fatalf("expected hostname, note and public IPs redacted for guest, got %+v", anonList.Nodes)
+		t.Fatalf("expected hostname, note and public IPs redacted while billing remains visible, got %+v", anonList.Nodes)
 	}
 
 	// 9. Verify /install-agent.sh and /downloads allowlist
