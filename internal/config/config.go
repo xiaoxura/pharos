@@ -14,6 +14,12 @@ type ServerConfig struct {
 		Host string `yaml:"host"`
 		Port int    `yaml:"port"`
 	} `yaml:"server"`
+	TLS struct {
+		CertFile   string `yaml:"cert_file"`
+		KeyFile    string `yaml:"key_file"`
+		AcmeDomain string `yaml:"acme_domain"`
+		AcmeEmail  string `yaml:"acme_email"`
+	} `yaml:"tls"`
 	Log struct {
 		Level string `yaml:"level"`
 	} `yaml:"log"`
@@ -42,6 +48,8 @@ type DataPaths struct {
 	Logs    string
 	Exports string
 	Agents  string
+	Backups string
+	Certs   string
 	Tmp     string
 }
 
@@ -94,6 +102,8 @@ func EnsureDataDirs(overrideRoot string) (DataPaths, error) {
 		Logs:    filepath.Join(root, "logs"),
 		Exports: filepath.Join(root, "exports"),
 		Agents:  filepath.Join(root, "agents"),
+		Backups: filepath.Join(root, "backups"),
+		Certs:   filepath.Join(root, "certs"),
 		Tmp:     filepath.Join(root, "tmp"),
 	}
 
@@ -102,8 +112,8 @@ func EnsureDataDirs(overrideRoot string) (DataPaths, error) {
 			return DataPaths{}, fmt.Errorf("create data directory %s: %w", dir, err)
 		}
 	}
-	// Restrict DB and Logs directories to owner-only so other local users cannot read tokens/hashes.
-	for _, dir := range []string{paths.DB, paths.Logs} {
+	// Restrict DB, Logs, Backups and Certs directories to owner-only so other local users cannot read tokens/hashes/keys.
+	for _, dir := range []string{paths.DB, paths.Logs, paths.Backups, paths.Certs} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return DataPaths{}, fmt.Errorf("create private data directory %s: %w", dir, err)
 		}

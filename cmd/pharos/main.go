@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/acme/autocert"
+
 	"github.com/xiaoxura/pharos/internal/agent"
 	"github.com/xiaoxura/pharos/internal/config"
 	"github.com/xiaoxura/pharos/internal/server"
@@ -112,6 +114,7 @@ func runServer(args []string) error {
 	srv := server.New(st, logger, staticFS)
 	exeDir, _ := config.ExecutableDir()
 	srv.SetAgentAssetDirs(paths.Agents, exeDir)
+	srv.SetBackupDir(paths.Backups)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -135,9 +138,79 @@ func runServer(args []string) error {
 		"initialized", init,
 	)
 
+	tlsCert, tlsKey := strings.TrimSpace(cfg.TLS.CertFile), strings.TrimSpace(cfg.TLS.KeyFile)
+	acmeDomain := strings.TrimSpace(cfg.TLS.AcmeDomain)
+	if (tlsCert == "") != (tlsKey == "") {
+		return errors.New("tls.cert_file and tls.key_file must both be set")
+	}
+
+	var domains []string
+	domainSet := make(map[string]bool)
+	if acmeDomain != "" {
+		for _, d := range strings.Split(acmeDomain, ",") {
+			if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
+				domains = append(domains, d)
+				domainSet[d] = true
+			}
+		}
+		if len(domains) == 0 {
+			return errors.New("tls.acme_domain must contain at least one valid domain")
+		}
+		if cfg.Server.Port != 443 {
+			logger.Warn("acme enabled on non-443 port; Let's Encrypt TLS-ALPN requires 443 and HTTP-01 requires :80", "port", cfg.Server.Port)
+		}
+	}
+
+	var redirectServer *http.Server
+	if len(domains) > 0 {
+		mgr := &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			HostPolicy: autocert.HostWhitelist(domains...),
+			Email:      strings.TrimSpace(cfg.TLS.AcmeEmail),
+			Cache:      autocert.DirCache(paths.Certs),
+		}
+		httpSrv.TLSConfig = mgr.TLSConfig()
+		redirectServer = &http.Server{
+			Addr: ":80",
+			Handler: mgr.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				reqHost := req.Host
+				if h, _, err := net.SplitHostPort(reqHost); err == nil {
+					reqHost = h
+				}
+				reqHost = strings.ToLower(strings.TrimSpace(reqHost))
+				if !domainSet[reqHost] {
+					http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
+					return
+				}
+				targetHost := reqHost
+				if cfg.Server.Port != 443 {
+					targetHost = net.JoinHostPort(reqHost, strconv.Itoa(cfg.Server.Port))
+				}
+				http.Redirect(w, req, "https://"+targetHost+req.URL.RequestURI(), http.StatusMovedPermanently)
+			})),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		switch {
+		case redirectServer != nil:
+			go func() {
+				if serr := redirectServer.ListenAndServe(); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+					logger.Warn("acme HTTP-01 challenge listener on :80 failed (TLS-ALPN may still work)", "err", serr)
+				}
+			}()
+			logger.Info("acme tls enabled", "domains", strings.Join(domains, ","))
+			err = httpSrv.ListenAndServeTLS("", "")
+		case tlsCert != "" && tlsKey != "":
+			logger.Info("https enabled", "cert_file", tlsCert, "key_file", tlsKey)
+			err = httpSrv.ListenAndServeTLS(tlsCert, tlsKey)
+		default:
+			err = httpSrv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -148,8 +221,14 @@ func runServer(args []string) error {
 		logger.Info("shutting down server")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if redirectServer != nil {
+			_ = redirectServer.Shutdown(shutCtx)
+		}
 		return httpSrv.Shutdown(shutCtx)
 	case err := <-errCh:
+		if redirectServer != nil {
+			_ = redirectServer.Close()
+		}
 		return err
 	}
 }

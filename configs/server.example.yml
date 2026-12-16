@@ -5,3 +5,11 @@ server:
 
 log:
   level: info
+
+# 可选：主控直接提供 HTTPS。反向代理终止 TLS 时无需填写。
+# tls:
+#   cert_file: /etc/pharos/fullchain.pem
+#   key_file: /etc/pharos/privkey.pem
+#   # 或使用内置 ACME 自动申请 Let's Encrypt 证书（需域名解析到本机且 80/443 可达）：
+#   # acme_domain: probe.example.com
+#   # acme_email: you@example.com
