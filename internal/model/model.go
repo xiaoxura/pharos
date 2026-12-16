@@ -10,6 +10,9 @@ const (
 
 	ProbeTypeTCP  = "tcp"
 	ProbeTypeHTTP = "http"
+	ProbeTypeICMP = "icmp"
+	ProbeTypeDNS  = "dns"
+	ProbeTypeTLS  = "tls"
 
 	MCPScopeRead  = "read"
 	MCPScopeAdmin = "admin"
@@ -47,13 +50,15 @@ type BillingInfo struct {
 
 // ProbeTarget defines a network latency/loss target pushed to agents.
 type ProbeTarget struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Type        string    `json:"type"`   // "tcp" | "http"
-	Target      string    `json:"target"` // host:port for tcp, full http(s):// URL for http
-	IntervalSec int       `json:"interval_sec"`
-	Enabled     bool      `json:"enabled"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Type         string    `json:"type"`   // "tcp" | "http" | "icmp" | "dns" | "tls"
+	Target       string    `json:"target"` // host:port for tcp/tls, URL for http, host/IP for icmp/dns
+	IntervalSec  int       `json:"interval_sec"`
+	Enabled      bool      `json:"enabled"`
+	ExpectStatus int       `json:"expect_status,omitempty"` // HTTP: 0 accepts <400, otherwise exact code
+	Keyword      string    `json:"keyword,omitempty"`       // HTTP: optional response body keyword
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // ProbeResult is a single probe measurement reported by an agent.
@@ -62,17 +67,21 @@ type ProbeResult struct {
 	Timestamp int64   `json:"ts"`
 	LatencyMs float64 `json:"latency_ms"` // -1 when failed/lost
 	Success   bool    `json:"success"`
+	Detail    string  `json:"detail,omitempty"`
+	Extra     float64 `json:"extra,omitempty"` // e.g. TLS cert days left, DNS record count
 }
 
 // ProbeSeries groups historical points and summary stats for one target on a node.
 type ProbeSeries struct {
-	TargetID    string        `json:"target_id"`
-	TargetName  string        `json:"target_name"`
-	Type        string        `json:"type"`
-	Target      string        `json:"target"`
-	AvgLatency  float64       `json:"avg_latency"`
-	LossPercent float64       `json:"loss_percent"`
-	Points      []ProbeResult `json:"points"`
+	TargetID     string        `json:"target_id"`
+	TargetName   string        `json:"target_name"`
+	Type         string        `json:"type"`
+	Target       string        `json:"target"`
+	AvgLatency   float64       `json:"avg_latency"`
+	LossPercent  float64       `json:"loss_percent"`
+	LatestDetail string        `json:"latest_detail,omitempty"`
+	LatestExtra  float64       `json:"latest_extra,omitempty"`
+	Points       []ProbeResult `json:"points"`
 }
 
 // HostInfo describes mostly static system metadata reported by an agent.
@@ -97,30 +106,104 @@ type HostInfo struct {
 
 // MetricSnapshot is a single point-in-time telemetry sample from an agent.
 type MetricSnapshot struct {
-	Timestamp      int64   `json:"ts"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	MemUsed        uint64  `json:"mem_used"`
-	MemTotal       uint64  `json:"mem_total"`
-	MemPercent     float64 `json:"mem_percent"`
-	SwapUsed       uint64  `json:"swap_used"`
-	SwapTotal      uint64  `json:"swap_total"`
-	DiskUsed       uint64  `json:"disk_used"`
-	DiskTotal      uint64  `json:"disk_total"`
-	DiskPercent    float64 `json:"disk_percent"`
-	DiskReadSpeed  uint64  `json:"disk_read_speed"`  // bytes/sec
-	DiskWriteSpeed uint64  `json:"disk_write_speed"` // bytes/sec
-	Temperature    float64 `json:"temperature"`      // Celsius, 0 when unavailable
-	Load1          float64 `json:"load1"`
-	Load5          float64 `json:"load5"`
-	Load15         float64 `json:"load15"`
-	NetInSpeed     uint64  `json:"net_in_speed"`  // bytes/sec
-	NetOutSpeed    uint64  `json:"net_out_speed"` // bytes/sec
-	NetInTotal     uint64  `json:"net_in_total"`  // cumulative bytes
-	NetOutTotal    uint64  `json:"net_out_total"` // cumulative bytes
-	Uptime         uint64  `json:"uptime"`        // seconds
-	ProcessCount   uint64  `json:"process_count"`
-	TCPConnCount   int     `json:"tcp_conn_count"`
-	UDPConnCount   int     `json:"udp_conn_count"`
+	Timestamp      int64         `json:"ts"`
+	CPUPercent     float64       `json:"cpu_percent"`
+	MemUsed        uint64        `json:"mem_used"`
+	MemTotal       uint64        `json:"mem_total"`
+	MemPercent     float64       `json:"mem_percent"`
+	SwapUsed       uint64        `json:"swap_used"`
+	SwapTotal      uint64        `json:"swap_total"`
+	DiskUsed       uint64        `json:"disk_used"`
+	DiskTotal      uint64        `json:"disk_total"`
+	DiskPercent    float64       `json:"disk_percent"`
+	DiskReadSpeed  uint64        `json:"disk_read_speed"`  // bytes/sec
+	DiskWriteSpeed uint64        `json:"disk_write_speed"` // bytes/sec
+	Temperature    float64       `json:"temperature"`      // Celsius, 0 when unavailable
+	Load1          float64       `json:"load1"`
+	Load5          float64       `json:"load5"`
+	Load15         float64       `json:"load15"`
+	NetInSpeed     uint64        `json:"net_in_speed"`  // bytes/sec
+	NetOutSpeed    uint64        `json:"net_out_speed"` // bytes/sec
+	NetInTotal     uint64        `json:"net_in_total"`  // cumulative bytes
+	NetOutTotal    uint64        `json:"net_out_total"` // cumulative bytes
+	Uptime         uint64        `json:"uptime"`        // seconds
+	ProcessCount   uint64        `json:"process_count"`
+	TCPConnCount   int           `json:"tcp_conn_count"`
+	UDPConnCount   int           `json:"udp_conn_count"`
+	Detail         *MetricDetail `json:"detail,omitempty"`
+}
+
+type DiskDetail struct {
+	Device  string  `json:"device"`
+	Mount   string  `json:"mount"`
+	FSType  string  `json:"fstype"`
+	Total   uint64  `json:"total"`
+	Used    uint64  `json:"used"`
+	Percent float64 `json:"percent"`
+}
+
+type NetDetail struct {
+	Name     string `json:"name"`
+	InSpeed  uint64 `json:"in_speed"`
+	OutSpeed uint64 `json:"out_speed"`
+	InTotal  uint64 `json:"in_total"`
+	OutTotal uint64 `json:"out_total"`
+}
+
+type ProcessDetail struct {
+	PID    int32   `json:"pid"`
+	Name   string  `json:"name"`
+	CPUPct float64 `json:"cpu_percent"`
+	MemPct float64 `json:"mem_percent"`
+	RSS    uint64  `json:"rss"`
+}
+
+type PortDetail struct {
+	Proto   string `json:"proto"`
+	Addr    string `json:"addr"`
+	Port    int    `json:"port"`
+	PID     int32  `json:"pid"`
+	Process string `json:"process,omitempty"`
+}
+
+type ContainerDetail struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Image  string `json:"image"`
+	State  string `json:"state"`
+	Status string `json:"status"`
+}
+
+type ServiceDetail struct {
+	Unit        string `json:"unit"`
+	State       string `json:"state"`
+	Sub         string `json:"sub"`
+	Description string `json:"description"`
+}
+
+type RAIDDetail struct {
+	Device   string `json:"device"`
+	Status   string `json:"status"`
+	Degraded bool   `json:"degraded"`
+}
+
+type SmartDetail struct {
+	Device  string `json:"device"`
+	Health  string `json:"health"`
+	Healthy bool   `json:"healthy"`
+}
+
+// MetricDetail carries higher-cardinality live inspection data reported with metrics.
+type MetricDetail struct {
+	CPUPerCore     []float64         `json:"cpu_per_core,omitempty"`
+	Disks          []DiskDetail      `json:"disks,omitempty"`
+	Nets           []NetDetail       `json:"nets,omitempty"`
+	Processes      []ProcessDetail   `json:"processes,omitempty"`
+	Ports          []PortDetail      `json:"ports,omitempty"`
+	Containers     []ContainerDetail `json:"containers,omitempty"`
+	FailedServices []ServiceDetail   `json:"failed_services,omitempty"`
+	RAID           []RAIDDetail      `json:"raid,omitempty"`
+	SMART          []SmartDetail     `json:"smart,omitempty"`
 }
 
 // Node represents a managed server registered in the controller.
@@ -155,6 +238,7 @@ type NodeOverview struct {
 	Traffic    TrafficStats    `json:"traffic"`
 	Billing    BillingInfo     `json:"billing"`
 	CreatedAt  time.Time       `json:"created_at"`
+	Uptime30d  float64         `json:"uptime_30d,omitempty"`
 }
 
 // AgentMessage is the envelope sent over WebSocket from Agent to Server.
@@ -202,4 +286,34 @@ type MCPToken struct {
 type MCPTokenCreated struct {
 	MCPToken
 	Token string `json:"token"`
+}
+
+// AlertEvent is a persisted firing or resolved alert occurrence.
+type AlertEvent struct {
+	ID         int64   `json:"id"`
+	NodeID     string  `json:"node_id"`
+	NodeName   string  `json:"node_name"`
+	Kind       string  `json:"kind"`
+	Severity   string  `json:"severity"`
+	Status     string  `json:"status"` // "firing" | "resolved"
+	Title      string  `json:"title"`
+	Message    string  `json:"message"`
+	Value      float64 `json:"value"`
+	Threshold  float64 `json:"threshold"`
+	StartedAt  int64   `json:"started_at"`
+	ResolvedAt int64   `json:"resolved_at,omitempty"`
+	NotifiedAt int64   `json:"notified_at,omitempty"`
+}
+
+// Incident represents a public notice, incident or maintenance window.
+type Incident struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	Kind      string `json:"kind"`  // maintenance | incident | notice
+	Level     string `json:"level"` // info | warning | critical
+	StartsAt  int64  `json:"starts_at"`
+	EndsAt    int64  `json:"ends_at"`
+	Active    bool   `json:"active"`
+	CreatedAt int64  `json:"created_at"`
 }

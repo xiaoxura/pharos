@@ -30,6 +30,17 @@ type Collector struct {
 	prevDiskWrite uint64
 	prevDiskTime  time.Time
 	hasDiskPrev   bool
+
+	lastMemTotal  uint64
+	cpuPerCore    []float64
+	detail        *model.MetricDetail
+	lastDetail    time.Time
+	prevProcTimes map[int32]float64
+	prevProcTime  time.Time
+	prevIfaces    map[string]ifaceSample
+	prevIfaceTime time.Time
+	smartCache    []model.SmartDetail
+	lastSmart     time.Time
 }
 
 func NewCollector() *Collector {
@@ -97,14 +108,22 @@ func (c *Collector) Collect(ctx context.Context) model.MetricSnapshot {
 		Timestamp: now.Unix(),
 	}
 
-	if pcts, err := cpu.PercentWithContext(ctx, 0, false); err == nil && len(pcts) > 0 {
-		snap.CPUPercent = round2(clampPercent(pcts[0]))
+	if pcts, err := cpu.PercentWithContext(ctx, 0, true); err == nil && len(pcts) > 0 {
+		var sum float64
+		cores := make([]float64, 0, len(pcts))
+		for _, p := range pcts {
+			sum += p
+			cores = append(cores, round2(clampPercent(p)))
+		}
+		snap.CPUPercent = round2(clampPercent(sum / float64(len(pcts))))
+		c.cpuPerCore = cores
 	}
 
 	if vm, err := mem.VirtualMemoryWithContext(ctx); err == nil {
 		snap.MemUsed = vm.Used
 		snap.MemTotal = vm.Total
 		snap.MemPercent = round2(clampPercent(vm.UsedPercent))
+		c.lastMemTotal = vm.Total
 	}
 
 	if sm, err := mem.SwapMemoryWithContext(ctx); err == nil {
@@ -177,6 +196,7 @@ func (c *Collector) Collect(ctx context.Context) model.MetricSnapshot {
 		snap.UDPConnCount = len(conns)
 	}
 
+	c.attachDetail(ctx, &snap, now)
 	return snap
 }
 

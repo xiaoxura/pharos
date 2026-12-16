@@ -2,16 +2,27 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
 	"net/http"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/xiaoxura/pharos/internal/model"
+)
+
+var (
+	pingTimePattern      = regexp.MustCompile(`(?:time|时间)[=<]\s*([0-9.]+)\s*ms`)
+	icmpSafeTargetRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 )
 
 type ProbeScheduler struct {
@@ -113,9 +124,39 @@ func executeProbe(parent context.Context, t model.ProbeTarget) model.ProbeResult
 
 	start := time.Now()
 	var err error
-	if strings.EqualFold(t.Type, model.ProbeTypeHTTP) {
-		err = probeHTTP(ctx, t.Target)
-	} else {
+	var extra float64
+	var detail string
+
+	switch strings.ToLower(t.Type) {
+	case model.ProbeTypeHTTP:
+		err = probeHTTP(ctx, t.Target, t.ExpectStatus, t.Keyword)
+	case model.ProbeTypeICMP:
+		var ms float64
+		ms, err = probeICMP(ctx, t.Target)
+		if err == nil && ms > 0 {
+			return model.ProbeResult{
+				TargetID: t.ID, Timestamp: ts,
+				LatencyMs: math.Round(ms*100) / 100, Success: true,
+			}
+		}
+	case model.ProbeTypeDNS:
+		var ips []string
+		ips, err = probeDNS(ctx, t.Target)
+		extra = float64(len(ips))
+		if len(ips) > 0 {
+			if len(ips) > 3 {
+				ips = ips[:3]
+			}
+			detail = strings.Join(ips, ", ")
+		}
+	case model.ProbeTypeTLS:
+		var days float64
+		days, err = probeTLS(ctx, t.Target)
+		if err == nil {
+			extra = days
+			detail = fmt.Sprintf("证书剩余 %.0f 天", days)
+		}
+	default:
 		err = probeTCP(ctx, t.Target)
 	}
 	elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
@@ -132,6 +173,8 @@ func executeProbe(parent context.Context, t model.ProbeTarget) model.ProbeResult
 		Timestamp: ts,
 		LatencyMs: math.Round(elapsedMs*100) / 100,
 		Success:   true,
+		Detail:    detail,
+		Extra:     extra,
 	}
 }
 
@@ -148,10 +191,11 @@ func probeTCP(ctx context.Context, addr string) error {
 	return nil
 }
 
-func probeHTTP(ctx context.Context, rawURL string) error {
+func probeHTTP(ctx context.Context, rawURL string, expectStatus int, keyword string) error {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		rawURL = "https://" + rawURL
 	}
+	keyword = strings.TrimSpace(keyword)
 	client := &http.Client{
 		Timeout: 4 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -168,7 +212,11 @@ func probeHTTP(ctx context.Context, rawURL string) error {
 			DisableKeepAlives: true,
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	method := http.MethodHead
+	if keyword != "" {
+		method = http.MethodGet
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 	if err != nil {
 		return err
 	}
@@ -177,10 +225,109 @@ func probeHTTP(ctx context.Context, rawURL string) error {
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-	if resp.StatusCode >= 500 {
-		return net.UnknownNetworkError("http 5xx")
+	defer resp.Body.Close()
+	if keyword != "" {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(body), keyword) {
+			return fmt.Errorf("response body does not contain keyword")
+		}
+	} else {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	}
+	if expectStatus > 0 {
+		if resp.StatusCode != expectStatus {
+			return fmt.Errorf("expected status %d, got %d", expectStatus, resp.StatusCode)
+		}
+		return nil
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("http status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func ensureHostPort(raw, defaultPort string) string {
+	raw = strings.TrimSpace(raw)
+	if _, _, err := net.SplitHostPort(raw); err == nil {
+		return raw
+	}
+	return net.JoinHostPort(strings.Trim(raw, "[]"), defaultPort)
+}
+
+func probeDNS(ctx context.Context, target string) ([]string, error) {
+	host := target
+	resolver := net.DefaultResolver
+	if h, server, ok := strings.Cut(target, "@"); ok {
+		host = h
+		server = ensureHostPort(server, "53")
+		resolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(dctx context.Context, network, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 3 * time.Second}
+				return d.DialContext(dctx, "udp", server)
+			},
+		}
+	}
+	return resolver.LookupHost(ctx, strings.TrimSpace(host))
+}
+
+func probeTLS(ctx context.Context, target string) (float64, error) {
+	host := ensureHostPort(target, "443")
+	h, _, err := net.SplitHostPort(host)
+	if err != nil {
+		return 0, err
+	}
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	conn, err := tls.DialWithDialer(dialer, "tcp", host, &tls.Config{
+		ServerName: h,
+		MinVersion: tls.VersionTLS12,
+	})
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return 0, errors.New("no peer certificate")
+	}
+	days := time.Until(state.PeerCertificates[0].NotAfter).Hours() / 24
+	days = math.Floor(days*10) / 10
+	if days < 0 {
+		return 0, errors.New("certificate expired")
+	}
+	return days, nil
+}
+
+func probeICMP(ctx context.Context, target string) (float64, error) {
+	target = strings.TrimSpace(target)
+	if target == "" || strings.HasPrefix(target, "-") || !icmpSafeTargetRegexp.MatchString(target) {
+		return 0, errors.New("invalid icmp target")
+	}
+	path, err := exec.LookPath("ping")
+	if err != nil {
+		return 0, errors.New("ping command not found on agent host")
+	}
+	var args []string
+	switch runtime.GOOS {
+	case "windows":
+		args = []string{"-n", "1", "-w", "4000", target}
+	case "darwin":
+		args = []string{"-c", "1", "-W", "4000", "--", target}
+	default:
+		args = []string{"-c", "1", "-W", "4", "--", target}
+	}
+	start := time.Now()
+	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
+	if err != nil {
+		return 0, err
+	}
+	if m := pingTimePattern.FindSubmatch(out); len(m) == 2 {
+		if v, err := strconv.ParseFloat(string(m[1]), 64); err == nil && v >= 0 {
+			return v, nil
+		}
+	}
+	return float64(time.Since(start).Microseconds()) / 1000.0, nil
 }
