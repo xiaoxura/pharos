@@ -171,3 +171,11 @@ export function expiryDaysLeft(tsSec?: number): number | null {
   return Math.ceil((tsSec * 1000 - Date.now()) / 86400000)
 }
 
+export function splitTags(raw?: string): string[] {
+  if (!raw) return []
+  return raw
+    .split(/[,，|;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+

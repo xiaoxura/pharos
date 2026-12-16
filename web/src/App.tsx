@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  EyeOff,
   GitCompare,
   LayoutDashboard,
   LayoutGrid,
@@ -13,6 +14,7 @@ import {
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -58,11 +60,16 @@ const NodeDetailView = lazy(() =>
 import { useI18n } from './i18n'
 import type { AdminNode, BootstrapStatus, Incident, NodeOverview, SiteSettings } from './types'
 import {
+  billingCycleLabel,
+  currencySymbol,
   daysUntil,
+  expiryDaysLeft,
   formatBytes,
+  formatFullDate,
   formatPercent,
   formatSpeed,
   formatUptime,
+  splitTags,
   trafficModeShort,
 } from './utils/format'
 import {
@@ -359,11 +366,18 @@ export function App() {
         name: resetConfirmNode.name,
         group_name: resetConfirmNode.group_name,
         region: resetConfirmNode.region,
+        tags: resetConfirmNode.tags ?? '',
         note: resetConfirmNode.note,
+        hide_for_guest: Boolean(resetConfirmNode.hide_for_guest),
         sort_order: resetConfirmNode.sort_order,
         traffic_limit_bytes: resetConfirmNode.traffic?.limit_bytes ?? 0,
         traffic_mode: resetConfirmNode.traffic?.mode || 'both',
         traffic_reset_day: resetConfirmNode.traffic?.reset_day || 1,
+        billing_price: resetConfirmNode.billing?.price ?? 0,
+        billing_currency: resetConfirmNode.billing?.currency || 'CNY',
+        billing_cycle: resetConfirmNode.billing?.cycle || '',
+        billing_auto_renew: Boolean(resetConfirmNode.billing?.auto_renew),
+        expires_at: resetConfirmNode.billing?.expires_at ?? 0,
         reset_cycle_usage: true,
       })
       toast.success(`已清零「${resetConfirmNode.name}」本周期流量`)
@@ -907,12 +921,62 @@ export function App() {
                                 />
                                 <RegionBadge code={n.region} />
                                 <span className="font-medium ph-text">{n.name}</span>
+                                {n.hide_for_guest && (
+                                  <span
+                                    title={t('对游客隐藏')}
+                                    className="inline-flex items-center ph-text-3"
+                                  >
+                                    <EyeOff className="w-3 h-3" />
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] ph-text-3 pl-4 mt-0.5">
                                 {hi
                                   ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
                                   : t('等待上报')}
                               </div>
+                              {(() => {
+                                const tagList = splitTags(n.tags)
+                                const expDays = expiryDaysLeft(n.billing?.expires_at)
+                                const hasPrice = (n.billing?.price ?? 0) > 0
+                                if (tagList.length === 0 && expDays === null && !hasPrice) return null
+                                return (
+                                  <div className="pl-4 mt-1 flex flex-wrap items-center gap-1">
+                                    {tagList.map((tag) => (
+                                      <span
+                                        key={tag}
+                                        className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 leading-none"
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                    {hasPrice && n.billing && (
+                                      <span className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 tabular leading-none">
+                                        {currencySymbol(n.billing.currency)}
+                                        {n.billing.price}
+                                        {n.billing.cycle ? `/${t(billingCycleLabel(n.billing.cycle))}` : ''}
+                                      </span>
+                                    )}
+                                    {expDays !== null && (
+                                      <span
+                                        title={`${formatFullDate(n.billing?.expires_at)}${n.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] tabular leading-none"
+                                        style={{
+                                          color:
+                                            expDays <= 0
+                                              ? 'var(--ok-danger-text)'
+                                              : expDays <= 7
+                                                ? 'var(--ok-warning-text)'
+                                                : 'var(--ok-text-2)',
+                                        }}
+                                      >
+                                        {n.billing?.auto_renew && <RefreshCw className="w-2.5 h-2.5" />}
+                                        <span>{expDays <= 0 ? t('已到期') : tf('剩余 {0} 天', expDays)}</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                )
+                              })()}
                             </td>
                             <td className="py-3 px-3 tabular">
                               <div className="font-medium ph-text mb-1">
@@ -1057,6 +1121,14 @@ export function App() {
                               }}
                             />
                             <span className="font-medium text-sm ph-text truncate">{n.name}</span>
+                            {n.hide_for_guest && (
+                              <span
+                                title={t('对游客隐藏')}
+                                className="inline-flex items-center ph-text-3 shrink-0"
+                              >
+                                <EyeOff className="w-3 h-3" />
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] ph-text-3 mt-1 truncate">
                             {hi
@@ -1101,6 +1173,50 @@ export function App() {
                           </span>
                         </div>
                       </div>
+
+                      {/* Public tags & billing pills */}
+                      {(() => {
+                        const tagList = splitTags(n.tags)
+                        const expDays = expiryDaysLeft(n.billing?.expires_at)
+                        const hasPrice = (n.billing?.price ?? 0) > 0
+                        if (tagList.length === 0 && expDays === null && !hasPrice) return null
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 -mt-1">
+                            {tagList.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 leading-tight"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                            {hasPrice && n.billing && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 tabular leading-tight">
+                                {currencySymbol(n.billing.currency)}
+                                {n.billing.price}
+                                {n.billing.cycle ? `/${t(billingCycleLabel(n.billing.cycle))}` : ''}
+                              </span>
+                            )}
+                            {expDays !== null && (
+                              <span
+                                title={`${formatFullDate(n.billing?.expires_at)}${n.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] tabular leading-tight"
+                                style={{
+                                  color:
+                                    expDays <= 0
+                                      ? 'var(--ok-danger-text)'
+                                      : expDays <= 7
+                                        ? 'var(--ok-warning-text)'
+                                        : 'var(--ok-text-2)',
+                                }}
+                              >
+                                {n.billing?.auto_renew && <RefreshCw className="w-2.5 h-2.5" />}
+                                <span>{expDays <= 0 ? t('已到期') : tf('剩余 {0} 天', expDays)}</span>
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
 
                       {/* Metric bars */}
                       <div className="space-y-2.5">

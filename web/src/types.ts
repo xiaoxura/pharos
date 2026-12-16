@@ -22,6 +22,7 @@ export interface BillingInfo {
   currency?: string
   cycle?: BillingCycle
   expires_at?: number
+  auto_renew?: boolean
 }
 
 export interface ProbeTarget {
@@ -181,7 +182,9 @@ export interface NodeOverview {
   name: string
   group_name: string
   region: string
+  tags?: string
   note?: string
+  hide_for_guest?: boolean
   sort_order: number
   online: boolean
   last_seen_at?: string
@@ -198,7 +201,9 @@ export interface AdminNode {
   name: string
   group_name: string
   region: string
+  tags?: string
   note: string
+  hide_for_guest?: boolean
   token: string
   sort_order: number
   online: boolean

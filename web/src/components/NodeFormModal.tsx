@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Globe, RotateCcw } from 'lucide-react'
+import { EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
 import {
-  Accordion,
   Alert,
   Button,
   Chip,
@@ -9,6 +8,7 @@ import {
   Input,
   Segmented,
   Select,
+  Switch,
   toast,
   type SelectOptions,
 } from 'oink-ui'
@@ -70,7 +70,9 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   const [name, setName] = useState('')
   const [groupName, setGroupName] = useState('')
   const [region, setRegion] = useState('__auto__')
+  const [tags, setTags] = useState('')
   const [note, setNote] = useState('')
+  const [hideForGuest, setHideForGuest] = useState(false)
   const [sortOrder, setSortOrder] = useState('0')
 
   const [limitVal, setLimitVal] = useState('')
@@ -82,11 +84,13 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   const [billingPrice, setBillingPrice] = useState('')
   const [billingCurrency, setBillingCurrency] = useState('CNY')
   const [billingCycle, setBillingCycle] = useState<string>('__none__')
+  const [billingAutoRenew, setBillingAutoRenew] = useState(false)
   const [expiresDate, setExpiresDate] = useState<Date | null>(null)
-  const [advancedOpen, setAdvancedOpen] = useState<string[]>([])
 
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+
+  const canAutoRenew = billingCycle !== '__none__' && billingCycle !== 'onetime'
 
   const regionSelectOptions = useMemo<SelectOptions>(() => {
     const groups: SelectOptions = [
@@ -126,7 +130,9 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setName(node.name)
       setGroupName(node.group_name)
       setRegion(node.region ? normalizeRegionCode(node.region) : '__auto__')
+      setTags(node.tags ?? '')
       setNote(node.note)
+      setHideForGuest(Boolean(node.hide_for_guest))
       setSortOrder(String(node.sort_order ?? 0))
       setLimitVal(split.value)
       setLimitUnit(split.unit)
@@ -137,15 +143,15 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setBillingPrice(b?.price ? String(b.price) : '')
       setBillingCurrency(b?.currency || 'CNY')
       setBillingCycle(b?.cycle || '__none__')
+      setBillingAutoRenew(Boolean(b?.auto_renew))
       setExpiresDate(b?.expires_at ? new Date(b.expires_at * 1000) : null)
-      setAdvancedOpen(
-        Boolean(node.note || node.sort_order || b?.price || b?.expires_at) ? ['advanced'] : [],
-      )
     } else {
       setName('')
       setGroupName('')
       setRegion('__auto__')
+      setTags('')
       setNote('')
+      setHideForGuest(false)
       setSortOrder('0')
       setLimitVal('')
       setLimitUnit('GB')
@@ -155,8 +161,8 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setBillingPrice('')
       setBillingCurrency('CNY')
       setBillingCycle('__none__')
+      setBillingAutoRenew(false)
       setExpiresDate(null)
-      setAdvancedOpen([])
     }
     setError('')
   }, [open, node])
@@ -201,11 +207,15 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           )
         : 0
 
+      const cycleVal = (billingCycle === '__none__' ? '' : billingCycle) as BillingCycle
+
       const payload = {
         name: name.trim(),
         group_name: groupName.trim(),
         region: region === '__auto__' ? '' : normalizeRegionCode(region),
+        tags: tags.trim(),
         note: note.trim(),
+        hide_for_guest: hideForGuest,
         sort_order: Number(sortOrder) || 0,
         traffic_limit_bytes: limitBytes,
         traffic_mode: mode,
@@ -213,7 +223,8 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         calibrate_used_bytes: calibrateBytes,
         billing_price: Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0,
         billing_currency: billingCurrency || 'CNY',
-        billing_cycle: (billingCycle === '__none__' ? '' : billingCycle) as BillingCycle,
+        billing_cycle: cycleVal,
+        billing_auto_renew: canAutoRenew ? billingAutoRenew : false,
         expires_at: expiresUnix,
       }
 
@@ -239,39 +250,81 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       title={node ? `${t('编辑节点')} · ${node.name}` : t('添加监控节点')}
       subtitle={
         node
-          ? t('调整名称、月流量配额或校准当前计费周期已用流量')
+          ? t('调整基础信息、公开标签、月流量配额与账单续费设置')
           : t('创建后自动生成一键 systemd 安装命令')
       }
       maxWidth="xl"
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-5">
-        {/* Section 1: Basic */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-          <div className="sm:col-span-4">
-            <label className="block text-xs ph-text-2 mb-1.5">{t('节点名称')} *</label>
-            <Input
-              size="sm"
-              placeholder={t('如 HK-01')}
-              value={name}
-              onChange={setName}
-              required
-              autoFocus
-            />
+        {/* Section 1: Basic & Visibility */}
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-4">
+              <label className="block text-xs ph-text-2 mb-1.5">{t('节点名称')} *</label>
+              <Input
+                size="sm"
+                placeholder={t('如 HK-01')}
+                value={name}
+                onChange={setName}
+                required
+                autoFocus
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-xs ph-text-2 mb-1.5">{t('分组')}</label>
+              <Input size="sm" placeholder={t('如 线路机')} value={groupName} onChange={setGroupName} />
+            </div>
+            <div className="sm:col-span-5">
+              <label className="block text-xs ph-text-2 mb-1.5">{t('国家 / 地区')}</label>
+              <Select
+                size="sm"
+                block
+                value={region}
+                onChange={(v) => setRegion(v)}
+                options={regionSelectOptions}
+              />
+            </div>
           </div>
-          <div className="sm:col-span-3">
-            <label className="block text-xs ph-text-2 mb-1.5">{t('分组')}</label>
-            <Input size="sm" placeholder={t('如 线路机')} value={groupName} onChange={setGroupName} />
-          </div>
-          <div className="sm:col-span-5">
-            <label className="block text-xs ph-text-2 mb-1.5">{t('国家 / 地区')}</label>
-            <Select
-              size="sm"
-              block
-              value={region}
-              onChange={(v) => setRegion(v)}
-              options={regionSelectOptions}
-            />
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-6">
+              <label className="block text-[11px] ph-text-3 mb-1.5">
+                {t('公开标签 / 线路（逗号分隔，访客可见）')}
+              </label>
+              <Input
+                size="sm"
+                maxLength={200}
+                placeholder={t('如 CN2 GIA, 1Gbps, 传家宝')}
+                value={tags}
+                onChange={setTags}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                {t('排序（小靠前）')}
+              </label>
+              <Input
+                size="sm"
+                type="number"
+                value={sortOrder}
+                onChange={setSortOrder}
+              />
+            </div>
+            <div className="sm:col-span-4">
+              <div className="h-8 px-2.5 rounded-[var(--ok-r-2)] border ph-border flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs ph-text-2 truncate">
+                  <EyeOff className="w-3.5 h-3.5 ph-text-3 shrink-0" />
+                  <span>{t('对游客隐藏')}</span>
+                </span>
+                <Switch
+                  size="sm"
+                  checked={hideForGuest}
+                  onChange={setHideForGuest}
+                  aria-label={t('对游客隐藏')}
+                />
+              </div>
+            </div>
           </div>
         </div>
 
@@ -379,107 +432,109 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           </div>
         </div>
 
-        {/* Section 3: Collapsible advanced billing & note */}
-        <div className="pt-2 border-t ph-border">
-          <Accordion
-            variant="plain"
-            value={advancedOpen}
-            onChange={setAdvancedOpen}
-            items={[
-              {
-                value: 'advanced',
-                title: (
-                  <span className="text-xs ph-text-2">
-                    {t('高级选项（到期日期、费用、备注、排序 — 仅管理员可见）')}
-                  </span>
-                ),
-                content: (
-                  <div className="space-y-3.5 pt-2 pb-1">
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
-                          {t('到期日期')}
-                        </label>
-                        <DatePicker
-                          size="sm"
-                          value={expiresDate}
-                          onChange={setExpiresDate}
-                          placeholder={t('选择日期')}
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
-                          {t('续费周期')}
-                        </label>
-                        <Select
-                          size="sm"
-                          block
-                          value={billingCycle}
-                          onChange={(v) => setBillingCycle(v)}
-                          options={CYCLE_OPTIONS.map((o) => ({ ...o, label: t(String(o.label)) }))}
-                        />
-                      </div>
-                      <div className="sm:col-span-5">
-                        <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
-                          {t('周期价格')}
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <div className="w-24 shrink-0">
-                            <Select
-                              size="sm"
-                              block
-                              value={billingCurrency}
-                              onChange={(v) => setBillingCurrency(v)}
-                              options={CURRENCY_OPTIONS}
-                            />
-                          </div>
-                          <Input
-                            size="sm"
-                            type="number"
-                            min={0}
-                            step="any"
-                            placeholder="0"
-                            value={billingPrice}
-                            onChange={setBillingPrice}
-                            className="flex-1 min-w-0"
-                          />
-                        </div>
-                      </div>
-                    </div>
+        {/* Section 3: Billing & Renewal (Publicly visible) */}
+        <div className="space-y-3 pt-4 border-t ph-border">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium ph-text">{t('账单与续费')}</span>
+            <span className="text-[11px] ph-text-3">{t('展示于首页卡片与节点详情')}</span>
+          </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                      <div className="sm:col-span-8">
-                        <label className="block text-[11px] ph-text-3 mb-1.5">{t('备注')}</label>
-                        <Input
-                          size="sm"
-                          placeholder={t('选填，如商家 / 套餐说明')}
-                          value={note}
-                          onChange={setNote}
-                        />
-                      </div>
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] ph-text-3 mb-1.5">
-                          {t('排序权重（小靠前）')}
-                        </label>
-                        <Input
-                          size="sm"
-                          type="number"
-                          value={sortOrder}
-                          onChange={setSortOrder}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ),
-              },
-            ]}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                {t('到期日期')}
+              </label>
+              <DatePicker
+                size="sm"
+                value={expiresDate}
+                onChange={setExpiresDate}
+                placeholder={t('选择日期')}
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                {t('续费周期')}
+              </label>
+              <Select
+                size="sm"
+                block
+                value={billingCycle}
+                onChange={(v) => {
+                  setBillingCycle(v)
+                  if (v === '__none__' || v === 'onetime') {
+                    setBillingAutoRenew(false)
+                  }
+                }}
+                options={CYCLE_OPTIONS.map((o) => ({ ...o, label: t(String(o.label)) }))}
+              />
+            </div>
+            <div className="sm:col-span-5">
+              <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                {t('周期价格')}
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="w-24 shrink-0">
+                  <Select
+                    size="sm"
+                    block
+                    value={billingCurrency}
+                    onChange={(v) => setBillingCurrency(v)}
+                    options={CURRENCY_OPTIONS}
+                  />
+                </div>
+                <Input
+                  size="sm"
+                  type="number"
+                  min={0}
+                  step="any"
+                  placeholder="0"
+                  value={billingPrice}
+                  onChange={setBillingPrice}
+                  className="flex-1 min-w-0"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-[var(--ok-r-2)] bg-[var(--ok-fill)]">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs ph-text">
+                <RefreshCw className="w-3.5 h-3.5 ph-text-3 shrink-0" />
+                <span>{t('自动续费')}</span>
+              </div>
+              <div className="text-[11px] ph-text-3 mt-0.5">
+                {canAutoRenew
+                  ? t('到期后自动按所选续费周期顺延到期日期')
+                  : t('请先选择月付 / 季付 / 半年付 / 年付周期以启用自动续费')}
+              </div>
+            </div>
+            <Switch
+              size="sm"
+              checked={canAutoRenew && billingAutoRenew}
+              disabled={!canAutoRenew}
+              onChange={setBillingAutoRenew}
+              aria-label={t('自动续费')}
+            />
+          </div>
+        </div>
+
+        {/* Section 4: Private admin note */}
+        <div className="space-y-1.5 pt-4 border-t ph-border">
+          <label className="inline-flex items-center gap-1.5 text-xs font-medium ph-text">
+            <Lock className="w-3.5 h-3.5 ph-text-3" />
+            <span>{t('私有备注（仅管理员可见）')}</span>
+          </label>
+          <Input
+            size="sm"
+            placeholder={t('选填，如商家后台、账号说明或内网信息，不会对访客展示')}
+            value={note}
+            onChange={setNote}
           />
         </div>
 
         {error && <Alert tone="danger">{error}</Alert>}
 
-        {/* Footer actions */}
-        <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t ph-border">
           <div>
             {node && onRequestResetCycle && (
               <Button
@@ -489,17 +544,16 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                 onClick={() => onRequestResetCycle(node)}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                {t('清零本周期')}
+                {t('清零本周期流量')}
               </Button>
             )}
           </div>
-
           <div className="flex items-center gap-2">
-            <Button type="button" variant="soft" size="sm" onClick={onClose}>
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>
               {t('取消')}
             </Button>
             <Button type="submit" variant="primary" size="sm" loading={saving}>
-              {node ? t('保存修改') : t('创建节点')}
+              {node ? t('保存修改') : t('创建并获取安装命令')}
             </Button>
           </div>
         </div>

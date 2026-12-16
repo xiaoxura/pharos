@@ -70,7 +70,9 @@ export interface NodeUpsertPayload {
   name: string
   group_name: string
   region: string
+  tags?: string
   note: string
+  hide_for_guest?: boolean
   sort_order?: number
   traffic_limit_bytes: number
   traffic_mode: TrafficMode
@@ -80,6 +82,7 @@ export interface NodeUpsertPayload {
   billing_price?: number
   billing_currency?: string
   billing_cycle?: BillingCycle
+  billing_auto_renew?: boolean
   expires_at?: number
 }
 

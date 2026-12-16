@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ArrowLeft, Copy, Lock, Pencil, RefreshCw, Terminal, Thermometer } from 'lucide-react'
+import { ArrowLeft, Copy, EyeOff, Lock, Pencil, RefreshCw, Terminal, Thermometer } from 'lucide-react'
 import { Badge, Button, Progress, Segmented, toast, useOink } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
 import type { CustomRange, MetricSnapshot, NodeOverview, ProbeSeries, TimeRange } from '../types'
 import {
+  billingCycleLabel,
+  currencySymbol,
   daysUntil,
   expiryDaysLeft,
   formatBytes,
@@ -14,6 +16,7 @@ import {
   formatPercent,
   formatSpeed,
   formatUptime,
+  splitTags,
   trafficModeLabel,
 } from '../utils/format'
 import { MetricChart } from './MetricChart'
@@ -164,7 +167,8 @@ export function NodeDetailView({
   const hi = node.host_info
   const latest = node.latest
   const detail = detailNode?.latest?.detail ?? latest?.detail
-  const expDays = isAdmin ? expiryDaysLeft(node.billing?.expires_at) : null
+  const expDays = expiryDaysLeft(node.billing?.expires_at)
+  const hasPrice = (node.billing?.price ?? 0) > 0
   const primaryLine = isDark ? '#E4E4E7' : '#1B1C22'
 
   return (
@@ -186,6 +190,17 @@ export function NodeDetailView({
               <h2 className="text-lg font-medium ph-text">{node.name}</h2>
               <RegionBadge code={node.region} showName />
               {node.group_name && <Badge tone="neutral">{node.group_name}</Badge>}
+              {node.hide_for_guest && (
+                <Badge tone="warning">
+                  <EyeOff className="w-3 h-3" />
+                  {t('对游客隐藏')}
+                </Badge>
+              )}
+              {splitTags(node.tags).map((tag) => (
+                <Badge key={tag} tone="neutral">
+                  {tag}
+                </Badge>
+              ))}
             </div>
             <p className="text-xs ph-text-2 mt-1">
               {hi
@@ -197,7 +212,7 @@ export function NodeDetailView({
                     .join(' · ')
                 : t('等待节点上报主机信息')}
             </p>
-            {((isAdmin && (hi?.public_ipv4 || hi?.public_ipv6 || expDays !== null)) || (node.uptime_30d ?? 0) > 0) && (
+            {((isAdmin && (hi?.public_ipv4 || hi?.public_ipv6)) || expDays !== null || hasPrice || (node.uptime_30d ?? 0) > 0) && (
               <div className="flex flex-wrap items-center gap-2 mt-2">
                 {isAdmin && (hi?.public_ipv4 || hi?.public_ipv6) && (
                   <>
@@ -229,11 +244,17 @@ export function NodeDetailView({
                     )}
                   </>
                 )}
-                {isAdmin && expDays !== null && (
+                {hasPrice && node.billing && (
+                  <Badge tone="neutral">
+                    {`${currencySymbol(node.billing.currency)}${node.billing.price}${node.billing.cycle ? `/${t(billingCycleLabel(node.billing.cycle))}` : ''}`}
+                  </Badge>
+                )}
+                {expDays !== null && (
                   <Badge tone={expDays <= 0 ? 'danger' : expDays <= 7 ? 'warning' : 'neutral'}>
+                    {node.billing?.auto_renew && <RefreshCw className="w-3 h-3" />}
                     {expDays <= 0
                       ? `${t('已到期')} (${formatFullDate(node.billing?.expires_at)})`
-                      : `${tf('剩余 {0} 天', expDays)} (${formatFullDate(node.billing?.expires_at)})`}
+                      : `${tf('剩余 {0} 天', expDays)} (${formatFullDate(node.billing?.expires_at)})${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
                   </Badge>
                 )}
                 {(node.uptime_30d ?? 0) > 0 && (

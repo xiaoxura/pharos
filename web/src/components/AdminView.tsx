@@ -5,12 +5,14 @@ import {
   Bell,
   Bot,
   Copy,
+  EyeOff,
   KeyRound,
   LogOut,
   Megaphone,
   MoreHorizontal,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Server,
   Settings,
@@ -40,6 +42,7 @@ import {
   formatBytes,
   formatFullDate,
   monthlyEquivalent,
+  splitTags,
   trafficModeLabel,
 } from '../utils/format'
 import type { AdminTab, SettingsSection } from '../utils/route'
@@ -235,11 +238,18 @@ export function AdminView({
           name: n.name,
           group_name: n.group_name,
           region: n.region,
+          tags: n.tags ?? '',
           note: n.note,
+          hide_for_guest: Boolean(n.hide_for_guest),
           sort_order: n.sort_order,
           traffic_limit_bytes: n.traffic?.limit_bytes ?? 0,
           traffic_mode: n.traffic?.mode || 'both',
           traffic_reset_day: n.traffic?.reset_day || 1,
+          billing_price: n.billing?.price ?? 0,
+          billing_currency: n.billing?.currency || 'CNY',
+          billing_cycle: n.billing?.cycle || '',
+          billing_auto_renew: Boolean(n.billing?.auto_renew),
+          expires_at: n.billing?.expires_at ?? 0,
           reset_cycle_usage: true,
         })
         setFormOpen(false)
@@ -671,6 +681,12 @@ export function AdminView({
                                 />
                                 <span className="font-medium ph-text">{n.name}</span>
                                 {!n.online && <Badge tone="neutral">{t('离线')}</Badge>}
+                                {n.hide_for_guest && (
+                                  <Badge tone="warning">
+                                    <EyeOff className="w-3 h-3" />
+                                    {t('隐藏')}
+                                  </Badge>
+                                )}
                               </div>
                               <div className="text-[11px] ph-text-3 pl-4 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span>{n.id}</span>
@@ -701,6 +717,18 @@ export function AdminView({
                                   <span className="ph-text-3">-</span>
                                 )}
                               </div>
+                              {splitTags(n.tags).length > 0 && (
+                                <div className="mt-1 flex flex-wrap items-center gap-1">
+                                  {splitTags(n.tags).map((tag) => (
+                                    <span
+                                      key={tag}
+                                      className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 leading-none"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                               {(n.billing?.expires_at || (n.billing?.price ?? 0) > 0) && (
                                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] tabular">
                                   {n.billing?.price ? (
@@ -717,7 +745,8 @@ export function AdminView({
                                     if (d === null) return null
                                     return (
                                       <span
-                                        title={formatFullDate(n.billing?.expires_at)}
+                                        title={`${formatFullDate(n.billing?.expires_at)}${n.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                                        className="inline-flex items-center gap-0.5"
                                         style={{
                                           color:
                                             d <= 0
@@ -727,7 +756,8 @@ export function AdminView({
                                                 : 'var(--ok-text-3)',
                                         }}
                                       >
-                                        {d <= 0 ? t('已到期') : tf('{0} 天后到期', d)}
+                                        {n.billing?.auto_renew && <RefreshCw className="w-2.5 h-2.5" />}
+                                        <span>{d <= 0 ? t('已到期') : tf('{0} 天后到期', d)}</span>
                                       </span>
                                     )
                                   })()}
