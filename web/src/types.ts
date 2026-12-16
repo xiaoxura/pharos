@@ -295,6 +295,8 @@ export interface AlertEvent {
   notified_at?: number
 }
 
+export type WebhookKind = 'generic' | 'feishu' | 'dingtalk' | 'wecom' | 'bark' | 'discord'
+
 export interface AlertSettings {
   alert_enabled: boolean
   alert_cpu: number
@@ -304,7 +306,10 @@ export interface AlertSettings {
   alert_traffic: number
   alert_expire_days: number
   alert_probe_loss: number
+  alert_tls_days: number
+  alert_hold_count: number
   notify_webhook: string
+  notify_webhook_kind: WebhookKind
   notify_telegram_token: string
   notify_telegram_chat: string
 }

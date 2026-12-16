@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   ArrowDown,
@@ -36,19 +36,28 @@ import {
   type SelectOptions,
 } from 'oink-ui'
 import { api } from './api'
-import { AdminView } from './components/AdminView'
-import { CompareModal } from './components/CompareModal'
 import { DeployModal } from './components/DeployModal'
 import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
 import { GithubIcon, Logo } from './components/Logo'
 import { ConfirmModal } from './components/Modal'
-import { NodeDetailView } from './components/NodeDetailView'
 import { NodeFormModal } from './components/NodeFormModal'
 import { RegionBadge } from './components/RegionBadge'
 import { SetupView } from './components/SetupView'
-import { StatusView } from './components/StatusView'
 import { ThemeToggle } from './components/ThemeToggle'
+
+const AdminView = lazy(() =>
+  import('./components/AdminView').then((m) => ({ default: m.AdminView })),
+)
+const CompareModal = lazy(() =>
+  import('./components/CompareModal').then((m) => ({ default: m.CompareModal })),
+)
+const NodeDetailView = lazy(() =>
+  import('./components/NodeDetailView').then((m) => ({ default: m.NodeDetailView })),
+)
+const StatusView = lazy(() =>
+  import('./components/StatusView').then((m) => ({ default: m.StatusView })),
+)
 import { useI18n } from './i18n'
 import type { AdminNode, BootstrapStatus, Incident, NodeOverview } from './types'
 import {
@@ -352,52 +361,78 @@ export function App() {
     for (const n of nodes) {
       items.push({
         id: `node-${n.id}`,
-        group: '服务器节点',
+        group: t('服务器节点'),
         label: n.name,
-        description: `${n.online ? '在线' : '离线'}${n.region ? ` · ${n.region}` : ''}${n.group_name ? ` · ${n.group_name}` : ''}`,
+        description: `${n.online ? t('在线') : t('离线')}${n.region ? ` · ${n.region}` : ''}${n.group_name ? ` · ${n.group_name}` : ''}`,
         icon: <Server className="w-4 h-4" />,
         keywords: [n.id, n.region, n.group_name],
         onSelect: () => navigate({ page: 'detail', nodeId: n.id }),
       })
     }
-    items.push({
-      id: 'nav-dashboard',
-      group: '导航',
-      label: '监控首页',
-      description: '查看全部服务器实时状态',
-      icon: <LayoutGrid className="w-4 h-4" />,
-      onSelect: () => navigate({ page: 'dashboard' }),
-    })
+    items.push(
+      {
+        id: 'nav-dashboard',
+        group: t('导航'),
+        label: t('监控首页'),
+        description: t('查看全部服务器实时状态'),
+        icon: <LayoutGrid className="w-4 h-4" />,
+        onSelect: () => navigate({ page: 'dashboard' }),
+      },
+      {
+        id: 'nav-status',
+        group: t('导航'),
+        label: t('状态页'),
+        description: t('实时节点可用性与近期事件 / 维护公告'),
+        icon: <ShieldCheck className="w-4 h-4" />,
+        onSelect: () => navigate({ page: 'status' }),
+      },
+    )
     if (boot?.authenticated) {
       items.push(
         {
           id: 'admin-nodes',
-          group: '管理后台',
-          label: '节点管理',
+          group: t('管理后台'),
+          label: t('节点管理'),
           icon: <Server className="w-4 h-4" />,
           onSelect: () =>
             navigate({ page: 'admin', adminTab: 'nodes', settingsSection: 'general' }),
         },
         {
           id: 'admin-probes',
-          group: '管理后台',
-          label: '网络拨测',
+          group: t('管理后台'),
+          label: t('网络拨测'),
           icon: <Activity className="w-4 h-4" />,
           onSelect: () =>
             navigate({ page: 'admin', adminTab: 'probes', settingsSection: 'general' }),
         },
         {
+          id: 'admin-alerts',
+          group: t('管理后台'),
+          label: t('告警'),
+          icon: <Activity className="w-4 h-4" />,
+          onSelect: () =>
+            navigate({ page: 'admin', adminTab: 'alerts', settingsSection: 'general' }),
+        },
+        {
+          id: 'admin-incidents',
+          group: t('管理后台'),
+          label: t('事件公告'),
+          icon: <ShieldCheck className="w-4 h-4" />,
+          onSelect: () =>
+            navigate({ page: 'admin', adminTab: 'incidents', settingsSection: 'general' }),
+        },
+        {
           id: 'admin-mcp',
-          group: '管理后台',
-          label: 'MCP 接入',
+          group: t('管理后台'),
+          label: t('MCP 接入'),
           icon: <Bot className="w-4 h-4" />,
           onSelect: () =>
             navigate({ page: 'admin', adminTab: 'mcp', settingsSection: 'general' }),
         },
         {
           id: 'admin-settings',
-          group: '管理后台',
-          label: '系统设置',
+          group: t('管理后台'),
+          label: t('系统设置'),
           icon: <Settings className="w-4 h-4" />,
           onSelect: () =>
             navigate({ page: 'admin', adminTab: 'settings', settingsSection: 'general' }),
@@ -406,19 +441,19 @@ export function App() {
     }
     items.push({
       id: 'toggle-theme',
-      group: '外观',
-      label: resolvedTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式',
+      group: t('外观'),
+      label: resolvedTheme === 'dark' ? t('切换到浅色模式') : t('切换到深色模式'),
       icon: resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
       onSelect: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
     })
     return items
-  }, [nodes, boot?.authenticated, navigate, resolvedTheme, setTheme])
+  }, [nodes, boot?.authenticated, navigate, resolvedTheme, setTheme, t])
 
   // Loading state
   if (!boot) {
     return (
       <div className="min-h-screen flex items-center justify-center ph-canvas text-sm ph-text-3">
-        {bootError ? bootError : '加载中...'}
+        {bootError ? bootError : t('加载中...')}
       </div>
     )
   }
@@ -466,16 +501,29 @@ export function App() {
       open={paletteOpen}
       onOpenChange={setPaletteOpen}
       items={commandItems}
-      placeholder="搜索节点、跳转控制台或切换主题..."
-      emptyText="没有匹配的结果"
+      placeholder={t('搜索节点、跳转控制台或切换主题...')}
+      emptyText={t('没有匹配的结果')}
     />
+  )
+
+  const lazyFallback = (
+    <div className="min-h-[40vh] flex items-center justify-center text-xs ph-text-3">
+      {t('加载中...')}
+    </div>
   )
 
   // Full-height Classic Left-Sidebar Admin Console
   if (route.page === 'admin' && boot.authenticated) {
     return (
       <>
-        <AdminView
+        <Suspense
+          fallback={
+            <div className="min-h-screen flex items-center justify-center ph-canvas text-xs ph-text-3">
+              {t('加载中...')}
+            </div>
+          }
+        >
+          <AdminView
           settings={{
             site_name: boot.site_name,
             site_subtitle: boot.site_subtitle,
@@ -509,11 +557,12 @@ export function App() {
               setViewMode(s.default_view_mode === 'table' ? 'table' : 'card')
             }
           }}
-          onUsernameUpdated={(nextUser) => {
-            setBoot((prev) => (prev ? { ...prev, username: nextUser } : prev))
-          }}
-          onNodesChanged={() => void refreshNodes()}
-        />
+            onUsernameUpdated={(nextUser) => {
+              setBoot((prev) => (prev ? { ...prev, username: nextUser } : prev))
+            }}
+            onNodesChanged={() => void refreshNodes()}
+          />
+        </Suspense>
         {palette}
       </>
     )
@@ -620,18 +669,22 @@ export function App() {
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7">
         {page === 'status' ? (
-          <StatusView
-            nodes={nodes}
-            onOpenNode={(id) => navigate({ page: 'detail', nodeId: id })}
-          />
+          <Suspense fallback={lazyFallback}>
+            <StatusView
+              nodes={nodes}
+              onOpenNode={(id) => navigate({ page: 'detail', nodeId: id })}
+            />
+          </Suspense>
         ) : page === 'detail' && selectedNode ? (
-          <NodeDetailView
-            node={selectedNode}
-            isAdmin={boot.authenticated}
-            onBack={() => navigate({ page: 'dashboard' })}
-            onQuickEdit={(id) => void handleQuickEdit(id)}
-            onQuickDeploy={(id) => void handleQuickDeploy(id)}
-          />
+          <Suspense fallback={lazyFallback}>
+            <NodeDetailView
+              node={selectedNode}
+              isAdmin={boot.authenticated}
+              onBack={() => navigate({ page: 'dashboard' })}
+              onQuickEdit={(id) => void handleQuickEdit(id)}
+              onQuickDeploy={(id) => void handleQuickDeploy(id)}
+            />
+          </Suspense>
         ) : (
           <div className="space-y-6">
             {boot.site_subtitle && (
@@ -924,7 +977,7 @@ export function App() {
                                 </div>
                               ) : (
                                 <span className="ph-text-2">
-                                  {formatBytes(n.traffic?.used_total)} / 不限
+                                  {formatBytes(n.traffic?.used_total)} / {t('不限')}
                                 </span>
                               )}
                             </td>
@@ -960,8 +1013,8 @@ export function App() {
                                     variant="ghost"
                                     size="sm"
                                     iconOnly
-                                    title="编辑节点"
-                                    aria-label="编辑节点"
+                                    title={t('编辑节点')}
+                                    aria-label={t('编辑节点')}
                                     onClick={() => void handleQuickEdit(n.id)}
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
@@ -1012,7 +1065,7 @@ export function App() {
                           <div className="text-[11px] ph-text-3 mt-1 truncate">
                             {hi
                               ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
-                              : '等待首次上报'}
+                              : t('等待首次上报')}
                           </div>
                         </div>
 
@@ -1027,8 +1080,8 @@ export function App() {
                                 variant="ghost"
                                 size="sm"
                                 iconOnly
-                                title="接入命令"
-                                aria-label="接入命令"
+                                title={t('接入命令')}
+                                aria-label={t('接入命令')}
                                 onClick={() => void handleQuickDeploy(n.id)}
                               >
                                 <Terminal className="w-3.5 h-3.5" />
@@ -1148,7 +1201,11 @@ export function App() {
       </footer>
 
       {/* Shared in-place modals */}
-      <CompareModal open={compareOpen} nodes={nodes} onClose={() => setCompareOpen(false)} />
+      {compareOpen && (
+        <Suspense fallback={null}>
+          <CompareModal open={compareOpen} nodes={nodes} onClose={() => setCompareOpen(false)} />
+        </Suspense>
+      )}
 
       <NodeFormModal
         open={quickFormOpen}
@@ -1170,13 +1227,13 @@ export function App() {
 
       <ConfirmModal
         open={Boolean(resetConfirmNode)}
-        title="清零本周期流量"
+        title={t('清零本周期流量')}
         description={
           resetConfirmNode
-            ? `确定将「${resetConfirmNode.name}」当前计费周期的已用流量统计归零吗？`
+            ? tf('确定将「{0}」当前计费周期的已用流量和校准偏移归零吗？后续将从当前网卡读数重新累计。', resetConfirmNode.name)
             : ''
         }
-        confirmText="确认清零"
+        confirmText={t('确认清零')}
         danger
         loading={resettingCycle}
         onConfirm={() => void confirmQuickResetCycle()}

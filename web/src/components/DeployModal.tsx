@@ -13,7 +13,7 @@ interface Props {
 
 export function DeployModal({ node, publicUrl, onClose }: Props) {
   const { t } = useI18n()
-  const [deployTab, setDeployTab] = useState<'systemd' | 'manual' | 'yaml'>('systemd')
+  const [deployTab, setDeployTab] = useState<'systemd' | 'cross' | 'manual' | 'yaml'>('systemd')
   const { origin, host, port, isTLS, fromConfig } = resolveEndpoint(publicUrl)
 
   function buildInstallCmd(n: AdminNode): string {
@@ -22,6 +22,14 @@ export function DeployModal({ node, publicUrl, onClose }: Props) {
 
   function buildUninstallCmd(): string {
     return `curl -fsSL ${origin}/install-agent.sh | sudo bash -s -- --uninstall`
+  }
+
+  function buildMacCmd(n: AdminNode): string {
+    return `ARCH=$(uname -m | sed 's/x86_64/amd64/;s/arm64/arm64/') && curl -fsSL ${origin}/downloads/pharos-agent-darwin-$ARCH -o pharos-agent && chmod +x pharos-agent && ./pharos-agent --host ${host} --port ${port}${isTLS ? ' --tls' : ''} --id ${n.id} --token ${n.token}`
+  }
+
+  function buildWindowsCmd(n: AdminNode): string {
+    return `Invoke-WebRequest -Uri "${origin}/downloads/pharos-agent-windows-amd64.exe" -OutFile "pharos-agent.exe"; .\\pharos-agent.exe --host ${host} --port ${port}${isTLS ? ' --tls' : ''} --id ${n.id} --token ${n.token}`
   }
 
   function buildAgentCmd(n: AdminNode): string {
@@ -47,23 +55,26 @@ report:
     <Modal
       open={Boolean(node)}
       title={node ? `${t('接入配置')} · ${node.name}` : t('接入配置')}
-      subtitle={t('在目标 Linux 服务器运行命令即可安装并上线')}
+      subtitle={t('在目标服务器上运行命令即可安装并上线（支持 Linux / macOS / Windows）')}
       maxWidth="xl"
       onClose={onClose}
     >
       {node && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <Segmented
-              size="sm"
-              value={deployTab}
-              onChange={(v) => setDeployTab(v)}
-              options={[
-                { value: 'systemd', label: t('一键安装 (systemd)') },
-                { value: 'manual', label: t('手动运行') },
-                { value: 'yaml', label: 'config.yml' },
-              ]}
-            />
+            <div className="overflow-x-auto max-w-full">
+              <Segmented
+                size="sm"
+                value={deployTab}
+                onChange={(v) => setDeployTab(v)}
+                options={[
+                  { value: 'systemd', label: t('一键安装 (systemd)') },
+                  { value: 'cross', label: 'macOS / Windows' },
+                  { value: 'manual', label: t('手动运行') },
+                  { value: 'yaml', label: 'config.yml' },
+                ]}
+              />
+            </div>
             <span className="text-[11px] ph-text-3">
               {t('主控')}：<code className="ph-text-2">{origin}</code>
               {fromConfig ? '' : ` (${t('当前地址')})`}
@@ -92,6 +103,28 @@ report:
                 code={buildUninstallCmd()}
                 onCopy={() => toast.success(t('已复制卸载命令'))}
               />
+            </div>
+          )}
+
+          {deployTab === 'cross' && (
+            <div className="space-y-4">
+              <CodeBlock
+                title={t('macOS（自动区分 Apple Silicon / Intel）')}
+                language="bash"
+                wrap
+                code={buildMacCmd(node)}
+                onCopy={() => toast.success(t('已复制 macOS 启动命令'))}
+              />
+              <CodeBlock
+                title={t('Windows（PowerShell）')}
+                language="powershell"
+                wrap
+                code={buildWindowsCmd(node)}
+                onCopy={() => toast.success(t('已复制 Windows 启动命令'))}
+              />
+              <p className="text-[11px] ph-text-3 leading-relaxed">
+                {t('需先将对应的跨平台 Agent 二进制放到主控 pharos-data/agents/ 目录（或从 GitHub Releases 下载）。')}
+              </p>
             </div>
           )}
 

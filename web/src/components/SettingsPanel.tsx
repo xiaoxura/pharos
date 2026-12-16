@@ -161,19 +161,19 @@ export function SettingsPanel({
     const trimmedUser = newUsername.trim()
     const usernameChanged = trimmedUser !== '' && trimmedUser !== (username ?? '')
     if (!currentPassword) {
-      setAccountErr('请输入当前密码以验证身份')
+      setAccountErr(t('请输入当前密码以验证身份'))
       return
     }
     if (!usernameChanged && !newPassword) {
-      setAccountErr('请修改用户名或输入新密码')
+      setAccountErr(t('请修改用户名或输入新密码'))
       return
     }
     if (newPassword && newPassword.length < 6) {
-      setAccountErr('新密码至少需要 6 位')
+      setAccountErr(t('新密码至少需要 6 位'))
       return
     }
     if (newPassword && newPassword !== confirmPassword) {
-      setAccountErr('两次输入的新密码不一致')
+      setAccountErr(t('两次输入的新密码不一致'))
       return
     }
 
@@ -190,12 +190,12 @@ export function SettingsPanel({
       setConfirmPassword('')
       toast.success(
         res.revoked_sessions > 0
-          ? `账号已更新，并已注销其他 ${res.revoked_sessions} 个登录会话`
-          : '管理员凭证已更新',
+          ? tf('账号已更新，并已注销其他 {0} 个登录会话', res.revoked_sessions)
+          : t('管理员凭证已更新'),
       )
       void loadStats()
     } catch (err) {
-      setAccountErr(err instanceof Error ? err.message : '更新账号失败')
+      setAccountErr(err instanceof Error ? err.message : t('更新账号失败'))
     } finally {
       setSavingAccount(false)
     }
@@ -208,12 +208,12 @@ export function SettingsPanel({
       const res = await api.adminRevokeOtherSessions()
       toast.success(
         res.revoked_sessions > 0
-          ? `已注销其他 ${res.revoked_sessions} 台设备的会话`
-          : '当前仅此设备在线',
+          ? tf('已注销其他 {0} 台设备的会话', res.revoked_sessions)
+          : t('当前仅此设备在线'),
       )
       void loadStats()
     } catch (err) {
-      toast.danger(err instanceof Error ? err.message : '操作失败')
+      toast.danger(err instanceof Error ? err.message : t('操作失败'))
     } finally {
       setRevoking(false)
     }
@@ -276,7 +276,7 @@ export function SettingsPanel({
         <Group>
           <Row
             label={t('站点名称')}
-            description="显示在浏览器标题与导航栏左上角"
+            description={t('显示在浏览器标题与导航栏左上角')}
             controlWidth={280}
             stack="auto"
           >
@@ -285,7 +285,7 @@ export function SettingsPanel({
 
           <Row
             label={t('首页副标题 / 公告')}
-            description="可选，显示在监控首页顶部的简洁横幅中，留空隐藏"
+            description={t('可选，显示在监控首页顶部的简洁横幅中，留空隐藏')}
             controlWidth={360}
             stack="auto"
           >
@@ -294,7 +294,7 @@ export function SettingsPanel({
               maxLength={200}
               value={siteSubtitle}
               onChange={setSiteSubtitle}
-              placeholder="例如：个人 VPS 探针监控 · 实时同步"
+              placeholder={t('例如：个人 VPS 探针监控 · 实时同步')}
               clearable
             />
           </Row>
@@ -304,7 +304,7 @@ export function SettingsPanel({
             description={
               <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>
-                  生效基准 <Code>{resolvedOrigin}</Code>
+                  {t('生效基准')} <Code>{resolvedOrigin}</Code>
                 </span>
                 <span>·</span>
                 <span>
@@ -337,7 +337,7 @@ export function SettingsPanel({
 
           <Row
             label={t('访客默认首页视图')}
-            description="新访客首次打开监控页时默认采用的布局"
+            description={t('新访客首次打开监控页时默认采用的布局')}
             stack="auto"
           >
             <Segmented
@@ -358,7 +358,7 @@ export function SettingsPanel({
         <Group>
           <Row
             label={t('公开只读访问')}
-            description="关闭后，访问监控总览与节点详情均需先登录管理员账号"
+            description={t('关闭后，访问监控总览与节点详情均需先登录管理员账号')}
           >
             <Switch
               size="sm"
@@ -370,7 +370,7 @@ export function SettingsPanel({
 
           <Row
             label={t('节点离线判定超时')}
-            description="超过该时长未收到心跳则判定离线（10–300 秒，无需重启）"
+            description={t('超过该时长未收到心跳则判定离线（10–300 秒，无需重启）')}
             controlWidth={140}
           >
             <Input
@@ -380,13 +380,13 @@ export function SettingsPanel({
               max={300}
               value={offlineThreshold}
               onChange={setOfflineThreshold}
-              suffix={<span className="text-xs ph-text-3">秒</span>}
+              suffix={<span className="text-xs ph-text-3">{t('秒')}</span>}
             />
           </Row>
 
           <Row
             label={t('历史数据保留期')}
-            description="超出保留期的时序指标与拨测采样会自动清理（1–365 天）"
+            description={t('超出保留期的时序指标与拨测采样会自动清理（1–365 天）')}
             controlWidth={140}
           >
             <Input
@@ -396,7 +396,7 @@ export function SettingsPanel({
               max={365}
               value={retentionDays}
               onChange={setRetentionDays}
-              suffix={<span className="text-xs ph-text-3">天</span>}
+              suffix={<span className="text-xs ph-text-3">{t('天')}</span>}
             />
           </Row>
         </Group>
@@ -413,17 +413,17 @@ export function SettingsPanel({
   const securityContent = (
     <div className="space-y-5 pt-4">
       <div className="space-y-2">
-        <div className="px-1 text-xs ph-text-3">当前会话</div>
+        <div className="px-1 text-xs ph-text-3">{t('当前会话')}</div>
         <Group>
           <Row
             leading={<Avatar name={username || 'admin'} size="md" />}
             label={
               <span className="inline-flex items-center gap-2">
                 <span>{username || 'admin'}</span>
-                <Badge tone="neutral">系统管理员</Badge>
+                <Badge tone="neutral">{t('系统管理员')}</Badge>
               </span>
             }
-            description={`当前有效登录会话：${sysInfo ? sysInfo.stats.active_sessions : '-'} 个`}
+            description={tf('当前有效登录会话：{0} 个', sysInfo ? sysInfo.stats.active_sessions : '-')}
           >
             <Button
               type="button"
@@ -433,7 +433,7 @@ export function SettingsPanel({
               onClick={() => void handleRevokeOthers()}
             >
               <LogOut className="w-3.5 h-3.5" />
-              注销其他设备
+              {t('注销其他设备')}
             </Button>
           </Row>
         </Group>
@@ -441,9 +441,9 @@ export function SettingsPanel({
 
       <form onSubmit={handleUpdateAccount} className="space-y-4">
         <div className="space-y-2">
-          <div className="px-1 text-xs ph-text-3">修改登录凭证</div>
+          <div className="px-1 text-xs ph-text-3">{t('修改登录凭证')}</div>
           <Group>
-            <Row label="管理员用户名" controlWidth={280} stack="auto">
+            <Row label={t('管理员用户名')} controlWidth={280} stack="auto">
               <Input
                 size="sm"
                 value={newUsername}
@@ -453,8 +453,8 @@ export function SettingsPanel({
             </Row>
 
             <Row
-              label="当前密码"
-              description="修改用户名或密码时必填，用于验证身份"
+              label={t('当前密码')}
+              description={t('修改用户名或密码时必填，用于验证身份')}
               controlWidth={280}
               stack="auto"
             >
@@ -464,13 +464,13 @@ export function SettingsPanel({
                 value={currentPassword}
                 onChange={setCurrentPassword}
                 autoComplete="current-password"
-                placeholder="输入当前密码"
+                placeholder={t('输入当前密码')}
               />
             </Row>
 
             <Row
-              label="新密码"
-              description="留空则不修改密码；修改密码会自动注销其他设备"
+              label={t('新密码')}
+              description={t('留空则不修改密码；修改密码会自动注销其他设备')}
               controlWidth={280}
               stack="auto"
             >
@@ -480,18 +480,18 @@ export function SettingsPanel({
                 value={newPassword}
                 onChange={setNewPassword}
                 autoComplete="new-password"
-                placeholder="至少 6 位"
+                placeholder={t('至少 6 位')}
               />
             </Row>
 
-            <Row label="确认新密码" controlWidth={280} stack="auto">
+            <Row label={t('确认新密码')} controlWidth={280} stack="auto">
               <Input
                 size="sm"
                 type="password"
                 value={confirmPassword}
                 onChange={setConfirmPassword}
                 autoComplete="new-password"
-                placeholder="再次输入新密码"
+                placeholder={t('再次输入新密码')}
               />
             </Row>
           </Group>
@@ -501,7 +501,7 @@ export function SettingsPanel({
 
         <div className="flex justify-end">
           <Button type="submit" variant="primary" size="sm" loading={savingAccount}>
-            更新凭证
+            {t('更新凭证')}
           </Button>
         </div>
       </form>

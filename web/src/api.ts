@@ -246,6 +246,7 @@ export const api = {
 
   adminTestAlert: (override?: {
     notify_webhook?: string
+    notify_webhook_kind?: string
     notify_telegram_token?: string
     notify_telegram_chat?: string
   }) =>

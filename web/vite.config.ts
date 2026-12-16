@@ -17,5 +17,20 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender')) {
+            return 'charts'
+          }
+          if (id.includes('node_modules/oink-ui') || id.includes('node_modules/lucide-react')) {
+            return 'ui'
+          }
+          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
+            return 'react-vendor'
+          }
+        },
+      },
+    },
   },
 })

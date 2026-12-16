@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Bell, RefreshCw, Send, Trash2 } from 'lucide-react'
-import { Alert, Badge, Button, EmptyState, Group, Input, Row, Switch, toast } from 'oink-ui'
+import { Alert, Badge, Button, EmptyState, Group, Input, Row, Select, Switch, toast } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
-import type { AlertEvent, AlertSettings } from '../types'
+import type { AlertEvent, AlertSettings, WebhookKind } from '../types'
 
 const DEFAULT_SETTINGS: AlertSettings = {
   alert_enabled: true,
@@ -14,9 +14,21 @@ const DEFAULT_SETTINGS: AlertSettings = {
   alert_traffic: 90,
   alert_expire_days: 7,
   alert_probe_loss: 50,
+  alert_tls_days: 14,
+  alert_hold_count: 2,
   notify_webhook: '',
+  notify_webhook_kind: 'generic',
   notify_telegram_token: '',
   notify_telegram_chat: '',
+}
+
+const WEBHOOK_PLACEHOLDERS: Record<WebhookKind, string> = {
+  generic: 'https://example.com/webhook',
+  feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+  dingtalk: 'https://oapi.dingtalk.com/robot/send?access_token=...',
+  wecom: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
+  bark: 'https://api.day.app/YOUR_KEY/',
+  discord: 'https://discord.com/api/webhooks/...',
 }
 
 function fmtTime(ts?: number): string {
@@ -83,6 +95,7 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
     try {
       await api.adminTestAlert({
         notify_webhook: settings.notify_webhook,
+        notify_webhook_kind: settings.notify_webhook_kind,
         notify_telegram_token: settings.notify_telegram_token,
         notify_telegram_chat: settings.notify_telegram_chat,
       })
@@ -175,18 +188,40 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
               <Row label={t('拨测丢包阈值 (%)')} description={t('近 10 分钟丢包率超过该值触发告警')} controlWidth={120}>
                 <Input size="sm" type="number" min={0} max={100} value={String(settings.alert_probe_loss)} onChange={(v) => setNum('alert_probe_loss', v)} />
               </Row>
+              <Row label={t('TLS 证书临期 (天)')} description={t('TLS 拨测检测到证书剩余天数不超过该值时告警')} controlWidth={120}>
+                <Input size="sm" type="number" min={0} max={90} value={String(settings.alert_tls_days)} onChange={(v) => setNum('alert_tls_days', v)} />
+              </Row>
+              <Row label={t('连续触发防抖 (次)')} description={t('CPU / 内存 / 磁盘 / 温度连续超限该次数（约每 30 秒一次）后才通知，避免瞬时毛刺误报')} controlWidth={120}>
+                <Input size="sm" type="number" min={1} max={10} value={String(settings.alert_hold_count)} onChange={(v) => setNum('alert_hold_count', v)} />
+              </Row>
             </Group>
           </div>
 
           <div className="space-y-2">
             <div className="px-1 text-xs ph-text-3">{t('通知渠道（可选，留空则只记录不推送）')}</div>
             <Group>
+              <Row label={t('Webhook 类型')} description={t('自动按所选平台格式化推送消息，无需中转脚本')} controlWidth={220} stack="auto">
+                <Select
+                  size="sm"
+                  block
+                  value={settings.notify_webhook_kind || 'generic'}
+                  onChange={(v) => setSettings((p) => ({ ...p, notify_webhook_kind: v as WebhookKind }))}
+                  options={[
+                    { value: 'generic', label: t('通用 JSON') },
+                    { value: 'feishu', label: t('飞书') },
+                    { value: 'dingtalk', label: t('钉钉') },
+                    { value: 'wecom', label: t('企业微信') },
+                    { value: 'bark', label: 'Bark' },
+                    { value: 'discord', label: 'Discord' },
+                  ]}
+                />
+              </Row>
               <Row label={t('Webhook 地址')} description={t('Webhook 会以 POST JSON 推送告警（title / message / level / event / node 等字段）')} controlWidth={360} stack="auto">
                 <Input
                   size="sm"
                   value={settings.notify_webhook}
                   onChange={(v) => setSettings((p) => ({ ...p, notify_webhook: v }))}
-                  placeholder="https://example.com/webhook"
+                  placeholder={WEBHOOK_PLACEHOLDERS[settings.notify_webhook_kind] ?? WEBHOOK_PLACEHOLDERS.generic}
                   clearable
                 />
               </Row>
