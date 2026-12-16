@@ -289,8 +289,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`)
 			ok = 1
 		}
 		if _, err := stmt.ExecContext(ctx, nodeID, r.TargetID, r.Timestamp, r.LatencyMs, ok, r.Detail, r.Extra); err != nil {
-			// Skip orphaned target_id if probe was just deleted.
-			continue
+			// Skip only orphaned target_id / node_id FK errors if concurrently deleted.
+			if isForeignKeyError(err) {
+				continue
+			}
+			return err
 		}
 	}
 	return tx.Commit()
@@ -449,26 +452,28 @@ GROUP BY pr.node_id, pr.target_id, pt.name`, sinceUnix)
 	return out, rows.Err()
 }
 
-// TLSProbeStatus holds the latest successful TLS probe certificate expiry reading for a node/target pair.
+// TLSProbeStatus holds the latest TLS probe reading for a node/target pair.
+// When HasCert is true, DaysLeft reflects the inspected certificate expiry (may be <= 0 when expired).
 type TLSProbeStatus struct {
 	NodeID     string
 	TargetID   string
 	TargetName string
 	Target     string
 	DaysLeft   float64
+	HasCert    bool
 }
 
 func (s *Store) RecentTLSProbeStatus(ctx context.Context, sinceUnix int64) ([]TLSProbeStatus, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT pr.node_id, pr.target_id, pt.name, pt.target, pr.extra
+SELECT pr.node_id, pr.target_id, pt.name, pt.target, pr.extra, pr.success, pr.detail
 FROM probe_results pr
 JOIN probe_targets pt ON pt.id = pr.target_id
 JOIN (
 	SELECT node_id, target_id, MAX(ts) AS max_ts
 	FROM probe_results
-	WHERE ts >= ? AND success = 1
+	WHERE ts >= ?
 	GROUP BY node_id, target_id
 ) latest ON latest.node_id = pr.node_id AND latest.target_id = pr.target_id AND latest.max_ts = pr.ts
 WHERE pt.enabled = 1 AND pt.type = 'tls'
@@ -480,9 +485,12 @@ ORDER BY pr.target_id ASC, pr.node_id ASC`, sinceUnix)
 	var out []TLSProbeStatus
 	for rows.Next() {
 		var st TLSProbeStatus
-		if err := rows.Scan(&st.NodeID, &st.TargetID, &st.TargetName, &st.Target, &st.DaysLeft); err != nil {
+		var success int
+		var detail string
+		if err := rows.Scan(&st.NodeID, &st.TargetID, &st.TargetName, &st.Target, &st.DaysLeft, &success, &detail); err != nil {
 			return nil, err
 		}
+		st.HasCert = success == 1 || strings.TrimSpace(detail) != ""
 		out = append(out, st)
 	}
 	return out, rows.Err()

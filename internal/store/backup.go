@@ -22,20 +22,106 @@ func (s *Store) BackupTo(ctx context.Context, destPath string) error {
 }
 
 func (s *Store) backupToLocked(ctx context.Context, destPath string) error {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create backup dir: %w", err)
 	}
-	_ = os.Remove(destPath)
-	_ = os.Remove(destPath + "-wal")
-	_ = os.Remove(destPath + "-shm")
-	escaped := strings.ReplaceAll(destPath, "'", "''")
+	suffix, err := randomHex(6)
+	if err != nil {
+		return fmt.Errorf("generate temp backup name: %w", err)
+	}
+	tmpPath := destPath + ".tmp-" + suffix
+	defer func() {
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(tmpPath + "-wal")
+		_ = os.Remove(tmpPath + "-shm")
+	}()
+
+	escaped := strings.ReplaceAll(tmpPath, "'", "''")
 	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
 		return fmt.Errorf("vacuum into %s: %w", destPath, err)
 	}
-	if err := os.Chmod(destPath, 0o600); err != nil {
+	if err := syncFile(tmpPath); err != nil {
+		return fmt.Errorf("fsync backup %s: %w", destPath, err)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return fmt.Errorf("chmod backup %s: %w", destPath, err)
 	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return fmt.Errorf("replace backup %s: %w", destPath, err)
+	}
+	_ = os.Remove(destPath + "-wal")
+	_ = os.Remove(destPath + "-shm")
 	return nil
+}
+
+func syncFile(p string) error {
+	f, err := os.OpenFile(p, os.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+func checkRequiredColumns(ctx context.Context, db *sql.DB, table string, required []string) error {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, req := range required {
+		if !cols[req] {
+			return fmt.Errorf("table %s missing required column %s", table, req)
+		}
+	}
+	return nil
+}
+
+func copyFileAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".restoring"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 // RestoreFromFile validates a SQLite database file and atomically replaces the live
@@ -66,13 +152,61 @@ func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) error {
 		_ = checkDB.Close()
 		return errors.New("数据库完整性校验失败")
 	}
-	var hasUsers, hasSettings, hasNodes int
-	_ = checkDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='users'`).Scan(&hasUsers)
-	_ = checkDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='settings'`).Scan(&hasSettings)
-	_ = checkDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='nodes'`).Scan(&hasNodes)
+	for table, cols := range map[string][]string{
+		"users":    {"id", "username", "password_hash"},
+		"settings": {"key", "value"},
+		"nodes":    {"id", "name", "token"},
+	} {
+		var exists int
+		_ = checkDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists)
+		if exists == 0 {
+			_ = checkDB.Close()
+			return errors.New("上传的数据库缺少 Pharos 必需的数据表")
+		}
+		if err := checkRequiredColumns(ctx, checkDB, table, cols); err != nil {
+			_ = checkDB.Close()
+			return fmt.Errorf("上传的数据库表结构不兼容: %w", err)
+		}
+	}
+	var adminCount int
+	if err := checkDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&adminCount); err != nil || adminCount == 0 {
+		_ = checkDB.Close()
+		return errors.New("上传的数据库缺少管理员账号，拒绝恢复")
+	}
 	_ = checkDB.Close()
-	if hasUsers == 0 || hasSettings == 0 || hasNodes == 0 {
-		return errors.New("上传的数据库缺少 Pharos 必需的数据表")
+
+	// Stage and run migrations on a temporary copy BEFORE touching the live database.
+	stageSuffix, err := randomHex(6)
+	if err != nil {
+		return fmt.Errorf("generate staging name: %w", err)
+	}
+	stagingPath := s.dbPath + ".staging-" + stageSuffix
+	defer func() {
+		_ = os.Remove(stagingPath)
+		_ = os.Remove(stagingPath + "-wal")
+		_ = os.Remove(stagingPath + "-shm")
+	}()
+	if err := copyFileAtomic(srcPath, stagingPath); err != nil {
+		return fmt.Errorf("prepare staging database: %w", err)
+	}
+	stageDB, err := openSQLite(stagingPath)
+	if err != nil {
+		return fmt.Errorf("open staging database: %w", err)
+	}
+	stageStore := &Store{db: stageDB, dbPath: stagingPath}
+	if err := stageStore.migrate(); err != nil {
+		_ = stageDB.Close()
+		return fmt.Errorf("上传的数据库迁移失败: %w", err)
+	}
+	// Checkpoint staging WAL into the single file before swapping it in.
+	_, _ = stageDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	if err := stageDB.Close(); err != nil {
+		return fmt.Errorf("close staging database: %w", err)
+	}
+	_ = os.Remove(stagingPath + "-wal")
+	_ = os.Remove(stagingPath + "-shm")
+	if err := syncFile(stagingPath); err != nil {
+		return fmt.Errorf("fsync staging database: %w", err)
 	}
 
 	s.dbMu.Lock()
@@ -90,50 +224,18 @@ func (s *Store) RestoreFromFile(ctx context.Context, srcPath string) error {
 		_ = os.Remove(s.dbPath + suffix)
 	}
 
-	copyFile := func(src, dst string) error {
-		in, err := os.Open(src)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		tmp := dst + ".restoring"
-		out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, in); err != nil {
-			_ = out.Close()
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := out.Sync(); err != nil {
-			_ = out.Close()
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := out.Close(); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		return os.Rename(tmp, dst)
-	}
-
-	restoreErr := copyFile(srcPath, s.dbPath)
+	restoreErr := os.Rename(stagingPath, s.dbPath)
 	if restoreErr == nil {
 		db, err := openSQLite(s.dbPath)
 		if err != nil {
 			restoreErr = err
 		} else {
 			s.db = db
-			restoreErr = s.migrate()
-			if restoreErr != nil {
-				_ = s.db.Close()
-			}
 		}
 	}
 	if restoreErr != nil {
 		// Roll back to the pre-restore snapshot.
-		_ = copyFile(preRestore, s.dbPath)
+		_ = copyFileAtomic(preRestore, s.dbPath)
 		db, err := openSQLite(s.dbPath)
 		if err == nil {
 			s.db = db

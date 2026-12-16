@@ -355,8 +355,11 @@ ON CONFLICT(node_id, day) DO UPDATE SET
 			on = tickSec
 		}
 		if _, err := stmt.ExecContext(ctx, nodeID, day, on, tickSec); err != nil {
-			// Node may have been deleted concurrently.
-			continue
+			// Skip only if node was deleted concurrently (foreign key violation).
+			if isForeignKeyError(err) {
+				continue
+			}
+			return err
 		}
 	}
 	return tx.Commit()

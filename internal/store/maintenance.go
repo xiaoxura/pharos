@@ -79,8 +79,12 @@ func (s *Store) UpdateAdminAccount(ctx context.Context, userID int64, currentPas
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET username = ?, password_hash = ? WHERE id = ?`, finalUsername, finalHash, userID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE users SET username = ?, password_hash = ? WHERE id = ? AND password_hash = ?`, finalUsername, finalHash, userID, curHash)
+	if err != nil {
 		return "", 0, err
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return "", 0, ErrInvalidCredentials
 	}
 
 	var revoked int64

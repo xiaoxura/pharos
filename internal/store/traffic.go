@@ -18,6 +18,7 @@ type TrafficState struct {
 	OffsetBytes int64
 	LastRawIn   uint64
 	LastRawOut  uint64
+	Version     int64
 }
 
 func NormalizeTrafficMode(mode string) string {

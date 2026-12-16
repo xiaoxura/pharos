@@ -13,6 +13,8 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +30,19 @@ var (
 	ErrAlreadyInitialized = errors.New("system already initialized")
 	ErrInvalidCredentials = errors.New("invalid username or password")
 	ErrNotFound           = errors.New("not found")
+	ErrStaleTrafficState  = errors.New("stale traffic state")
+
+	safeURLHostRegexp = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+	safeURLPathRegexp = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
 )
+
+func isForeignKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToUpper(err.Error())
+	return strings.Contains(msg, "FOREIGN KEY CONSTRAINT FAILED") || strings.Contains(msg, "SQLITE_CONSTRAINT_FOREIGNKEY")
+}
 
 type Store struct {
 	dbMu   sync.RWMutex
@@ -103,15 +117,42 @@ func NormalizePublicURL(raw string) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("invalid public_url %q", raw)
 	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("public_url must not contain credentials, query, or fragment")
+	}
+	hostName := strings.Trim(u.Hostname(), "[]")
+	if hostName == "" || !safeURLHostRegexp.MatchString(hostName) {
+		return "", fmt.Errorf("invalid public_url host %q", u.Hostname())
+	}
+	cleanPath := strings.TrimRight(u.Path, "/")
+	if cleanPath != "" && !safeURLPathRegexp.MatchString(cleanPath) {
+		return "", fmt.Errorf("public_url path contains disallowed characters")
+	}
 	out := u.Scheme + "://" + u.Host
-	if p := strings.TrimRight(u.Path, "/"); p != "" {
-		out += p
+	if cleanPath != "" {
+		out += cleanPath
 	}
 	return out, nil
 }
 
+func sqliteDSN(dbPath string) string {
+	const pragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	if dbPath == ":memory:" {
+		return "file::memory:?" + pragmas
+	}
+	if strings.HasPrefix(dbPath, "file:") {
+		if strings.Contains(dbPath, "?") {
+			return dbPath + "&" + pragmas
+		}
+		return dbPath + "?" + pragmas
+	}
+	slashed := filepath.ToSlash(dbPath)
+	escaped := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(slashed)
+	return "file:" + escaped + "?" + pragmas
+}
+
 func openSQLite(dbPath string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", sqliteDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
@@ -119,17 +160,9 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	pragmas := []string{
-		"PRAGMA journal_mode = WAL;",
-		"PRAGMA synchronous = NORMAL;",
-		"PRAGMA foreign_keys = ON;",
-		"PRAGMA busy_timeout = 5000;",
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("exec pragma %q: %w", p, err)
-		}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
 	}
 	return db, nil
 }
@@ -467,6 +500,7 @@ func (s *Store) ensureNodeColumns() error {
 		{"billing_cycle", "ALTER TABLE nodes ADD COLUMN billing_cycle TEXT NOT NULL DEFAULT ''"},
 		{"expires_at", "ALTER TABLE nodes ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0"},
 		{"latest_detail_json", "ALTER TABLE nodes ADD COLUMN latest_detail_json TEXT NOT NULL DEFAULT ''"},
+		{"traffic_version", "ALTER TABLE nodes ADD COLUMN traffic_version INTEGER NOT NULL DEFAULT 0"},
 	}
 
 	for _, m := range migrations {
@@ -991,12 +1025,29 @@ func (s *Store) UpdateNode(ctx context.Context, id string, in NodeUpsertInput) (
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 
-	cur, err := s.getTrafficStateLocked(ctx, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Node{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cur TrafficState
+	err = tx.QueryRowContext(ctx, `
+SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out, traffic_version
+FROM nodes WHERE id = ?`, id).Scan(
+		&cur.LimitBytes, &cur.Mode, &cur.ResetDay, &cur.CycleStart,
+		&cur.UsedIn, &cur.UsedOut, &cur.OffsetBytes, &cur.LastRawIn, &cur.LastRawOut, &cur.Version,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Node{}, ErrNotFound
+	}
 	if err != nil {
 		return model.Node{}, err
 	}
 
 	now := time.Now()
+	prevMode := NormalizeTrafficMode(cur.Mode)
 	mode := NormalizeTrafficMode(in.Traffic.Mode)
 	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
 	cycleStart, _ := CycleBounds(now, resetDay)
@@ -1011,6 +1062,11 @@ func (s *Store) UpdateNode(ctx context.Context, id string, in NodeUpsertInput) (
 		cur.UsedOut = 0
 		cur.OffsetBytes = 0
 	}
+	if prevMode != mode && in.CalibrateUsedBytes == nil {
+		// Old calibration offset was computed relative to the previous billing mode;
+		// drop it when switching modes unless an explicit new calibration target is provided.
+		cur.OffsetBytes = 0
+	}
 	if in.ResetCycleUsage {
 		cur.CycleStart = cycleStart.Unix()
 		cur.UsedIn = 0
@@ -1022,11 +1078,11 @@ func (s *Store) UpdateNode(ctx context.Context, id string, in NodeUpsertInput) (
 		cur.OffsetBytes = int64(*in.CalibrateUsedBytes) - raw
 	}
 
-	res, err := s.db.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 UPDATE nodes
 SET name = ?, group_name = ?, region = ?, note = ?, sort_order = ?, updated_at = ?,
 	traffic_limit = ?, traffic_mode = ?, traffic_reset_day = ?, traffic_cycle_start = ?,
-	traffic_used_in = ?, traffic_used_out = ?, traffic_offset = ?,
+	traffic_used_in = ?, traffic_used_out = ?, traffic_offset = ?, traffic_version = traffic_version + 1,
 	billing_price = ?, billing_currency = ?, billing_cycle = ?, expires_at = ?
 WHERE id = ?`,
 		name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), strings.TrimSpace(in.Note),
@@ -1042,6 +1098,9 @@ WHERE id = ?`,
 	if affected == 0 {
 		return model.Node{}, ErrNotFound
 	}
+	if err := tx.Commit(); err != nil {
+		return model.Node{}, err
+	}
 	return s.getNodeLocked(ctx, id, true)
 }
 
@@ -1055,10 +1114,10 @@ func (s *Store) getTrafficStateLocked(ctx context.Context, id string) (TrafficSt
 	var ts TrafficState
 	err := s.db.QueryRowContext(ctx, `
 SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
-	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out
+	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out, traffic_version
 FROM nodes WHERE id = ?`, id).Scan(
 		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
-		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
+		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut, &ts.Version,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TrafficState{}, ErrNotFound
@@ -1069,14 +1128,20 @@ FROM nodes WHERE id = ?`, id).Scan(
 func (s *Store) SaveTrafficState(ctx context.Context, id string, ts TrafficState) error {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 UPDATE nodes
 SET traffic_cycle_start = ?, traffic_used_in = ?, traffic_used_out = ?,
 	traffic_offset = ?, last_raw_net_in = ?, last_raw_net_out = ?
-WHERE id = ?`,
-		ts.CycleStart, ts.UsedIn, ts.UsedOut, ts.OffsetBytes, ts.LastRawIn, ts.LastRawOut, id,
+WHERE id = ? AND traffic_version = ?`,
+		ts.CycleStart, ts.UsedIn, ts.UsedOut, ts.OffsetBytes, ts.LastRawIn, ts.LastRawOut, id, ts.Version,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrStaleTrafficState
+	}
+	return nil
 }
 
 func (s *Store) RotateNodeToken(ctx context.Context, id string) (string, error) {
