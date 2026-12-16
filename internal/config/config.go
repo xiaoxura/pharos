@@ -26,8 +26,9 @@ type AgentConfig struct {
 		TLS  bool   `yaml:"tls"`
 	} `yaml:"server"`
 	Agent struct {
-		ID    string `yaml:"id"`
-		Token string `yaml:"token"`
+		ID         string `yaml:"id"`
+		Token      string `yaml:"token"`
+		AutoUpdate bool   `yaml:"auto_update"`
 	} `yaml:"agent"`
 	Report struct {
 		IntervalSec int `yaml:"interval_sec"`
@@ -96,10 +97,17 @@ func EnsureDataDirs(overrideRoot string) (DataPaths, error) {
 		Tmp:     filepath.Join(root, "tmp"),
 	}
 
-	for _, dir := range []string{paths.Root, paths.DB, paths.Logs, paths.Exports, paths.Agents, paths.Tmp} {
+	for _, dir := range []string{paths.Root, paths.Exports, paths.Agents, paths.Tmp} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return DataPaths{}, fmt.Errorf("create data directory %s: %w", dir, err)
 		}
+	}
+	// Restrict DB and Logs directories to owner-only so other local users cannot read tokens/hashes.
+	for _, dir := range []string{paths.DB, paths.Logs} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return DataPaths{}, fmt.Errorf("create private data directory %s: %w", dir, err)
+		}
+		_ = os.Chmod(dir, 0o700)
 	}
 
 	return paths, nil

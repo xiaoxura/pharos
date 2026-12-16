@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -47,6 +48,8 @@ func (r *Runner) wsURL() string {
 
 // Run loops indefinitely with exponential backoff until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
+	r.startAutoUpdater(ctx)
+
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 
@@ -103,9 +106,16 @@ func (r *Runner) runSession(ctx context.Context) error {
 
 	r.logger.Info("agent connected", "server", endpoint, "agent_id", r.cfg.Agent.ID)
 
-	// Send initial host info.
+	var writeMu sync.Mutex
+	sendMsg := func(msg model.AgentMessage) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeJSON(ctx, conn, msg)
+	}
+
+	// Send initial host info immediately so node appears online without waiting for public IP lookup.
 	hostInfo := r.collector.CollectHostInfo(ctx, version.Version)
-	if err := writeJSON(ctx, conn, model.AgentMessage{
+	if err := sendMsg(model.AgentMessage{
 		Type:     "hello",
 		HostInfo: &hostInfo,
 	}); err != nil {
@@ -114,20 +124,71 @@ func (r *Runner) runSession(ctx context.Context) error {
 
 	// Send first metric sample immediately so dashboard reflects live data right away.
 	first := r.collector.Collect(ctx)
-	if err := writeJSON(ctx, conn, model.AgentMessage{
+	if err := sendMsg(model.AgentMessage{
 		Type:    "metrics",
 		Metrics: &first,
 	}); err != nil {
 		return fmt.Errorf("send initial metrics: %w", err)
 	}
 
+	sessionCtx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
+
+	var pubMu sync.RWMutex
+	var cachedPub PublicNetInfo
+
+	refreshPublicNet := func() {
+		netInfo := DetectPublicNet(sessionCtx)
+		if sessionCtx.Err() != nil {
+			return
+		}
+		pubMu.Lock()
+		if netInfo.IPv4 != "" {
+			cachedPub.IPv4 = netInfo.IPv4
+		}
+		if netInfo.IPv6 != "" {
+			cachedPub.IPv6 = netInfo.IPv6
+		}
+		if netInfo.CountryCode != "" {
+			cachedPub.CountryCode = netInfo.CountryCode
+		}
+		cur := cachedPub
+		pubMu.Unlock()
+
+		if cur.IPv4 == "" && cur.IPv6 == "" && cur.CountryCode == "" {
+			return
+		}
+		hi := r.collector.CollectHostInfo(sessionCtx, version.Version)
+		hi.PublicIPv4 = cur.IPv4
+		hi.PublicIPv6 = cur.IPv6
+		hi.GeoCountryCode = cur.CountryCode
+		_ = sendMsg(model.AgentMessage{
+			Type:     "hello",
+			HostInfo: &hi,
+		})
+	}
+
+	go refreshPublicNet()
+
+	prober := NewProbeScheduler()
+	go prober.Run(sessionCtx, func(results []model.ProbeResult) {
+		_ = sendMsg(model.AgentMessage{
+			Type:         "probe_results",
+			ProbeResults: results,
+		})
+	})
+
 	readErrCh := make(chan error, 1)
 	go func() {
 		for {
-			_, _, err := conn.Read(ctx)
+			_, data, err := conn.Read(ctx)
 			if err != nil {
 				readErrCh <- err
 				return
+			}
+			var srvMsg model.ServerMessage
+			if json.Unmarshal(data, &srvMsg) == nil && srvMsg.Type == "probes" {
+				prober.SetTargets(srvMsg.Probes)
 			}
 		}
 	}()
@@ -136,7 +197,7 @@ func (r *Runner) runSession(ctx context.Context) error {
 	metricTicker := time.NewTicker(interval)
 	defer metricTicker.Stop()
 
-	hostInfoTicker := time.NewTicker(10 * time.Minute)
+	hostInfoTicker := time.NewTicker(30 * time.Minute)
 	defer hostInfoTicker.Stop()
 
 	for {
@@ -147,20 +208,14 @@ func (r *Runner) runSession(ctx context.Context) error {
 			return fmt.Errorf("connection closed: %w", err)
 		case <-metricTicker.C:
 			snap := r.collector.Collect(ctx)
-			if err := writeJSON(ctx, conn, model.AgentMessage{
+			if err := sendMsg(model.AgentMessage{
 				Type:    "metrics",
 				Metrics: &snap,
 			}); err != nil {
 				return fmt.Errorf("send metrics: %w", err)
 			}
 		case <-hostInfoTicker.C:
-			hi := r.collector.CollectHostInfo(ctx, version.Version)
-			if err := writeJSON(ctx, conn, model.AgentMessage{
-				Type:     "hello",
-				HostInfo: &hi,
-			}); err != nil {
-				return fmt.Errorf("send host_info: %w", err)
-			}
+			go refreshPublicNet()
 		}
 	}
 }

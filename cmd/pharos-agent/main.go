@@ -28,6 +28,7 @@ func main() {
 	idFlag := fs.String("id", "", "agent node id")
 	tokenFlag := fs.String("token", "", "agent auth token")
 	intervalFlag := fs.Int("interval", 0, "report interval in seconds")
+	autoUpdateFlag := fs.Bool("auto-update", false, "enable periodic self-update")
 	_ = fs.Parse(os.Args[1:])
 
 	cfg, _, err := config.LoadAgentConfig(*cfgPath)
@@ -44,6 +45,9 @@ func main() {
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "tls" {
 			cfg.Server.TLS = *tlsFlag
+		}
+		if f.Name == "auto-update" {
+			cfg.Agent.AutoUpdate = *autoUpdateFlag
 		}
 	})
 	if *idFlag != "" {

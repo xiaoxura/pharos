@@ -42,6 +42,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
+	case "mcp":
+		if err := runMCPBridge(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("pharos %s (%s)\n", version.Version, version.Commit)
 	case "help", "-h", "--help":
@@ -59,6 +64,7 @@ func printUsage() {
 Usage:
   pharos server [flags]    Start the controller server and web dashboard
   pharos agent  [flags]    Start the monitoring agent on a target server
+  pharos mcp    [flags]    Run a local MCP stdio bridge to a Pharos server
   pharos version           Print version information`)
 }
 
@@ -116,6 +122,8 @@ func runServer(args []string) error {
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	init, _ := st.IsInitialized(ctx)
@@ -155,6 +163,7 @@ func runAgent(args []string) error {
 	idFlag := fs.String("id", "", "agent node id")
 	tokenFlag := fs.String("token", "", "agent auth token")
 	intervalFlag := fs.Int("interval", 0, "report interval in seconds")
+	autoUpdateFlag := fs.Bool("auto-update", false, "enable periodic self-update")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -169,10 +178,13 @@ func runAgent(args []string) error {
 	if *portFlag > 0 {
 		cfg.Server.Port = *portFlag
 	}
-	// Only override TLS if flag was explicitly passed.
+	// Only override booleans if explicitly passed.
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "tls" {
 			cfg.Server.TLS = *tlsFlag
+		}
+		if f.Name == "auto-update" {
+			cfg.Agent.AutoUpdate = *autoUpdateFlag
 		}
 	})
 	if *idFlag != "" {
@@ -211,7 +223,7 @@ func buildLogger(levelStr string, logFile string) (*slog.Logger, func()) {
 	var w io.Writer = os.Stdout
 	closeFn := func() {}
 	if logFile != "" {
-		if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			w = io.MultiWriter(os.Stdout, f)
 			closeFn = func() { _ = f.Close() }
 		}

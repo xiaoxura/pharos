@@ -2,16 +2,22 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,16 +41,20 @@ type Server struct {
 	staticFS  fs.FS
 	agentsDir string
 	exeDir    string
+	startedAt time.Time
+	authLimit *authRateLimiter
 	mux       *http.ServeMux
 }
 
 func New(st *store.Store, logger *slog.Logger, staticFS fs.FS) *Server {
 	s := &Server{
-		store:    st,
-		hub:      NewHub(st, logger),
-		logger:   logger,
-		staticFS: staticFS,
-		mux:      http.NewServeMux(),
+		store:     st,
+		hub:       NewHub(st, logger),
+		logger:    logger,
+		staticFS:  staticFS,
+		startedAt: time.Now(),
+		authLimit: newAuthRateLimiter(10, 5*time.Minute),
+		mux:       http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -60,7 +70,19 @@ func (s *Server) StartBackground(ctx context.Context) {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+
+		if strings.HasPrefix(r.URL.Path, "/api/admin/") ||
+			strings.HasPrefix(r.URL.Path, "/api/auth/") ||
+			r.URL.Path == "/mcp" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) routes() {
@@ -76,6 +98,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/nodes", s.handleListNodes)
 	s.mux.HandleFunc("GET /api/nodes/{id}", s.handleGetNode)
 	s.mux.HandleFunc("GET /api/nodes/{id}/metrics", s.handleNodeMetrics)
+	s.mux.HandleFunc("GET /api/nodes/{id}/probes", s.handleNodeProbes)
 	s.mux.HandleFunc("GET /api/stream", s.handleStream)
 
 	// Admin endpoints
@@ -84,11 +107,28 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminUpdateNode))
 	s.mux.HandleFunc("POST /api/admin/nodes/{id}/rotate-token", s.requireAdmin(s.handleAdminRotateToken))
 	s.mux.HandleFunc("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
+	s.mux.HandleFunc("GET /api/admin/probes", s.requireAdmin(s.handleAdminListProbes))
+	s.mux.HandleFunc("POST /api/admin/probes", s.requireAdmin(s.handleAdminCreateProbe))
+	s.mux.HandleFunc("PUT /api/admin/probes/{id}", s.requireAdmin(s.handleAdminUpdateProbe))
+	s.mux.HandleFunc("DELETE /api/admin/probes/{id}", s.requireAdmin(s.handleAdminDeleteProbe))
 	s.mux.HandleFunc("GET /api/admin/settings", s.requireAdmin(s.handleAdminGetSettings))
 	s.mux.HandleFunc("PUT /api/admin/settings", s.requireAdmin(s.handleAdminUpdateSettings))
+	s.mux.HandleFunc("PUT /api/admin/account", s.requireAdmin(s.handleAdminUpdateAccount))
+	s.mux.HandleFunc("POST /api/admin/sessions/revoke-others", s.requireAdmin(s.handleAdminRevokeOtherSessions))
+	s.mux.HandleFunc("GET /api/admin/system/stats", s.requireAdmin(s.handleAdminSystemStats))
+	s.mux.HandleFunc("POST /api/admin/system/prune", s.requireAdmin(s.handleAdminSystemPrune))
+	s.mux.HandleFunc("GET /api/admin/system/export", s.requireAdmin(s.handleAdminSystemExport))
+	s.mux.HandleFunc("GET /api/admin/mcp/tokens", s.requireAdmin(s.handleAdminListMCPTokens))
+	s.mux.HandleFunc("POST /api/admin/mcp/tokens", s.requireAdmin(s.handleAdminCreateMCPToken))
+	s.mux.HandleFunc("DELETE /api/admin/mcp/tokens/{id}", s.requireAdmin(s.handleAdminDeleteMCPToken))
+	s.mux.HandleFunc("PUT /api/admin/mcp/enabled", s.requireAdmin(s.handleAdminSetMCPEnabled))
 
-	// Agent WebSocket
+	// MCP Streamable HTTP endpoint (authenticated via Bearer MCP token)
+	s.mux.HandleFunc("/mcp", s.handleMCP)
+
+	// Agent WebSocket & auto-update metadata
 	s.mux.HandleFunc("GET /api/agent/ws", s.handleAgentWS)
+	s.mux.HandleFunc("GET /api/agent/latest", s.handleAgentLatest)
 
 	// Self-hosted one-click install script & agent binaries
 	s.mux.HandleFunc("GET /install-agent.sh", s.handleInstallScript)
@@ -115,8 +155,37 @@ func (s *Server) currentSession(r *http.Request) (int64, string, bool) {
 	return uid, username, true
 }
 
+// verifySameOrigin rejects cross-site state-changing browser requests as defense-in-depth alongside SameSite=Lax.
+func verifySameOrigin(r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return true
+	}
+	if secSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); secSite == "cross-site" {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+		if first, _, _ := strings.Cut(xfHost, ","); strings.TrimSpace(first) != "" {
+			reqHost = strings.TrimSpace(first)
+		}
+	}
+	return strings.EqualFold(u.Host, reqHost)
+}
+
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !verifySameOrigin(r) {
+			writeError(w, http.StatusForbidden, "cross-site request blocked")
+			return
+		}
 		init, err := s.store.IsInitialized(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "database error")
@@ -168,30 +237,40 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, username, authed := s.currentSession(r)
+	pubURL := ""
+	if authed {
+		pubURL = cfg.PublicURL
+	}
 
 	writeJSON(w, http.StatusOK, model.BootstrapStatus{
-		Initialized:   init,
-		SiteName:      cfg.SiteName,
-		PublicView:    cfg.PublicView,
-		RetentionDays: cfg.RetentionDays,
-		Authenticated: authed,
-		Username:      username,
-		Version:       version.Version,
+		Initialized:         init,
+		SiteName:            cfg.SiteName,
+		SiteSubtitle:        cfg.SiteSubtitle,
+		PublicURL:           pubURL,
+		PublicView:          cfg.PublicView,
+		DefaultViewMode:     cfg.DefaultViewMode,
+		OfflineThresholdSec: cfg.OfflineThresholdSec,
+		RetentionDays:       cfg.RetentionDays,
+		MCPEnabled:          cfg.MCPEnabled,
+		Authenticated:       authed,
+		Username:            username,
+		Version:             version.Version,
 	})
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		SiteName string `json:"site_name"`
+		Username  string `json:"username"`
+		Password  string `json:"password"`
+		SiteName  string `json:"site_name"`
+		PublicURL string `json:"public_url"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 
-	userID, err := s.store.SetupAdmin(r.Context(), req.Username, req.Password, req.SiteName)
+	userID, err := s.store.SetupAdmin(r.Context(), req.Username, req.Password, req.SiteName, req.PublicURL)
 	if errors.Is(err, store.ErrAlreadyInitialized) {
 		writeError(w, http.StatusConflict, "Pharos is already initialized")
 		return
@@ -210,17 +289,26 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 	cfg, _ := s.store.GetSettings(r.Context())
 	writeJSON(w, http.StatusOK, model.BootstrapStatus{
-		Initialized:   true,
-		SiteName:      cfg.SiteName,
-		PublicView:    cfg.PublicView,
-		RetentionDays: cfg.RetentionDays,
-		Authenticated: true,
-		Username:      strings.TrimSpace(req.Username),
-		Version:       version.Version,
+		Initialized:         true,
+		SiteName:            cfg.SiteName,
+		SiteSubtitle:        cfg.SiteSubtitle,
+		PublicURL:           cfg.PublicURL,
+		PublicView:          cfg.PublicView,
+		DefaultViewMode:     cfg.DefaultViewMode,
+		OfflineThresholdSec: cfg.OfflineThresholdSec,
+		RetentionDays:       cfg.RetentionDays,
+		MCPEnabled:          cfg.MCPEnabled,
+		Authenticated:       true,
+		Username:            strings.TrimSpace(req.Username),
+		Version:             version.Version,
 	})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !verifySameOrigin(r) {
+		writeError(w, http.StatusForbidden, "cross-site request blocked")
+		return
+	}
 	init, err := s.store.IsInitialized(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "database error")
@@ -228,6 +316,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !init {
 		writeError(w, http.StatusConflict, "system not initialized")
+		return
+	}
+
+	clientIP := extractClientIP(r)
+	if allowed, retryAfter := s.authLimit.Allow(clientIP); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+		writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
 		return
 	}
 
@@ -242,6 +337,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	userID, username, err := s.store.Authenticate(r.Context(), req.Username, req.Password)
 	if errors.Is(err, store.ErrInvalidCredentials) {
+		s.authLimit.RecordFailure(clientIP)
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -249,6 +345,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "authentication failed")
 		return
 	}
+	s.authLimit.Reset(clientIP)
 
 	tok, expires, err := s.store.CreateSession(r.Context(), userID, sessionTTL)
 	if err != nil {
@@ -264,15 +361,21 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if !verifySameOrigin(r) {
+		writeError(w, http.StatusForbidden, "cross-site request blocked")
+		return
+	}
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
 		_ = s.store.DeleteSession(r.Context(), c.Value)
 	}
+	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -283,7 +386,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, msg)
 		return
 	}
-	nodes, err := s.hub.BuildOverviews(r.Context())
+	_, _, authed := s.currentSession(r)
+	nodes, err := s.hub.BuildOverviews(r.Context(), authed)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load nodes")
 		return
@@ -297,7 +401,8 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	ov, err := s.hub.BuildNodeOverview(r.Context(), id)
+	_, _, authed := s.currentSession(r)
+	ov, err := s.hub.BuildNodeOverview(r.Context(), id, authed)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "node not found")
 		return
@@ -355,6 +460,52 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleNodeProbes(w http.ResponseWriter, r *http.Request) {
+	if ok, code, msg := s.canViewDashboard(r); !ok {
+		writeError(w, code, msg)
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := s.store.GetNode(r.Context(), id, false); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "node not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	rng := r.URL.Query().Get("range")
+	var duration time.Duration
+	var bucketSec int64
+	switch rng {
+	case "6h":
+		duration = 6 * time.Hour
+		bucketSec = 120
+	case "24h":
+		duration = 24 * time.Hour
+		bucketSec = 300
+	case "7d":
+		duration = 7 * 24 * time.Hour
+		bucketSec = 1800
+	default:
+		rng = "1h"
+		duration = 1 * time.Hour
+		bucketSec = 1
+	}
+
+	fromUnix := time.Now().Add(-duration).Unix()
+	series, err := s.store.QueryNodeProbes(r.Context(), id, fromUnix, bucketSec)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to query probe results")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node_id": id,
+		"range":   rng,
+		"series":  series,
+	})
+}
+
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if ok, code, msg := s.canViewDashboard(r); !ok {
 		writeError(w, code, msg)
@@ -372,7 +523,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	send := func() bool {
-		nodes, err := s.hub.BuildOverviews(r.Context())
+		_, _, authed := s.currentSession(r)
+		nodes, err := s.hub.BuildOverviews(r.Context(), authed)
 		if err != nil {
 			return false
 		}
@@ -439,6 +591,10 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		TrafficMode        string  `json:"traffic_mode"`
 		TrafficResetDay    int     `json:"traffic_reset_day"`
 		CalibrateUsedBytes *uint64 `json:"calibrate_used_bytes"`
+		BillingPrice       float64 `json:"billing_price"`
+		BillingCurrency    string  `json:"billing_currency"`
+		BillingCycle       string  `json:"billing_cycle"`
+		ExpiresAt          int64   `json:"expires_at"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
@@ -453,6 +609,12 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 			LimitBytes: req.TrafficLimitBytes,
 			Mode:       req.TrafficMode,
 			ResetDay:   req.TrafficResetDay,
+		},
+		Billing: model.BillingInfo{
+			Price:     req.BillingPrice,
+			Currency:  req.BillingCurrency,
+			Cycle:     req.BillingCycle,
+			ExpiresAt: req.ExpiresAt,
 		},
 		CalibrateUsedBytes: req.CalibrateUsedBytes,
 	})
@@ -476,6 +638,10 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		TrafficResetDay    int     `json:"traffic_reset_day"`
 		CalibrateUsedBytes *uint64 `json:"calibrate_used_bytes"`
 		ResetCycleUsage    bool    `json:"reset_cycle_usage"`
+		BillingPrice       float64 `json:"billing_price"`
+		BillingCurrency    string  `json:"billing_currency"`
+		BillingCycle       string  `json:"billing_cycle"`
+		ExpiresAt          int64   `json:"expires_at"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
@@ -491,6 +657,12 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 			LimitBytes: req.TrafficLimitBytes,
 			Mode:       req.TrafficMode,
 			ResetDay:   req.TrafficResetDay,
+		},
+		Billing: model.BillingInfo{
+			Price:     req.BillingPrice,
+			Currency:  req.BillingCurrency,
+			Cycle:     req.BillingCycle,
+			ExpiresAt: req.ExpiresAt,
 		},
 		CalibrateUsedBytes: req.CalibrateUsedBytes,
 		ResetCycleUsage:    req.ResetCycleUsage,
@@ -535,6 +707,79 @@ func (s *Server) handleAdminDeleteNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleAdminListProbes(w http.ResponseWriter, r *http.Request) {
+	probes, err := s.store.ListProbeTargets(r.Context(), false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list probes")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"probes": probes})
+}
+
+func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name        string `json:"name"`
+		Type        string `json:"type"`
+		Target      string `json:"target"`
+		IntervalSec int    `json:"interval_sec"`
+		Enabled     *bool  `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	p, err := s.store.CreateProbeTarget(r.Context(), req.Name, req.Type, req.Target, req.IntervalSec, enabled)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.hub.BroadcastProbes(r.Context())
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) handleAdminUpdateProbe(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Name        string `json:"name"`
+		Type        string `json:"type"`
+		Target      string `json:"target"`
+		IntervalSec int    `json:"interval_sec"`
+		Enabled     bool   `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	p, err := s.store.UpdateProbeTarget(r.Context(), id, req.Name, req.Type, req.Target, req.IntervalSec, req.Enabled)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "probe not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.hub.BroadcastProbes(r.Context())
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleAdminDeleteProbe(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteProbeTarget(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "probe not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete probe")
+		return
+	}
+	s.hub.BroadcastProbes(r.Context())
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetSettings(r.Context())
 	if err != nil {
@@ -545,28 +790,256 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var req store.SiteSettings
+	var req struct {
+		SiteName            string  `json:"site_name"`
+		SiteSubtitle        *string `json:"site_subtitle"`
+		PublicURL           *string `json:"public_url"`
+		PublicView          bool    `json:"public_view"`
+		DefaultViewMode     *string `json:"default_view_mode"`
+		OfflineThresholdSec *int    `json:"offline_threshold_sec"`
+		RetentionDays       int     `json:"retention_days"`
+		MCPEnabled          *bool   `json:"mcp_enabled"`
+	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
-	if err := s.store.UpdateSettings(r.Context(), req); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to update settings")
+	current, err := s.store.GetSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load settings")
+		return
+	}
+	next := store.SiteSettings{
+		SiteName:            req.SiteName,
+		SiteSubtitle:        current.SiteSubtitle,
+		PublicURL:           current.PublicURL,
+		PublicView:          req.PublicView,
+		DefaultViewMode:     current.DefaultViewMode,
+		OfflineThresholdSec: current.OfflineThresholdSec,
+		RetentionDays:       req.RetentionDays,
+		MCPEnabled:          current.MCPEnabled,
+	}
+	if req.SiteSubtitle != nil {
+		next.SiteSubtitle = *req.SiteSubtitle
+	}
+	if req.PublicURL != nil {
+		next.PublicURL = *req.PublicURL
+	}
+	if req.DefaultViewMode != nil {
+		next.DefaultViewMode = *req.DefaultViewMode
+	}
+	if req.OfflineThresholdSec != nil {
+		next.OfflineThresholdSec = *req.OfflineThresholdSec
+	}
+	if req.MCPEnabled != nil {
+		next.MCPEnabled = *req.MCPEnabled
+	}
+	if err := s.store.UpdateSettings(r.Context(), next); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	cfg, _ := s.store.GetSettings(r.Context())
+	s.hub.SetOfflineThreshold(cfg.OfflineThresholdSec)
 	writeJSON(w, http.StatusOK, cfg)
 }
 
+func (s *Server) currentSessionToken(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookieName); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+func (s *Server) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	uid, _, ok := s.currentSession(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	clientIP := extractClientIP(r)
+	if allowed, retryAfter := s.authLimit.Allow("acct:" + clientIP); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+		writeError(w, http.StatusTooManyRequests, "密码校验失败次数过多，请稍后再试")
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewUsername     string `json:"new_username"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	username, revoked, err := s.store.UpdateAdminAccount(
+		r.Context(),
+		uid,
+		req.CurrentPassword,
+		req.NewUsername,
+		req.NewPassword,
+		s.currentSessionToken(r),
+	)
+	if errors.Is(err, store.ErrInvalidCredentials) {
+		s.authLimit.RecordFailure("acct:" + clientIP)
+		writeError(w, http.StatusUnauthorized, "当前密码不正确")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.authLimit.Reset("acct:" + clientIP)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"username":         username,
+		"revoked_sessions": revoked,
+	})
+}
+
+func (s *Server) handleAdminRevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	uid, _, ok := s.currentSession(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	revoked, err := s.store.RevokeOtherSessions(r.Context(), uid, s.currentSessionToken(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to revoke sessions")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"revoked_sessions": revoked,
+	})
+}
+
+func (s *Server) handleAdminSystemStats(w http.ResponseWriter, r *http.Request) {
+	uid, _, _ := s.currentSession(r)
+	stats, err := s.store.GetSystemStats(r.Context(), uid)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load system stats")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stats":      stats,
+		"version":    version.Version,
+		"commit":     version.Commit,
+		"uptime_sec": int64(time.Since(s.startedAt).Seconds()),
+	})
+}
+
+func (s *Server) handleAdminSystemPrune(w http.ResponseWriter, r *http.Request) {
+	uid, _, _ := s.currentSession(r)
+	cfg, err := s.store.GetSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load settings")
+		return
+	}
+	rep, err := s.store.PruneExpiredData(r.Context(), cfg.RetentionDays)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to prune expired data")
+		return
+	}
+	stats, _ := s.store.GetSystemStats(r.Context(), uid)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report": rep,
+		"stats":  stats,
+	})
+}
+
+func (s *Server) handleAdminSystemExport(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cfg, err := s.store.GetSettings(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load settings")
+		return
+	}
+	// Never include agent secret tokens in exported config backup.
+	nodes, err := s.store.ListNodes(ctx, false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load nodes")
+		return
+	}
+	probes, err := s.store.ListProbeTargets(ctx, false)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load probes")
+		return
+	}
+
+	payload := map[string]any{
+		"exported_at": time.Now().UTC().Format(time.RFC3339),
+		"version":     version.Version,
+		"settings":    cfg,
+		"nodes":       nodes,
+		"probes":      probes,
+	}
+	filename := fmt.Sprintf("pharos-backup-%s.json", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(payload)
+}
+
+func (s *Server) handleAdminListMCPTokens(w http.ResponseWriter, r *http.Request) {
+	tokens, err := s.store.ListMCPTokens(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list MCP tokens")
+		return
+	}
+	cfg, _ := s.store.GetSettings(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mcp_enabled": cfg.MCPEnabled,
+		"tokens":      tokens,
+	})
+}
+
+func (s *Server) handleAdminCreateMCPToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name  string `json:"name"`
+		Scope string `json:"scope"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	created, err := s.store.CreateMCPToken(r.Context(), req.Name, req.Scope)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleAdminDeleteMCPToken(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteMCPToken(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "token not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to delete MCP token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAdminSetMCPEnabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request payload")
+		return
+	}
+	if err := s.store.SetMCPEnabled(r.Context(), req.Enabled); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update MCP state")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"mcp_enabled": req.Enabled})
+}
+
 func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
-	agentID := r.Header.Get("X-Agent-ID")
-	token := r.Header.Get("X-Agent-Token")
-	if agentID == "" {
-		agentID = r.URL.Query().Get("id")
-	}
-	if token == "" {
-		token = r.URL.Query().Get("token")
-	}
+	// Require credentials via HTTP headers only (avoid query-string tokens leaking into proxy logs).
+	agentID := strings.TrimSpace(r.Header.Get("X-Agent-ID"))
+	token := strings.TrimSpace(r.Header.Get("X-Agent-Token"))
 
 	ok, err := s.store.VerifyAgent(r.Context(), agentID, token)
 	if err != nil {
@@ -586,7 +1059,25 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.hub.HandleAgent(r.Context(), agentID, conn)
+	s.hub.HandleAgent(r.Context(), agentID, conn, extractClientIP(r))
+}
+
+func extractClientIP(r *http.Request) string {
+	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			return v
+		}
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if first, _, _ := strings.Cut(xff, ","); strings.TrimSpace(first) != "" {
+			return strings.TrimSpace(first)
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
@@ -596,16 +1087,14 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(scripts.InstallAgentScript)
 }
 
-func (s *Server) handleDownloadAgent(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+func (s *Server) resolveAgentBinary(name string) (string, bool) {
 	allowed := map[string]string{
 		"pharos-agent-linux-amd64": "amd64",
 		"pharos-agent-linux-arm64": "arm64",
 	}
 	reqArch, ok := allowed[name]
 	if !ok {
-		http.NotFound(w, r)
-		return
+		return "", false
 	}
 
 	var candidates []string
@@ -622,13 +1111,72 @@ func (s *Server) handleDownloadAgent(w http.ResponseWriter, r *http.Request) {
 	for _, p := range candidates {
 		info, err := os.Stat(p)
 		if err == nil && !info.IsDir() {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
-			http.ServeFile(w, r, p)
-			return
+			return p, true
 		}
 	}
-	http.NotFound(w, r)
+	return "", false
+}
+
+func (s *Server) handleAgentLatest(w http.ResponseWriter, r *http.Request) {
+	goos := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("os")))
+	arch := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("arch")))
+	if goos == "" {
+		goos = "linux"
+	}
+	if arch == "" {
+		arch = "amd64"
+	}
+
+	name := fmt.Sprintf("pharos-agent-%s-%s", goos, arch)
+	p, ok := s.resolveAgentBinary(name)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":   version.Version,
+			"available": false,
+		})
+		return
+	}
+
+	sum, err := fileSHA256(p)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":   version.Version,
+			"available": false,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":       version.Version,
+		"download_path": "/downloads/" + name,
+		"sha256":        sum,
+		"available":     true,
+	})
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *Server) handleDownloadAgent(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	p, ok := s.resolveAgentBinary(name)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	http.ServeFile(w, r, p)
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {

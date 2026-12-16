@@ -24,18 +24,18 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("expected uninitialized, got init=%v err=%v", init, err)
 	}
 
-	userID, err := st.SetupAdmin(ctx, "admin", "secret123", "My Pharos")
+	userID, err := st.SetupAdmin(ctx, "admin", "secret123", "My Pharos", "probe.example.com")
 	if err != nil || userID <= 0 {
 		t.Fatalf("SetupAdmin failed: id=%d err=%v", userID, err)
 	}
 
 	// Second setup must be rejected.
-	if _, err := st.SetupAdmin(ctx, "admin2", "secret123", "Hack"); !errors.Is(err, ErrAlreadyInitialized) {
+	if _, err := st.SetupAdmin(ctx, "admin2", "secret123", "Hack", ""); !errors.Is(err, ErrAlreadyInitialized) {
 		t.Fatalf("expected ErrAlreadyInitialized, got %v", err)
 	}
 
 	cfg, err := st.GetSettings(ctx)
-	if err != nil || cfg.SiteName != "My Pharos" {
+	if err != nil || cfg.SiteName != "My Pharos" || cfg.PublicURL != "https://probe.example.com" {
 		t.Fatalf("unexpected settings: %+v err=%v", cfg, err)
 	}
 

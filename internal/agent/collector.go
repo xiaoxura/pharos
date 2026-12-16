@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"math"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -13,20 +14,27 @@ import (
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	gnet "github.com/shirou/gopsutil/v4/net"
+	"github.com/shirou/gopsutil/v4/sensors"
 
 	"github.com/xiaoxura/pharos/internal/model"
 )
 
+var wholeDiskPattern = regexp.MustCompile(`^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$`)
+
 type Collector struct {
-	prevNetIn   uint64
-	prevNetOut  uint64
-	prevNetTime time.Time
-	hasNetPrev  bool
+	prevNetIn     uint64
+	prevNetOut    uint64
+	prevNetTime   time.Time
+	hasNetPrev    bool
+	prevDiskRead  uint64
+	prevDiskWrite uint64
+	prevDiskTime  time.Time
+	hasDiskPrev   bool
 }
 
 func NewCollector() *Collector {
 	c := &Collector{}
-	// Prime CPU & network baseline so the first reported sample has real deltas.
+	// Prime CPU, network & disk I/O baselines so the first reported sample has real deltas.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = cpu.PercentWithContext(ctx, 0, false)
@@ -35,6 +43,12 @@ func NewCollector() *Collector {
 		c.prevNetOut = outB
 		c.prevNetTime = time.Now()
 		c.hasNetPrev = true
+	}
+	if rB, wB, ok := readDiskIOBytes(ctx); ok {
+		c.prevDiskRead = rB
+		c.prevDiskWrite = wB
+		c.prevDiskTime = time.Now()
+		c.hasDiskPrev = true
 	}
 	return c
 }
@@ -104,6 +118,26 @@ func (c *Collector) Collect(ctx context.Context) model.MetricSnapshot {
 	if diskTotal > 0 {
 		snap.DiskPercent = round2(clampPercent(float64(diskUsed) / float64(diskTotal) * 100))
 	}
+
+	if rB, wB, ok := readDiskIOBytes(ctx); ok {
+		if c.hasDiskPrev {
+			dt := now.Sub(c.prevDiskTime).Seconds()
+			if dt > 0.1 {
+				if rB >= c.prevDiskRead {
+					snap.DiskReadSpeed = uint64(float64(rB-c.prevDiskRead) / dt)
+				}
+				if wB >= c.prevDiskWrite {
+					snap.DiskWriteSpeed = uint64(float64(wB-c.prevDiskWrite) / dt)
+				}
+			}
+		}
+		c.prevDiskRead = rB
+		c.prevDiskWrite = wB
+		c.prevDiskTime = now
+		c.hasDiskPrev = true
+	}
+
+	snap.Temperature = readTemperature(ctx)
 
 	if avg, err := load.AvgWithContext(ctx); err == nil {
 		snap.Load1 = round2(avg.Load1)
@@ -235,7 +269,8 @@ func readNetBytes(ctx context.Context) (inBytes uint64, outBytes uint64, ok bool
 
 func isVirtualIface(name string) bool {
 	prefixes := []string{
-		"veth", "docker", "br-", "virbr", "flannel", "cni", "cali", "kube", "tun", "tap", "wg", "tailscale",
+		"veth", "docker", "br-", "virbr", "flannel", "cni", "cali", "kube",
+		"tun", "tap", "utun", "wg", "tailscale", "flclash", "clash", "mihomo", "sing", "meta",
 	}
 	for _, p := range prefixes {
 		if strings.HasPrefix(name, p) {
@@ -243,6 +278,69 @@ func isVirtualIface(name string) bool {
 		}
 	}
 	return false
+}
+
+func readDiskIOBytes(ctx context.Context) (readBytes uint64, writeBytes uint64, ok bool) {
+	counters, err := disk.IOCountersWithContext(ctx)
+	if err != nil || len(counters) == 0 {
+		return 0, 0, false
+	}
+	var wholeR, wholeW uint64
+	var anyR, anyW uint64
+	var hasWhole bool
+
+	for name, st := range counters {
+		low := strings.ToLower(name)
+		if strings.HasPrefix(low, "loop") || strings.HasPrefix(low, "ram") || strings.HasPrefix(low, "zram") {
+			continue
+		}
+		anyR += st.ReadBytes
+		anyW += st.WriteBytes
+		if wholeDiskPattern.MatchString(low) {
+			hasWhole = true
+			wholeR += st.ReadBytes
+			wholeW += st.WriteBytes
+		}
+	}
+	if hasWhole {
+		return wholeR, wholeW, true
+	}
+	return anyR, anyW, true
+}
+
+func readTemperature(ctx context.Context) float64 {
+	// gopsutil/v4/sensors may return non-nil *sensors.Warnings alongside valid
+	// readings when individual hwmon entries are unreadable; only bail out if
+	// no readings were returned at all.
+	list, _ := sensors.TemperaturesWithContext(ctx)
+	if len(list) == 0 {
+		return 0
+	}
+	var preferred, fallback float64
+	for _, s := range list {
+		t := s.Temperature
+		if math.IsNaN(t) || math.IsInf(t, 0) || t <= 1 || t >= 130 {
+			continue
+		}
+		key := strings.ToLower(s.SensorKey)
+		if strings.Contains(key, "coretemp") ||
+			strings.Contains(key, "k10temp") ||
+			strings.Contains(key, "zenpower") ||
+			strings.Contains(key, "cpu") ||
+			strings.Contains(key, "package") ||
+			strings.Contains(key, "tctl") ||
+			strings.Contains(key, "tdie") {
+			if t > preferred {
+				preferred = t
+			}
+		} else if t > fallback {
+			fallback = t
+		}
+	}
+	if preferred > 0 {
+		return round2(preferred)
+	}
+	return round2(fallback)
 }
 
 func clampPercent(v float64) float64 {

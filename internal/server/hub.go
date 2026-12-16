@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -18,6 +20,7 @@ const persistIntervalSec = 10
 type liveAgent struct {
 	nodeID        string
 	conn          *websocket.Conn
+	writeMu       sync.Mutex
 	connectedAt   time.Time
 	lastSeen      time.Time
 	lastPersisted int64
@@ -25,9 +28,23 @@ type liveAgent struct {
 	hostInfo      *model.HostInfo
 }
 
+func (la *liveAgent) writeMsg(ctx context.Context, msg model.ServerMessage) error {
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	la.writeMu.Lock()
+	defer la.writeMu.Unlock()
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return la.conn.Write(wctx, websocket.MessageText, payload)
+}
+
 type Hub struct {
 	store  *store.Store
 	logger *slog.Logger
+
+	offlineThresholdSec atomic.Int64
 
 	mu      sync.RWMutex
 	agents  map[string]*liveAgent
@@ -36,13 +53,37 @@ type Hub struct {
 }
 
 func NewHub(st *store.Store, logger *slog.Logger) *Hub {
-	return &Hub{
+	h := &Hub{
 		store:   st,
 		logger:  logger,
 		agents:  make(map[string]*liveAgent),
 		latest:  make(map[string]*model.MetricSnapshot),
 		traffic: make(map[string]*store.TrafficState),
 	}
+	sec := int64(45)
+	if cfg, err := st.GetSettings(context.Background()); err == nil && cfg.OfflineThresholdSec >= 10 {
+		sec = int64(cfg.OfflineThresholdSec)
+	}
+	h.offlineThresholdSec.Store(sec)
+	return h
+}
+
+func (h *Hub) SetOfflineThreshold(sec int) {
+	if sec < 10 {
+		sec = 10
+	}
+	if sec > 300 {
+		sec = 300
+	}
+	h.offlineThresholdSec.Store(int64(sec))
+}
+
+func (h *Hub) OfflineThreshold() time.Duration {
+	sec := h.offlineThresholdSec.Load()
+	if sec < 10 {
+		sec = 45
+	}
+	return time.Duration(sec) * time.Second
 }
 
 func (h *Hub) ensureTrafficLoaded(ctx context.Context, nodeID string) {
@@ -82,7 +123,7 @@ func (h *Hub) ReloadTraffic(ctx context.Context, nodeID string) {
 	h.mu.Unlock()
 }
 
-func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Conn) {
+func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Conn, peerIP string) {
 	now := time.Now()
 	la := &liveAgent{
 		nodeID:      nodeID,
@@ -101,6 +142,15 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 	h.mu.Unlock()
 
 	h.logger.Info("agent connected", "node_id", nodeID)
+
+	// Push current active probe targets right after connect.
+	go func() {
+		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if targets, err := h.store.ListProbeTargets(pctx, true); err == nil {
+			_ = la.writeMsg(pctx, model.ServerMessage{Type: "probes", Probes: targets})
+		}
+	}()
 
 	defer func() {
 		var flushCopy *store.TrafficState
@@ -127,7 +177,7 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 	conn.SetReadLimit(1 << 20) // 1 MiB
 
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		readCtx, cancel := context.WithTimeout(ctx, h.OfflineThreshold())
 		_, data, err := conn.Read(readCtx)
 		cancel()
 		if err != nil {
@@ -145,7 +195,20 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 		case "hello":
 			if msg.HostInfo != nil {
 				hi := *msg.HostInfo
+				// Preserve previously detected public IPs/country if this hello didn't carry them yet.
 				h.mu.Lock()
+				if la.hostInfo != nil {
+					if hi.PublicIPv4 == "" {
+						hi.PublicIPv4 = la.hostInfo.PublicIPv4
+					}
+					if hi.PublicIPv6 == "" {
+						hi.PublicIPv6 = la.hostInfo.PublicIPv6
+					}
+					if hi.GeoCountryCode == "" {
+						hi.GeoCountryCode = la.hostInfo.GeoCountryCode
+					}
+				}
+				applyPeerIPFallback(&hi, peerIP)
 				la.hostInfo = &hi
 				la.lastSeen = now
 				h.mu.Unlock()
@@ -193,15 +256,41 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 					_ = h.store.TouchNodeLastSeen(ctx, nodeID, snap.Timestamp)
 				}
 			}
+		case "probe_results":
+			if len(msg.ProbeResults) > 0 {
+				if err := h.store.InsertProbeResults(ctx, nodeID, msg.ProbeResults); err != nil {
+					h.logger.Error("insert probe results failed", "node_id", nodeID, "err", err)
+				}
+			}
 		case "ping":
 			h.mu.Lock()
 			la.lastSeen = now
 			h.mu.Unlock()
-			ack, _ := json.Marshal(model.ServerMessage{Type: "pong"})
-			wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = conn.Write(wctx, websocket.MessageText, ack)
-			wcancel()
+			_ = la.writeMsg(ctx, model.ServerMessage{Type: "pong"})
 		}
+	}
+}
+
+// BroadcastProbes pushes the latest enabled probe targets to all online agents.
+func (h *Hub) BroadcastProbes(ctx context.Context) {
+	targets, err := h.store.ListProbeTargets(ctx, true)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	conns := make([]*liveAgent, 0, len(h.agents))
+	for _, la := range h.agents {
+		conns = append(conns, la)
+	}
+	h.mu.RUnlock()
+
+	msg := model.ServerMessage{Type: "probes", Probes: targets}
+	for _, la := range conns {
+		go func(a *liveAgent) {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = a.writeMsg(pctx, msg)
+		}(la)
 	}
 }
 
@@ -216,7 +305,7 @@ func (h *Hub) DisconnectNode(nodeID string) {
 	delete(h.traffic, nodeID)
 }
 
-func (h *Hub) BuildOverviews(ctx context.Context) ([]model.NodeOverview, error) {
+func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.NodeOverview, error) {
 	nodes, err := h.store.ListNodes(ctx, false)
 	if err != nil {
 		return nil, err
@@ -238,13 +327,14 @@ func (h *Hub) BuildOverviews(ctx context.Context) ([]model.NodeOverview, error) 
 			LastSeenAt: n.LastSeenAt,
 			HostInfo:   n.HostInfo,
 			Traffic:    n.Traffic,
+			Billing:    n.Billing,
 			CreatedAt:  n.CreatedAt,
 		}
 		if ts, ok := h.traffic[n.ID]; ok {
 			ov.Traffic = ts.ToStats(now)
 		}
 		if la, ok := h.agents[n.ID]; ok {
-			ov.Online = true
+			ov.Online = now.Sub(la.lastSeen) <= h.OfflineThreshold()
 			t := la.lastSeen.UTC()
 			ov.LastSeenAt = &t
 			if la.hostInfo != nil {
@@ -263,12 +353,18 @@ func (h *Hub) BuildOverviews(ctx context.Context) ([]model.NodeOverview, error) 
 				ov.Latest = m
 			}
 		}
+		if ov.Region == "" && ov.HostInfo != nil && ov.HostInfo.GeoCountryCode != "" {
+			ov.Region = ov.HostInfo.GeoCountryCode
+		}
+		if !includePrivate {
+			redactOverview(&ov)
+		}
 		out = append(out, ov)
 	}
 	return out, nil
 }
 
-func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string) (model.NodeOverview, error) {
+func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePrivate bool) (model.NodeOverview, error) {
 	n, err := h.store.GetNode(ctx, nodeID, false)
 	if err != nil {
 		return model.NodeOverview{}, err
@@ -296,13 +392,14 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string) (model.NodeO
 		LastSeenAt: n.LastSeenAt,
 		HostInfo:   n.HostInfo,
 		Traffic:    n.Traffic,
+		Billing:    n.Billing,
 		CreatedAt:  n.CreatedAt,
 	}
 	if liveTraffic != nil {
 		ov.Traffic = *liveTraffic
 	}
 	if la != nil {
-		ov.Online = true
+		ov.Online = now.Sub(la.lastSeen) <= h.OfflineThreshold()
 		t := la.lastSeen.UTC()
 		ov.LastSeenAt = &t
 		if la.hostInfo != nil {
@@ -321,14 +418,47 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string) (model.NodeO
 			ov.Latest = m
 		}
 	}
+	if ov.Region == "" && ov.HostInfo != nil && ov.HostInfo.GeoCountryCode != "" {
+		ov.Region = ov.HostInfo.GeoCountryCode
+	}
+	if !includePrivate {
+		redactOverview(&ov)
+	}
 	return ov, nil
+}
+
+func redactOverview(ov *model.NodeOverview) {
+	ov.Note = ""
+	ov.Billing = model.BillingInfo{}
+	if ov.HostInfo != nil {
+		cp := *ov.HostInfo
+		cp.Hostname = ""
+		cp.PublicIPv4 = ""
+		cp.PublicIPv6 = ""
+		ov.HostInfo = &cp
+	}
+}
+
+func applyPeerIPFallback(hi *model.HostInfo, peerIP string) {
+	if peerIP == "" {
+		return
+	}
+	addr, err := netip.ParseAddr(peerIP)
+	if err != nil || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
+		return
+	}
+	if addr.Is4() && hi.PublicIPv4 == "" {
+		hi.PublicIPv4 = addr.String()
+	} else if addr.Is6() && hi.PublicIPv6 == "" {
+		hi.PublicIPv6 = addr.String()
+	}
 }
 
 func (h *Hub) IsOnline(nodeID string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	_, ok := h.agents[nodeID]
-	return ok
+	la, ok := h.agents[nodeID]
+	return ok && time.Since(la.lastSeen) <= h.OfflineThreshold()
 }
 
 func (h *Hub) LiveTraffic(nodeID string) (model.TrafficStats, bool) {
@@ -357,6 +487,7 @@ func (h *Hub) StartJanitor(ctx context.Context) {
 				if n, err := h.store.PruneOldMetrics(ctx, cutoff); err == nil && n > 0 {
 					h.logger.Info("pruned expired metrics", "deleted", n, "retention_days", cfg.RetentionDays)
 				}
+				_, _ = h.store.PruneOldProbeResults(ctx, cutoff)
 			}
 		}
 	}

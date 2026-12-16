@@ -12,6 +12,7 @@ TLS="false"
 AGENT_ID=""
 AGENT_TOKEN=""
 INTERVAL="2"
+AUTO_UPDATE=""
 UNINSTALL="false"
 
 usage() {
@@ -20,7 +21,7 @@ Pharos Agent Installer
 
 Usage:
   Install / Update:
-    sudo bash install-agent.sh --host <HOST> --port <PORT> [--tls] --id <ID> --token <TOKEN> [--interval 2]
+    sudo bash install-agent.sh --host <HOST> --port <PORT> [--tls] --id <ID> --token <TOKEN> [--interval 2] [--auto-update|--no-auto-update]
 
   Uninstall:
     sudo bash install-agent.sh --uninstall
@@ -29,16 +30,18 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --host)        HOST="${2:-}"; shift 2 ;;
-    --port)        PORT="${2:-}"; shift 2 ;;
-    --tls)         TLS="true"; shift ;;
-    --id)          AGENT_ID="${2:-}"; shift 2 ;;
-    --token)       AGENT_TOKEN="${2:-}"; shift 2 ;;
-    --interval)    INTERVAL="${2:-2}"; shift 2 ;;
-    --github-repo) GITHUB_REPO="${2:-xiaoxura/pharos}"; shift 2 ;;
-    --uninstall)   UNINSTALL="true"; shift ;;
-    -h|--help)     usage; exit 0 ;;
-    *)             echo "Unknown option: $1" >&2; usage; exit 1 ;;
+    --host)           HOST="${2:-}"; shift 2 ;;
+    --port)           PORT="${2:-}"; shift 2 ;;
+    --tls)            TLS="true"; shift ;;
+    --id)             AGENT_ID="${2:-}"; shift 2 ;;
+    --token)          AGENT_TOKEN="${2:-}"; shift 2 ;;
+    --interval)       INTERVAL="${2:-2}"; shift 2 ;;
+    --auto-update)    AUTO_UPDATE="true"; shift ;;
+    --no-auto-update) AUTO_UPDATE="false"; shift ;;
+    --github-repo)    GITHUB_REPO="${2:-xiaoxura/pharos}"; shift 2 ;;
+    --uninstall)      UNINSTALL="true"; shift ;;
+    -h|--help)        usage; exit 0 ;;
+    *)                echo "Unknown option: $1" >&2; usage; exit 1 ;;
   esac
 done
 
@@ -68,6 +71,28 @@ if [[ -z "${HOST}" || -z "${AGENT_ID}" || -z "${AGENT_TOKEN}" ]]; then
   exit 1
 fi
 
+# Strictly validate inputs to prevent YAML / shell / unit injection.
+if [[ ! "${HOST}" =~ ^[A-Za-z0-9._:\[\]-]+$ ]]; then
+  echo "Error: invalid --host value." >&2
+  exit 1
+fi
+if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "Error: --port must be a number between 1 and 65535." >&2
+  exit 1
+fi
+if [[ ! "${INTERVAL}" =~ ^[0-9]+$ ]] || (( INTERVAL < 1 || INTERVAL > 300 )); then
+  echo "Error: --interval must be a number between 1 and 300." >&2
+  exit 1
+fi
+if [[ ! "${AGENT_ID}" =~ ^[A-Za-z0-9_-]{4,64}$ ]]; then
+  echo "Error: invalid --id format." >&2
+  exit 1
+fi
+if [[ ! "${AGENT_TOKEN}" =~ ^[A-Za-z0-9_-]{16,128}$ ]]; then
+  echo "Error: invalid --token format." >&2
+  exit 1
+fi
+
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 if [[ "${OS}" != "linux" ]]; then
   echo "Error: this systemd installer only supports Linux (detected: ${OS})." >&2
@@ -83,6 +108,22 @@ case "${RAW_ARCH}" in
     exit 1
     ;;
 esac
+
+# Prompt user for auto-update preference unless explicitly passed via flag.
+if [[ -z "${AUTO_UPDATE}" ]]; then
+  if [[ -r /dev/tty && -w /dev/tty ]]; then
+    echo "" >/dev/tty
+    echo "提示：开启自动更新后，Agent 将每 6 小时自动检查主控或 GitHub Releases 新版本并无缝热更新。" >/dev/tty
+    read -r -p "是否开启 Pharos Agent 自动更新？[y/N]: " REPLY </dev/tty || REPLY=""
+    case "${REPLY}" in
+      [yY]|[yY][eE][sS]) AUTO_UPDATE="true" ;;
+      *) AUTO_UPDATE="false" ;;
+    esac
+  else
+    AUTO_UPDATE="false"
+    echo "Non-interactive terminal detected; auto-update defaults to disabled (pass --auto-update to enable)."
+  fi
+fi
 
 SCHEME="http"
 if [[ "${TLS}" == "true" ]]; then
@@ -154,6 +195,7 @@ server:
 agent:
   id: "${AGENT_ID}"
   token: "${AGENT_TOKEN}"
+  auto_update: ${AUTO_UPDATE}
 
 report:
   interval_sec: ${INTERVAL}
@@ -179,6 +221,8 @@ ExecStart=${INSTALL_DIR}/pharos-agent
 Restart=always
 RestartSec=5
 LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
@@ -189,7 +233,8 @@ systemctl enable --now "${SERVICE_NAME}"
 
 echo ""
 echo "Pharos Agent installed and started!"
-echo "  Binary:  ${INSTALL_DIR}/pharos-agent"
-echo "  Config:  ${INSTALL_DIR}/config.yml"
-echo "  Service: ${SERVICE_NAME}.service"
-echo "  Logs:    journalctl -u ${SERVICE_NAME} -f"
+echo "  Binary:      ${INSTALL_DIR}/pharos-agent"
+echo "  Config:      ${INSTALL_DIR}/config.yml"
+echo "  Auto-Update: ${AUTO_UPDATE}"
+echo "  Service:     ${SERVICE_NAME}.service"
+echo "  Logs:        journalctl -u ${SERVICE_NAME} -f"

@@ -102,12 +102,15 @@ func TestServerSetupAuthAndAgentFlow(t *testing.T) {
 	sendMsg(model.AgentMessage{
 		Type: "hello",
 		HostInfo: &model.HostInfo{
-			Hostname: "edge-hk-01",
-			OS:       "linux",
-			Platform: "ubuntu",
-			Arch:     "x86_64",
-			CPUCores: 4,
-			MemTotal: 8 << 30,
+			Hostname:       "edge-hk-01",
+			PublicIPv4:     "203.0.113.10",
+			PublicIPv6:     "2001:db8::1",
+			GeoCountryCode: "HK",
+			OS:             "linux",
+			Platform:       "ubuntu",
+			Arch:           "x86_64",
+			CPUCores:       4,
+			MemTotal:       8 << 30,
 		},
 	})
 	sendMsg(model.AgentMessage{
@@ -193,6 +196,23 @@ func TestServerSetupAuthAndAgentFlow(t *testing.T) {
 		t.Fatalf("expected 401 after logout, got %v", resp.StatusCode)
 	}
 	resp.Body.Close()
+
+	// Verify anonymous /api/nodes redacts hostname and note
+	resp, err = client.Get(ts.URL + "/api/nodes")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("anon list nodes failed: %v %v", resp.StatusCode, err)
+	}
+	var anonList struct {
+		Nodes []model.NodeOverview `json:"nodes"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&anonList)
+	resp.Body.Close()
+	if len(anonList.Nodes) != 1 || anonList.Nodes[0].Note != "" ||
+		(anonList.Nodes[0].HostInfo != nil && (anonList.Nodes[0].HostInfo.Hostname != "" ||
+			anonList.Nodes[0].HostInfo.PublicIPv4 != "" ||
+			anonList.Nodes[0].HostInfo.PublicIPv6 != "")) {
+		t.Fatalf("expected hostname, note and public IPs redacted for guest, got %+v", anonList.Nodes)
+	}
 
 	// 9. Verify /install-agent.sh and /downloads allowlist
 	resp, err = client.Get(ts.URL + "/install-agent.sh")
