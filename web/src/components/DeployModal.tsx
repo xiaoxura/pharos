@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button, CodeBlock, Segmented, toast } from 'oink-ui'
+import { useI18n } from '../i18n'
 import type { AdminNode } from '../types'
 import { resolveEndpoint } from '../utils/url'
 import { Modal } from './Modal'
@@ -11,6 +12,7 @@ interface Props {
 }
 
 export function DeployModal({ node, publicUrl, onClose }: Props) {
+  const { t } = useI18n()
   const [deployTab, setDeployTab] = useState<'systemd' | 'manual' | 'yaml'>('systemd')
   const { origin, host, port, isTLS, fromConfig } = resolveEndpoint(publicUrl)
 
@@ -44,8 +46,8 @@ report:
   return (
     <Modal
       open={Boolean(node)}
-      title={node ? `接入配置 · ${node.name}` : '接入配置'}
-      subtitle="在目标 Linux 服务器运行命令即可安装并上线"
+      title={node ? `${t('接入配置')} · ${node.name}` : t('接入配置')}
+      subtitle={t('在目标 Linux 服务器运行命令即可安装并上线')}
       maxWidth="xl"
       onClose={onClose}
     >
@@ -57,14 +59,14 @@ report:
               value={deployTab}
               onChange={(v) => setDeployTab(v)}
               options={[
-                { value: 'systemd', label: '一键安装 (systemd)' },
-                { value: 'manual', label: '手动运行' },
+                { value: 'systemd', label: t('一键安装 (systemd)') },
+                { value: 'manual', label: t('手动运行') },
                 { value: 'yaml', label: 'config.yml' },
               ]}
             />
             <span className="text-[11px] ph-text-3">
-              主控：<code className="ph-text-2">{origin}</code>
-              {fromConfig ? '' : '（当前地址）'}
+              {t('主控')}：<code className="ph-text-2">{origin}</code>
+              {fromConfig ? '' : ` (${t('当前地址')})`}
             </span>
           </div>
 
@@ -72,49 +74,49 @@ report:
             <div className="space-y-4">
               <div className="space-y-2">
                 <CodeBlock
-                  title="安装并注册开机自启（自动识别 amd64 / arm64）"
+                  title={t('安装并注册开机自启（自动识别 amd64 / arm64）')}
                   language="bash"
                   wrap
                   code={buildInstallCmd(node)}
-                  onCopy={() => toast.success('已复制一键安装命令')}
+                  onCopy={() => toast.success(t('已复制一键安装命令'))}
                 />
                 <p className="text-[11px] ph-text-3 leading-relaxed">
-                  执行时会提示选择是否开启 Agent 自动更新（每 6 小时检查主控 / GitHub 新版本并热更新）；二进制优先从当前主控下载，缺失时回退 GitHub Releases。
+                  {t('执行时会提示选择是否开启 Agent 自动更新（每 6 小时检查主控 / GitHub 新版本并热更新）；二进制优先从当前主控下载，缺失时回退 GitHub Releases。')}
                 </p>
               </div>
 
               <CodeBlock
-                title="卸载命令"
+                title={t('卸载命令')}
                 language="bash"
                 wrap
                 code={buildUninstallCmd()}
-                onCopy={() => toast.success('已复制卸载命令')}
+                onCopy={() => toast.success(t('已复制卸载命令'))}
               />
             </div>
           )}
 
           {deployTab === 'manual' && (
             <CodeBlock
-              title="直接运行轻量二进制（或使用 pharos agent 子命令）"
+              title={t('直接运行轻量二进制（或使用 pharos agent 子命令）')}
               language="bash"
               wrap
               code={buildAgentCmd(node)}
-              onCopy={() => toast.success('已复制启动命令')}
+              onCopy={() => toast.success(t('已复制启动命令'))}
             />
           )}
 
           {deployTab === 'yaml' && (
             <CodeBlock
-              title="保存为 config.yml 放到 pharos-agent 同级目录"
+              title={t('保存为 config.yml 放到 pharos-agent 同级目录')}
               language="yaml"
               code={buildAgentYaml(node)}
-              onCopy={() => toast.success('已复制 config.yml')}
+              onCopy={() => toast.success(t('已复制 config.yml'))}
             />
           )}
 
           <div className="pt-1 flex justify-end">
             <Button type="button" variant="primary" size="sm" onClick={onClose}>
-              完成
+              {t('完成')}
             </Button>
           </div>
         </div>

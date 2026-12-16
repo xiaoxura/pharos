@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { Button, Dialog } from 'oink-ui'
+import { useI18n } from '../i18n'
 
 interface ModalProps {
   open: boolean
@@ -62,6 +63,7 @@ export function ConfirmModal({
   onConfirm,
   onClose,
 }: ConfirmModalProps) {
+  const { t } = useI18n()
   return (
     <Dialog
       open={open}
@@ -82,7 +84,7 @@ export function ConfirmModal({
             onClick={onClose}
             disabled={loading}
           >
-            取消
+            {t('取消')}
           </Button>
           <Button
             type="button"
@@ -91,7 +93,7 @@ export function ConfirmModal({
             loading={loading}
             onClick={onConfirm}
           >
-            {confirmText}
+            {t(confirmText)}
           </Button>
         </>
       }

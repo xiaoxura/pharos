@@ -1,6 +1,6 @@
 export type TrafficMode = 'both' | 'out' | 'in' | 'max'
 export type BillingCycle = '' | 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'onetime'
-export type ProbeType = 'tcp' | 'http'
+export type ProbeType = 'tcp' | 'http' | 'icmp' | 'dns' | 'tls'
 export type MCPScope = 'read' | 'admin'
 
 export interface TrafficStats {
@@ -31,6 +31,8 @@ export interface ProbeTarget {
   target: string
   interval_sec: number
   enabled: boolean
+  expect_status?: number
+  keyword?: string
   created_at: string
 }
 
@@ -39,6 +41,8 @@ export interface ProbeResult {
   ts: number
   latency_ms: number
   success: boolean
+  detail?: string
+  extra?: number
 }
 
 export interface ProbeSeries {
@@ -48,6 +52,8 @@ export interface ProbeSeries {
   target: string
   avg_latency: number
   loss_percent: number
+  latest_detail?: string
+  latest_extra?: number
   points: ProbeResult[]
 }
 
@@ -95,6 +101,79 @@ export interface MetricSnapshot {
   process_count: number
   tcp_conn_count: number
   udp_conn_count: number
+  detail?: MetricDetail
+}
+
+export interface DiskDetail {
+  device: string
+  mount: string
+  fstype: string
+  total: number
+  used: number
+  percent: number
+}
+
+export interface NetDetail {
+  name: string
+  in_speed: number
+  out_speed: number
+  in_total: number
+  out_total: number
+}
+
+export interface ProcessDetail {
+  pid: number
+  name: string
+  cpu_percent: number
+  mem_percent: number
+  rss: number
+}
+
+export interface PortDetail {
+  proto: string
+  addr: string
+  port: number
+  pid: number
+  process?: string
+}
+
+export interface ContainerDetail {
+  id: string
+  name: string
+  image: string
+  state: string
+  status: string
+}
+
+export interface ServiceDetail {
+  unit: string
+  state: string
+  sub: string
+  description: string
+}
+
+export interface RAIDDetail {
+  device: string
+  status: string
+  degraded: boolean
+}
+
+export interface SmartDetail {
+  device: string
+  health: string
+  healthy: boolean
+}
+
+export interface MetricDetail {
+  cpu_per_core?: number[]
+  disks?: DiskDetail[]
+  nets?: NetDetail[]
+  processes?: ProcessDetail[]
+  ports?: PortDetail[]
+  containers?: ContainerDetail[]
+  failed_services?: ServiceDetail[]
+  raid?: RAIDDetail[]
+  smart?: SmartDetail[]
 }
 
 export interface NodeOverview {
@@ -111,6 +190,7 @@ export interface NodeOverview {
   traffic: TrafficStats
   billing?: BillingInfo
   created_at: string
+  uptime_30d?: number
 }
 
 export interface AdminNode {
@@ -192,4 +272,64 @@ export interface MCPTokenCreated extends MCPToken {
   token: string
 }
 
-export type TimeRange = '1h' | '6h' | '24h' | '7d'
+export type TimeRange = '1h' | '6h' | '24h' | '7d' | '30d' | 'custom'
+
+export interface CustomRange {
+  from: number
+  to: number
+}
+
+export interface AlertEvent {
+  id: number
+  node_id: string
+  node_name: string
+  kind: string
+  severity: 'warning' | 'critical' | string
+  status: 'firing' | 'resolved' | string
+  title: string
+  message: string
+  value: number
+  threshold: number
+  started_at: number
+  resolved_at?: number
+  notified_at?: number
+}
+
+export interface AlertSettings {
+  alert_enabled: boolean
+  alert_cpu: number
+  alert_mem: number
+  alert_disk: number
+  alert_temp: number
+  alert_traffic: number
+  alert_expire_days: number
+  alert_probe_loss: number
+  notify_webhook: string
+  notify_telegram_token: string
+  notify_telegram_chat: string
+}
+
+export interface Incident {
+  id: string
+  title: string
+  message: string
+  kind: 'maintenance' | 'incident' | 'notice' | string
+  level: 'info' | 'warning' | 'critical' | string
+  starts_at: number
+  ends_at: number
+  active: boolean
+  created_at: number
+}
+
+export interface BackupInfo {
+  name: string
+  size_bytes: number
+  created_at: number
+}
+
+export interface BackupsResponse {
+  backups: BackupInfo[]
+  interval_hours: number
+  keep_count: number
+  directory: string
+}

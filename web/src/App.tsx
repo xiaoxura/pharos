@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  GitCompare,
   LayoutDashboard,
   LayoutGrid,
   List,
@@ -15,6 +16,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldCheck,
   Sun,
   Terminal,
 } from 'lucide-react'
@@ -35,7 +37,9 @@ import {
 } from 'oink-ui'
 import { api } from './api'
 import { AdminView } from './components/AdminView'
+import { CompareModal } from './components/CompareModal'
 import { DeployModal } from './components/DeployModal'
+import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
 import { GithubIcon, Logo } from './components/Logo'
 import { ConfirmModal } from './components/Modal'
@@ -43,8 +47,10 @@ import { NodeDetailView } from './components/NodeDetailView'
 import { NodeFormModal } from './components/NodeFormModal'
 import { RegionBadge } from './components/RegionBadge'
 import { SetupView } from './components/SetupView'
+import { StatusView } from './components/StatusView'
 import { ThemeToggle } from './components/ThemeToggle'
-import type { AdminNode, BootstrapStatus, NodeOverview } from './types'
+import { useI18n } from './i18n'
+import type { AdminNode, BootstrapStatus, Incident, NodeOverview } from './types'
 import {
   daysUntil,
   formatBytes,
@@ -83,10 +89,13 @@ function metricTone(pct: number): 'accent' | 'warning' | 'danger' {
 
 export function App() {
   const { resolvedTheme, setTheme } = useOink()
+  const { t, tf } = useI18n()
   const [boot, setBoot] = useState<BootstrapStatus | null>(null)
   const [bootError, setBootError] = useState('')
   const [nodes, setNodes] = useState<NodeOverview[]>([])
+  const [incidents, setIncidents] = useState<Incident[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
+  const [compareOpen, setCompareOpen] = useState(false)
 
   const [route, setRoute] = useState<AppRoute>(() => parseRoute())
   const page = route.page
@@ -163,6 +172,25 @@ export function App() {
       setNodes(res.nodes ?? [])
     } catch {
       // Handled by SSE retry
+    }
+  }, [canWatchNodes])
+
+  useEffect(() => {
+    if (!canWatchNodes) return
+    let cancelled = false
+    const loadIncidents = async () => {
+      try {
+        const res = await api.listIncidents()
+        if (!cancelled) setIncidents(res.incidents ?? [])
+      } catch {
+        // non-fatal
+      }
+    }
+    void loadIncidents()
+    const timer = window.setInterval(() => void loadIncidents(), 30000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
     }
   }, [canWatchNodes])
 
@@ -266,7 +294,7 @@ export function App() {
     await api.logout()
     setBoot((prev) => (prev ? { ...prev, authenticated: false, username: undefined } : prev))
     if (page === 'admin') navigate({ page: 'dashboard' }, true)
-    toast('已退出管理员登录')
+    toast(t('已退出管理员登录'))
     void refreshNodes()
   }
 
@@ -508,22 +536,35 @@ export function App() {
               </span>
             </button>
             <Badge tone={liveConnected ? 'success' : 'neutral'} dot ping={liveConnected}>
-              {liveConnected ? '实时同步' : '连接中'}
+              {liveConnected ? t('实时同步') : t('连接中')}
             </Badge>
           </div>
 
           <div className="flex items-center gap-1.5">
+            {page !== 'status' && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate({ page: 'status' })}
+                title={t('状态页')}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t('状态页')}</span>
+              </Button>
+            )}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] text-xs ph-text-2 transition-colors cursor-pointer"
-              title="快速搜索 (Ctrl+K)"
+              title={`${t('搜索')} (Ctrl+K)`}
             >
               <Search className="w-3.5 h-3.5 ph-text-3" />
-              <span>搜索</span>
+              <span>{t('搜索')}</span>
               <Kbd>Ctrl K</Kbd>
             </button>
 
+            <LangToggle />
             <ThemeToggle />
 
             <a
@@ -532,7 +573,7 @@ export function App() {
               rel="noopener noreferrer"
               title="GitHub 仓库"
               aria-label="GitHub 仓库"
-              className="inline-flex items-center justify-center h-8 w-8 rounded-[var(--ok-r-1)] ph-text-2 hover:bg-[var(--ok-hover)] hover:text-[var(--ok-text)] transition-colors"
+              className="hidden sm:inline-flex items-center justify-center h-8 w-8 rounded-[var(--ok-r-1)] ph-text-2 hover:bg-[var(--ok-hover)] hover:text-[var(--ok-text)] transition-colors"
             >
               <GithubIcon className="w-4 h-4" />
             </a>
@@ -548,7 +589,7 @@ export function App() {
                   }
                 >
                   <LayoutDashboard className="w-3.5 h-3.5" />
-                  控制台
+                  {t('控制台')}
                 </Button>
                 <Button
                   type="button"
@@ -556,8 +597,8 @@ export function App() {
                   size="sm"
                   iconOnly
                   onClick={() => void handleLogout()}
-                  title={`退出登录 (${boot.username})`}
-                  aria-label={`退出登录 (${boot.username})`}
+                  title={`${t('退出登录')} (${boot.username})`}
+                  aria-label={`${t('退出登录')} (${boot.username})`}
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </Button>
@@ -570,7 +611,7 @@ export function App() {
                 onClick={() => setShowLoginModal(true)}
               >
                 <LogIn className="w-3.5 h-3.5" />
-                登录
+                {t('登录')}
               </Button>
             )}
           </div>
@@ -578,7 +619,12 @@ export function App() {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7">
-        {page === 'detail' && selectedNode ? (
+        {page === 'status' ? (
+          <StatusView
+            nodes={nodes}
+            onOpenNode={(id) => navigate({ page: 'detail', nodeId: id })}
+          />
+        ) : page === 'detail' && selectedNode ? (
           <NodeDetailView
             node={selectedNode}
             isAdmin={boot.authenticated}
@@ -598,10 +644,40 @@ export function App() {
               </div>
             )}
 
+            {incidents.slice(0, 2).map((inc) => (
+              <div key={inc.id} className="ph-card px-4 py-3 text-xs flex items-start gap-2.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0 mt-1.5"
+                  style={{
+                    backgroundColor:
+                      inc.kind === 'maintenance'
+                        ? 'var(--ok-warning)'
+                        : inc.level === 'critical'
+                          ? 'var(--ok-danger)'
+                          : 'var(--ok-accent)',
+                  }}
+                />
+                <div className="min-w-0">
+                  <div className="font-medium ph-text">
+                    {inc.kind === 'maintenance' ? `${t('维护')} · ` : ''}
+                    {inc.title}
+                  </div>
+                  {inc.message && <div className="ph-text-2 mt-0.5 whitespace-pre-wrap break-words">{inc.message}</div>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate({ page: 'status' })}
+                  className="ml-auto shrink-0 ph-text-3 hover:text-[var(--ok-text)] underline underline-offset-2 cursor-pointer"
+                >
+                  {t('查看全部事件')}
+                </button>
+              </div>
+            ))}
+
             {/* Summary KPI Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">在线节点</div>
+                <div className="text-xs ph-text-3">{t('在线节点')}</div>
                 <div className="text-xl font-medium ph-text tabular mt-1">
                   {summary.online}
                   <span className="text-sm font-normal ph-text-3"> / {summary.total}</span>
@@ -609,7 +685,7 @@ export function App() {
               </div>
 
               <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">平均 CPU / 内存</div>
+                <div className="text-xs ph-text-3">{t('平均 CPU / 内存')}</div>
                 <div className="text-xl font-medium ph-text tabular mt-1">
                   {summary.avgCpu.toFixed(1)}%
                   <span className="text-sm font-normal ph-text-3">
@@ -620,7 +696,7 @@ export function App() {
               </div>
 
               <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">总实时下行</div>
+                <div className="text-xs ph-text-3">{t('总实时下行')}</div>
                 <div className="text-xl font-medium ph-text tabular mt-1 flex items-center gap-1.5">
                   <ArrowDown className="w-4 h-4 text-[var(--ok-success)]" />
                   {formatSpeed(summary.totalIn)}
@@ -628,7 +704,7 @@ export function App() {
               </div>
 
               <div className="ph-card p-4">
-                <div className="text-xs ph-text-3">总实时上行</div>
+                <div className="text-xs ph-text-3">{t('总实时上行')}</div>
                 <div className="text-xl font-medium ph-text tabular mt-1 flex items-center gap-1.5">
                   <ArrowUp className="w-4 h-4 text-[var(--ok-accent)]" />
                   {formatSpeed(summary.totalOut)}
@@ -645,7 +721,7 @@ export function App() {
                       selected={activeGroup === 'ALL'}
                       onClick={() => setActiveGroup('ALL')}
                     >
-                      全部 ({nodes.length})
+                      {t('全部')} ({nodes.length})
                     </Chip>
                     {groups.map((g) => (
                       <Chip
@@ -663,12 +739,23 @@ export function App() {
               <div className="flex items-center gap-2">
                 {nodes.length > 0 && (
                   <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setCompareOpen(true)}
+                    >
+                      <GitCompare className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{t('节点对比')}</span>
+                    </Button>
                     <Select
                       size="sm"
                       value={sortBy}
                       onChange={(v) => setSortBy(v as SortKey)}
-                      options={SORT_OPTIONS}
-                      aria-label="排序方式"
+                      options={SORT_OPTIONS.map((o) =>
+                        'label' in o ? { ...o, label: t(String(o.label)) } : o,
+                      )}
+                      aria-label={t('排序方式')}
                     />
 
                     <Segmented
@@ -679,12 +766,12 @@ export function App() {
                         {
                           value: 'card',
                           label: <LayoutGrid className="w-3.5 h-3.5" />,
-                          'aria-label': '卡片视图',
+                          'aria-label': t('卡片视图'),
                         },
                         {
                           value: 'table',
                           label: <List className="w-3.5 h-3.5" />,
-                          'aria-label': '紧凑表格',
+                          'aria-label': t('紧凑表格'),
                         },
                       ]}
                     />
@@ -702,7 +789,7 @@ export function App() {
                     }}
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    添加节点
+                    {t('添加节点')}
                   </Button>
                 )}
               </div>
@@ -713,8 +800,8 @@ export function App() {
               <div className="ph-card py-12 px-6">
                 <EmptyState
                   icon={<Server className="w-5 h-5" />}
-                  title="还没有接入任何服务器节点"
-                  description="添加节点后复制一键命令在目标服务器上执行即可实时上报"
+                  title={t('还没有接入任何服务器节点')}
+                  description={t('添加节点后复制一键命令在目标服务器上执行即可实时上报')}
                   actions={
                     boot.authenticated ? (
                       <Button
@@ -727,7 +814,7 @@ export function App() {
                         }}
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        添加第一个节点
+                        {t('添加第一个节点')}
                       </Button>
                     ) : undefined
                   }
@@ -739,14 +826,14 @@ export function App() {
                   <table className="w-full text-left text-xs ph-table">
                     <thead>
                       <tr>
-                        <th className="py-3 px-4">节点</th>
+                        <th className="py-3 px-4">{t('节点')}</th>
                         <th className="py-3 px-3">CPU</th>
-                        <th className="py-3 px-3">内存</th>
-                        <th className="py-3 px-3">磁盘</th>
-                        <th className="py-3 px-3">月流量</th>
-                        <th className="py-3 px-3">实时网速</th>
-                        <th className="py-3 px-3">负载 / 在线</th>
-                        {boot.authenticated && <th className="py-3 px-4 text-right">快捷</th>}
+                        <th className="py-3 px-3">{t('内存')}</th>
+                        <th className="py-3 px-3">{t('磁盘')}</th>
+                        <th className="py-3 px-3">{t('月流量')}</th>
+                        <th className="py-3 px-3">{t('实时网速')}</th>
+                        <th className="py-3 px-3">{t('负载 / 在线')}</th>
+                        {boot.authenticated && <th className="py-3 px-4 text-right">{t('快捷')}</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -775,7 +862,7 @@ export function App() {
                               <div className="text-[11px] ph-text-3 pl-4 mt-0.5">
                                 {hi
                                   ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
-                                  : '等待上报'}
+                                  : t('等待上报')}
                               </div>
                             </td>
                             <td className="py-3 px-3 tabular">
@@ -848,7 +935,7 @@ export function App() {
                             <td className="py-3 px-3 tabular ph-text-2 whitespace-nowrap">
                               <div>Load {m ? m.load1.toFixed(2) : '-'}</div>
                               <div className="ph-text-3">
-                                {n.online ? formatUptime(m?.uptime) : '离线'}
+                                {n.online ? formatUptime(m?.uptime) : t('离线')}
                               </div>
                             </td>
                             {boot.authenticated && (
@@ -862,8 +949,8 @@ export function App() {
                                     variant="ghost"
                                     size="sm"
                                     iconOnly
-                                    title="接入命令"
-                                    aria-label="接入命令"
+                                    title={t('接入命令')}
+                                    aria-label={t('接入命令')}
                                     onClick={() => void handleQuickDeploy(n.id)}
                                   >
                                     <Terminal className="w-3.5 h-3.5" />
@@ -951,8 +1038,8 @@ export function App() {
                                 variant="ghost"
                                 size="sm"
                                 iconOnly
-                                title="编辑节点与流量配额"
-                                aria-label="编辑节点与流量配额"
+                                title={t('编辑节点与流量配额')}
+                                aria-label={t('编辑节点与流量配额')}
                                 onClick={() => void handleQuickEdit(n.id)}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -961,7 +1048,7 @@ export function App() {
                           )}
                           <RegionBadge code={n.region} />
                           <span className="text-[11px] ph-text-3 tabular">
-                            {n.online ? formatUptime(m?.uptime) : '离线'}
+                            {n.online ? formatUptime(m?.uptime) : t('离线')}
                           </span>
                         </div>
                       </div>
@@ -969,9 +1056,9 @@ export function App() {
                       {/* Metric bars */}
                       <div className="space-y-2.5">
                         {[
-                          { label: 'CPU', val: m?.cpu_percent ?? 0 },
-                          { label: '内存', val: m?.mem_percent ?? 0 },
-                          { label: '磁盘', val: m?.disk_percent ?? 0 },
+                          { label: t('CPU'), val: m?.cpu_percent ?? 0 },
+                          { label: t('内存'), val: m?.mem_percent ?? 0 },
+                          { label: t('磁盘'), val: m?.disk_percent ?? 0 },
                         ].map((item) => (
                           <div key={item.label} className="space-y-1.5">
                             <div className="flex items-center justify-between text-xs">
@@ -994,7 +1081,7 @@ export function App() {
                           <div className="space-y-1.5 pt-0.5">
                             <div className="flex items-center justify-between text-xs gap-2">
                               <span className="ph-text-2 inline-flex items-center gap-1">
-                                月流量
+                                {t('月流量')}
                                 <span className="text-[10px] ph-text-3">
                                   ({trafficModeShort(n.traffic.mode)})
                                 </span>
@@ -1015,16 +1102,16 @@ export function App() {
                               label="月流量"
                             />
                             <div className="flex items-center justify-between text-[11px] ph-text-3 tabular">
-                              <span>剩余 {formatBytes(n.traffic.remaining_bytes)}</span>
-                              <span>{daysUntil(n.traffic.next_reset_at)} 天后重置</span>
+                              <span>{t('剩余')} {formatBytes(n.traffic.remaining_bytes)}</span>
+                              <span>{tf('{0} 天后重置', daysUntil(n.traffic.next_reset_at))}</span>
                             </div>
                           </div>
                         ) : (
                           <div className="flex items-center justify-between text-xs pt-0.5 ph-text-2">
-                            <span>周期流量</span>
+                            <span>{t('周期流量')}</span>
                             <span className="tabular ph-text">
                               {formatBytes(n.traffic?.used_total)}
-                              <span className="ph-text-3 ml-1">/ 不限</span>
+                              <span className="ph-text-3 ml-1">/ {t('不限')}</span>
                             </span>
                           </div>
                         )}
@@ -1047,7 +1134,7 @@ export function App() {
         )}
       </main>
 
-      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 text-xs ph-text-3 flex items-center justify-between">
+      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 text-xs ph-text-3 flex flex-wrap items-center justify-between gap-2">
         <span>Pharos v{boot.version}</span>
         <a
           href={GITHUB_URL}
@@ -1061,6 +1148,8 @@ export function App() {
       </footer>
 
       {/* Shared in-place modals */}
+      <CompareModal open={compareOpen} nodes={nodes} onClose={() => setCompareOpen(false)} />
+
       <NodeFormModal
         open={quickFormOpen}
         node={quickEditNode}

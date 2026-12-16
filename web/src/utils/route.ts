@@ -1,12 +1,13 @@
-export type AdminTab = 'nodes' | 'probes' | 'mcp' | 'settings'
+export type AdminTab = 'nodes' | 'probes' | 'alerts' | 'incidents' | 'mcp' | 'settings'
 export type SettingsSection = 'general' | 'security' | 'storage'
 
 export type AppRoute =
   | { page: 'dashboard' }
+  | { page: 'status' }
   | { page: 'detail'; nodeId: string }
   | { page: 'admin'; adminTab: AdminTab; settingsSection: SettingsSection }
 
-const VALID_ADMIN_TABS = new Set<AdminTab>(['nodes', 'probes', 'mcp', 'settings'])
+const VALID_ADMIN_TABS = new Set<AdminTab>(['nodes', 'probes', 'alerts', 'incidents', 'mcp', 'settings'])
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>(['general', 'security', 'storage'])
 
 export function parseRoute(pathname = window.location.pathname, search = window.location.search): AppRoute {
@@ -23,6 +24,10 @@ export function parseRoute(pathname = window.location.pathname, search = window.
     return { page: 'admin', adminTab, settingsSection }
   }
 
+  if (clean === '/status') {
+    return { page: 'status' }
+  }
+
   if (clean.startsWith('/nodes/')) {
     const nodeId = decodeURIComponent(clean.slice('/nodes/'.length).split('/')[0] ?? '')
     if (nodeId) {
@@ -34,6 +39,9 @@ export function parseRoute(pathname = window.location.pathname, search = window.
 }
 
 export function buildRouteUrl(route: AppRoute): string {
+  if (route.page === 'status') {
+    return '/status'
+  }
   if (route.page === 'detail') {
     return `/nodes/${encodeURIComponent(route.nodeId)}`
   }

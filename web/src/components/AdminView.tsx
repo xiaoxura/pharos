@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   ArrowLeft,
+  Bell,
   Bot,
   Copy,
   KeyRound,
   LogOut,
+  Megaphone,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -29,7 +31,8 @@ import {
   toast,
 } from 'oink-ui'
 import { api } from '../api'
-import type { AdminNode, MCPToken, ProbeTarget, SiteSettings } from '../types'
+import { useI18n } from '../i18n'
+import type { AdminNode, AlertEvent, Incident, MCPToken, ProbeTarget, SiteSettings } from '../types'
 import {
   billingCycleLabel,
   currencySymbol,
@@ -40,7 +43,10 @@ import {
   trafficModeLabel,
 } from '../utils/format'
 import type { AdminTab, SettingsSection } from '../utils/route'
+import { AlertsPanel } from './AlertsPanel'
 import { DeployModal } from './DeployModal'
+import { IncidentsPanel } from './IncidentsPanel'
+import { LangToggle } from './LangToggle'
 import { Logo } from './Logo'
 import { MCPPanel, MCPTokenCreateModal } from './MCPPanel'
 import { ConfirmModal } from './Modal'
@@ -93,11 +99,14 @@ export function AdminView({
   onUsernameUpdated,
   onNodesChanged,
 }: Props) {
+  const { t, tf } = useI18n()
   const setTab = onTabChange
   const [nodes, setNodes] = useState<AdminNode[]>([])
   const [probes, setProbes] = useState<ProbeTarget[]>([])
   const [mcpTokens, setMcpTokens] = useState<MCPToken[]>([])
   const [mcpEnabled, setMcpEnabled] = useState<boolean>(settings.mcp_enabled ?? true)
+  const [alertCount, setAlertCount] = useState(0)
+  const [incidentCount, setIncidentCount] = useState(0)
   const [mcpModalOpen, setMcpModalOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -114,29 +123,33 @@ export function AdminView({
 
   function copyIP(ip: string) {
     void navigator.clipboard.writeText(ip)
-    toast.success(`已复制 IP：${ip}`)
+    toast.success(tf('已复制 IP：{0}', ip))
   }
 
   const loadNodes = useCallback(async () => {
     setLoading(true)
     try {
-      const [nRes, pRes, mRes] = await Promise.all([
+      const [nRes, pRes, mRes, aRes, iRes] = await Promise.all([
         api.adminListNodes(),
         api.adminListProbes().catch(() => ({ probes: [] as ProbeTarget[] })),
         api
           .adminListMCPTokens()
           .catch(() => ({ mcp_enabled: settings.mcp_enabled ?? true, tokens: [] as MCPToken[] })),
+        api.adminListAlerts(1).catch(() => ({ active: [] as AlertEvent[], alerts: [] as AlertEvent[] })),
+        api.adminListIncidents().catch(() => ({ incidents: [] as Incident[] })),
       ])
       setNodes(nRes.nodes ?? [])
       setProbes(pRes.probes ?? [])
       setMcpTokens(mRes.tokens ?? [])
       setMcpEnabled(mRes.mcp_enabled)
+      setAlertCount((aRes.active ?? []).length)
+      setIncidentCount((iRes.incidents ?? []).filter((i) => i.active).length)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载数据失败')
+      setError(err instanceof Error ? err.message : t('加载数据失败'))
     } finally {
       setLoading(false)
     }
-  }, [settings.mcp_enabled])
+  }, [settings.mcp_enabled, t])
 
   useEffect(() => {
     void loadNodes()
@@ -200,23 +213,23 @@ export function AdminView({
 
   function requestRotateToken(n: AdminNode) {
     setConfirmState({
-      title: '重置节点 Token',
-      description: `重置后「${n.name}」的旧 Agent 会立即断线，需使用新 Token 重新接入。确定继续吗？`,
-      confirmText: '确认重置',
+      title: t('重置节点 Token'),
+      description: tf('重置后「{0}」的旧 Agent 会立即断线，需使用新 Token 重新接入。确定继续吗？', n.name),
+      confirmText: t('确认重置'),
       action: async () => {
         const res = await api.adminRotateToken(n.id)
         await loadNodes()
         setInspectNode({ ...n, token: res.token })
-        toast.success('节点 Token 已重置')
+        toast.success(t('节点 Token 已重置'))
       },
     })
   }
 
   function requestResetCycleUsage(n: AdminNode) {
     setConfirmState({
-      title: '清零本周期流量',
-      description: `确定将「${n.name}」当前计费周期的已用流量和校准偏移归零吗？后续将从当前网卡读数重新累计。`,
-      confirmText: '确认清零',
+      title: t('清零本周期流量'),
+      description: tf('确定将「{0}」当前计费周期的已用流量和校准偏移归零吗？后续将从当前网卡读数重新累计。', n.name),
+      confirmText: t('确认清零'),
       action: async () => {
         await api.adminUpdateNode(n.id, {
           name: n.name,
@@ -232,51 +245,51 @@ export function AdminView({
         setFormOpen(false)
         await loadNodes()
         onNodesChanged()
-        toast.success(`已清零「${n.name}」本周期流量`)
+        toast.success(tf('已清零「{0}」本周期流量', n.name))
       },
     })
   }
 
   function requestDeleteNode(n: AdminNode) {
     setConfirmState({
-      title: '删除节点',
-      description: `确定永久删除节点「${n.name}」及其所有历史监控指标吗？此操作无法撤销。`,
-      confirmText: '确认删除',
+      title: t('删除节点'),
+      description: tf('确定永久删除节点「{0}」及其所有历史监控指标吗？此操作无法撤销。', n.name),
+      confirmText: t('确认删除'),
       danger: true,
       action: async () => {
         await api.adminDeleteNode(n.id)
         if (inspectNode?.id === n.id) setInspectNode(null)
         await loadNodes()
         onNodesChanged()
-        toast.success(`已删除节点「${n.name}」`)
+        toast.success(tf('已删除节点「{0}」', n.name))
       },
     })
   }
 
   function requestDeleteProbe(p: ProbeTarget) {
     setConfirmState({
-      title: '删除拨测任务',
-      description: `确定删除拨测任务「${p.name}」及其所有延迟历史记录吗？在线 Agent 将自动停止探测该目标。`,
-      confirmText: '确认删除',
+      title: t('删除拨测任务'),
+      description: tf('确定删除拨测任务「{0}」及其所有延迟历史记录吗？在线 Agent 将自动停止探测该目标。', p.name),
+      confirmText: t('确认删除'),
       danger: true,
       action: async () => {
         await api.adminDeleteProbe(p.id)
         await loadNodes()
-        toast.success(`已删除拨测任务「${p.name}」`)
+        toast.success(tf('已删除拨测任务「{0}」', p.name))
       },
     })
   }
 
-  function requestDeleteMCPToken(t: MCPToken) {
+  function requestDeleteMCPToken(tok: MCPToken) {
     setConfirmState({
-      title: '吊销 MCP 令牌',
-      description: `确定吊销令牌「${t.name}」(${t.prefix}) 吗？吊销后使用该令牌的 AI Agent 将立即失去访问权限。`,
-      confirmText: '确认吊销',
+      title: t('吊销 MCP 令牌'),
+      description: tf('确定吊销令牌「{0}」({1}) 吗？吊销后使用该令牌的 AI Agent 将立即失去访问权限。', tok.name, tok.prefix),
+      confirmText: t('确认吊销'),
       danger: true,
       action: async () => {
-        await api.adminDeleteMCPToken(t.id)
+        await api.adminDeleteMCPToken(tok.id)
         await loadNodes()
-        toast.success(`已吊销令牌「${t.name}」`)
+        toast.success(tf('已吊销令牌「{0}」', tok.name))
       },
     })
   }
@@ -288,7 +301,7 @@ export function AdminView({
       setMcpEnabled(res.mcp_enabled)
       onSettingsUpdated({ ...settings, mcp_enabled: res.mcp_enabled })
     } catch (err) {
-      setError(err instanceof Error ? err.message : '更新 MCP 状态失败')
+      setError(err instanceof Error ? err.message : t('更新 MCP 状态失败'))
     }
   }
 
@@ -300,7 +313,7 @@ export function AdminView({
       await confirmState.action()
       setConfirmState(null)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败')
+      setError(err instanceof Error ? err.message : t('操作失败'))
       setConfirmState(null)
     } finally {
       setConfirmLoading(false)
@@ -308,10 +321,12 @@ export function AdminView({
   }
 
   const navItems: { id: AdminTab; label: string; icon: typeof Server; count?: number }[] = [
-    { id: 'nodes', label: '节点管理', icon: Server, count: nodes.length },
-    { id: 'probes', label: '网络拨测', icon: Activity, count: probes.length },
-    { id: 'mcp', label: 'MCP 接入', icon: Bot, count: mcpTokens.length },
-    { id: 'settings', label: '系统设置', icon: Settings },
+    { id: 'nodes', label: t('节点管理'), icon: Server, count: nodes.length },
+    { id: 'probes', label: t('网络拨测'), icon: Activity, count: probes.length },
+    { id: 'alerts', label: t('告警'), icon: Bell, count: alertCount },
+    { id: 'incidents', label: t('事件公告'), icon: Megaphone, count: incidentCount },
+    { id: 'mcp', label: t('MCP 接入'), icon: Bot, count: mcpTokens.length },
+    { id: 'settings', label: t('系统设置'), icon: Settings },
   ]
 
   return (
@@ -324,12 +339,12 @@ export function AdminView({
             <Logo className="w-7 h-7 rounded-[var(--ok-r-1)]" />
             <span className="font-medium text-sm ph-text truncate">{settings.site_name}</span>
           </div>
-          <Badge tone="neutral">控制台</Badge>
+          <Badge tone="neutral">{t('控制台')}</Badge>
         </div>
 
         {/* Navigation */}
         <nav className="p-3 space-y-1 flex-1">
-          <div className="px-2.5 pt-1 pb-1.5 text-[11px] ph-text-3">管理菜单</div>
+          <div className="px-2.5 pt-1 pb-1.5 text-[11px] ph-text-3">{t('管理菜单')}</div>
           {navItems.map((item) => {
             const Icon = item.icon
             const active = tab === item.id
@@ -368,7 +383,7 @@ export function AdminView({
         <div className="p-3 border-t ph-border space-y-2.5">
           <Button type="button" variant="outline" size="sm" block onClick={onBack}>
             <ArrowLeft className="w-3.5 h-3.5" />
-            返回监控面板
+            {t('返回监控面板')}
           </Button>
 
           <div className="px-1.5 pt-0.5 flex items-center justify-between gap-2 text-xs">
@@ -377,6 +392,7 @@ export function AdminView({
               <div className="text-[10px] ph-text-3">Pharos v{version}</div>
             </div>
             <div className="flex items-center gap-0.5">
+              <LangToggle />
               <ThemeToggle />
               <Button
                 type="button"
@@ -384,8 +400,8 @@ export function AdminView({
                 size="sm"
                 iconOnly
                 onClick={onLogout}
-                title="退出登录"
-                aria-label="退出登录"
+                title={t('退出登录')}
+                aria-label={t('退出登录')}
               >
                 <LogOut className="w-3.5 h-3.5" />
               </Button>
@@ -398,22 +414,31 @@ export function AdminView({
       <div className="md:hidden sticky top-0 z-30 ph-surface border-b ph-border px-3 h-14 flex items-center justify-between gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           <ArrowLeft className="w-3.5 h-3.5" />
-          监控
+          {t('监控')}
         </Button>
 
-        <Segmented
-          size="sm"
-          value={tab}
-          onChange={(v) => setTab(v)}
-          options={[
-            { value: 'nodes', label: '节点' },
-            { value: 'probes', label: '拨测' },
-            { value: 'mcp', label: 'MCP' },
-            { value: 'settings', label: '设置' },
-          ]}
-        />
+        <div className="flex-1 min-w-0 overflow-x-auto mx-1">
+          <div className="inline-flex items-center gap-1">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`px-2.5 h-7 rounded-full text-[11px] whitespace-nowrap transition-colors cursor-pointer ${
+                  tab === item.id
+                    ? 'bg-[var(--ok-inverse)] text-[var(--ok-on-inverse)] font-medium'
+                    : 'ph-text-2 hover:bg-[var(--ok-hover)]'
+                }`}
+              >
+                {item.label}
+                {item.count !== undefined && item.count > 0 ? ` ${item.count}` : ''}
+              </button>
+            ))}
+          </div>
+        </div>
 
-        <div className="flex items-center">
+        <div className="flex items-center shrink-0">
+          <LangToggle />
           <ThemeToggle />
           <Button
             type="button"
@@ -421,7 +446,7 @@ export function AdminView({
             size="sm"
             iconOnly
             onClick={onLogout}
-            aria-label="退出登录"
+            aria-label={t('退出登录')}
           >
             <LogOut className="w-4 h-4" />
           </Button>
@@ -436,16 +461,20 @@ export function AdminView({
             <div className="flex items-center gap-2.5 min-w-0">
               <h1 className="text-sm font-medium ph-text truncate">
                 {tab === 'nodes'
-                  ? '节点管理'
+                  ? t('节点管理')
                   : tab === 'probes'
-                    ? '网络拨测'
-                    : tab === 'mcp'
-                      ? 'MCP 接入'
-                      : '系统设置'}
+                    ? t('网络拨测')
+                    : tab === 'alerts'
+                      ? t('告警')
+                      : tab === 'incidents'
+                        ? t('事件公告')
+                        : tab === 'mcp'
+                          ? t('MCP 接入')
+                          : t('系统设置')}
               </h1>
               {tab === 'nodes' && (
                 <span className="hidden sm:inline-block text-xs ph-text-3 tabular">
-                  {onlineCount} 在线 / 共 {nodes.length} 台
+                  {onlineCount} {t('在线')} / {nodes.length}
                 </span>
               )}
             </div>
@@ -457,12 +486,12 @@ export function AdminView({
                     size="sm"
                     value={query}
                     onChange={setQuery}
-                    placeholder="搜索节点 / 分组 / 地区"
+                    placeholder={t('搜索节点 / 分组 / 地区')}
                   />
                 </div>
                 <Button type="button" variant="primary" size="sm" onClick={openCreate}>
                   <Plus className="w-3.5 h-3.5" />
-                  添加节点
+                  {t('添加节点')}
                 </Button>
               </div>
             )}
@@ -478,7 +507,7 @@ export function AdminView({
                 }}
               >
                 <Plus className="w-3.5 h-3.5" />
-                添加拨测
+                {t('添加拨测')}
               </Button>
             )}
 
@@ -490,7 +519,7 @@ export function AdminView({
                 onClick={() => setMcpModalOpen(true)}
               >
                 <Plus className="w-3.5 h-3.5" />
-                创建令牌
+                {t('创建令牌')}
               </Button>
             )}
           </div>
@@ -511,24 +540,24 @@ export function AdminView({
               {/* Balanced KPI Overview Strip */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
                 <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">在线节点</div>
+                  <div className="text-[11px] ph-text-3">{t('在线节点')}</div>
                   <div className="mt-1 flex items-baseline gap-1.5 tabular">
                     <span className="text-lg font-medium ph-text">{onlineCount}</span>
-                    <span className="text-xs ph-text-3">/ {nodes.length} 台</span>
+                    <span className="text-xs ph-text-3">/ {nodes.length}</span>
                   </div>
                   <div className="mt-1 text-[11px]">
                     {nodes.length - onlineCount > 0 ? (
                       <span className="text-[var(--ok-danger-text)]">
-                        {nodes.length - onlineCount} 台离线
+                        {tf('{0} 个节点离线', nodes.length - onlineCount)}
                       </span>
                     ) : (
-                      <span className="text-[var(--ok-success-text)]">全部运行正常</span>
+                      <span className="text-[var(--ok-success-text)]">{t('全部运行正常')}</span>
                     )}
                   </div>
                 </div>
 
                 <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">月均支出</div>
+                  <div className="text-[11px] ph-text-3">{t('月均支出')}</div>
                   <div className="mt-1 text-base font-medium ph-text tabular truncate">
                     {billingSummary.monthlyList.length > 0
                       ? billingSummary.monthlyList
@@ -541,34 +570,34 @@ export function AdminView({
                       ? `折合年 ${billingSummary.monthlyList
                           .map(([c, v]) => `${currencySymbol(c)}${(v * 12).toFixed(0)} ${c}`)
                           .join(' + ')}`
-                      : '可在节点编辑中记录费用'}
+                      : t('可在节点编辑中记录费用')}
                   </div>
                 </div>
 
                 <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">续费与到期</div>
+                  <div className="text-[11px] ph-text-3">{t('续费与到期')}</div>
                   <div className="mt-1 flex items-baseline gap-2 tabular">
                     {billingSummary.expired > 0 ? (
                       <span className="text-base font-medium text-[var(--ok-danger-text)]">
-                        {billingSummary.expired} 台已到期
+                        {tf('{0} 台已到期', billingSummary.expired)}
                       </span>
                     ) : billingSummary.expiringSoon > 0 ? (
                       <span className="text-base font-medium text-[var(--ok-warning-text)]">
-                        {billingSummary.expiringSoon} 台临期
+                        {tf('{0} 台临期', billingSummary.expiringSoon)}
                       </span>
                     ) : (
-                      <span className="text-base font-medium ph-text">状态正常</span>
+                      <span className="text-base font-medium ph-text">{t('状态正常')}</span>
                     )}
                   </div>
                   <div className="mt-1 text-[11px] ph-text-3">
                     {billingSummary.expiringSoon > 0
                       ? `${billingSummary.expiringSoon} 台将在 7 天内到期`
-                      : '7 天内无即将到期节点'}
+                      : t('7 天内无即将到期节点')}
                   </div>
                 </div>
 
                 <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">拨测与 AI 接入</div>
+                  <div className="text-[11px] ph-text-3">{t('拨测与 AI 接入')}</div>
                   <div className="mt-1 flex items-baseline gap-2 tabular">
                     <span className="text-lg font-medium ph-text">{probes.length}</span>
                     <span className="text-xs ph-text-3">拨测</span>
@@ -578,14 +607,14 @@ export function AdminView({
                   </div>
                   <div className="mt-1 text-[11px] ph-text-3 truncate">
                     {settings.public_url ? (
-                      <span>地址 {settings.public_url}</span>
+                      <span>{settings.public_url}</span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setTab('settings')}
                         className="ph-text-2 hover:text-[var(--ok-text)] underline underline-offset-2 cursor-pointer"
                       >
-                        去配置公开访问域名 / IP
+                        {t('去配置公开访问域名 / IP')}
                       </button>
                     )}
                   </div>
@@ -602,15 +631,15 @@ export function AdminView({
                       <EmptyState
                         size="sm"
                         icon={<Server className="w-5 h-5" />}
-                        title={query ? '没有匹配的节点' : '暂无监控节点'}
+                        title={query ? t('没有匹配的节点') : t('暂无监控节点')}
                         description={
-                          query ? '尝试调整搜索关键词' : '添加节点后会生成一键 systemd 安装命令'
+                          query ? t('尝试调整搜索关键词') : t('添加节点后会生成一键 systemd 安装命令')
                         }
                         actions={
                           !query ? (
                             <Button type="button" variant="primary" size="sm" onClick={openCreate}>
                               <Plus className="w-3.5 h-3.5" />
-                              添加第一个节点
+                              {t('添加第一个节点')}
                             </Button>
                           ) : undefined
                         }
@@ -620,10 +649,10 @@ export function AdminView({
                     <table className="w-full text-left text-sm ph-table">
                       <thead>
                         <tr className="text-xs">
-                          <th className="py-3 px-5">节点</th>
-                          <th className="py-3 px-4">分组 / 地区</th>
-                          <th className="py-3 px-4">月流量配额</th>
-                          <th className="py-3 px-5 text-right">操作</th>
+                          <th className="py-3 px-5">{t('节点')}</th>
+                          <th className="py-3 px-4">{t('分组 / 地区')}</th>
+                          <th className="py-3 px-4">{t('月流量配额')}</th>
+                          <th className="py-3 px-5 text-right">{t('操作')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -638,10 +667,10 @@ export function AdminView({
                                       ? 'var(--ok-success)'
                                       : 'var(--ok-text-3)',
                                   }}
-                                  title={n.online ? '在线' : '离线'}
+                                  title={n.online ? t('在线') : t('离线')}
                                 />
                                 <span className="font-medium ph-text">{n.name}</span>
-                                {!n.online && <Badge tone="neutral">离线</Badge>}
+                                {!n.online && <Badge tone="neutral">{t('离线')}</Badge>}
                               </div>
                               <div className="text-[11px] ph-text-3 pl-4 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 <span>{n.id}</span>
@@ -651,7 +680,7 @@ export function AdminView({
                                     onClick={() =>
                                       copyIP(n.host_info!.public_ipv4 || n.host_info!.public_ipv6!)
                                     }
-                                    title="点击复制公网 IP（仅管理员可见）"
+                                    title={t('点击复制公网 IP（仅管理员可见）')}
                                     className="inline-flex items-center gap-1 ph-text-2 hover:text-[var(--ok-text)] tabular cursor-pointer"
                                   >
                                     <span>
@@ -698,7 +727,7 @@ export function AdminView({
                                                 : 'var(--ok-text-3)',
                                         }}
                                       >
-                                        {d <= 0 ? '已到期' : `${d}天后到期`}
+                                        {d <= 0 ? t('已到期') : tf('{0} 天后到期', d)}
                                       </span>
                                     )
                                   })()}
@@ -723,21 +752,20 @@ export function AdminView({
                                     value={Math.min(100, Math.max(0, n.traffic.used_percent))}
                                     tone={progressTone(n.traffic.used_percent)}
                                     noDoneState
-                                    label={`${n.name} 月流量使用率`}
+                                    label={tf('{0} 月流量使用率', n.name)}
                                   />
                                   <div className="text-[11px] ph-text-3">
-                                    {trafficModeLabel(n.traffic.mode)} · 每月 {n.traffic.reset_day}{' '}
-                                    日重置
+                                    {t(trafficModeLabel(n.traffic.mode))} · {tf('每月 {0} 日重置', n.traffic.reset_day)}
                                   </div>
                                 </div>
                               ) : (
                                 <div>
                                   <div className="ph-text">
                                     {formatBytes(n.traffic?.used_total)}
-                                    <span className="ph-text-3 ml-1">/ 不限</span>
+                                    <span className="ph-text-3 ml-1">/ {t('不限')}</span>
                                   </div>
                                   <div className="text-[11px] ph-text-3 mt-0.5">
-                                    每月 {n.traffic?.reset_day || 1} 日重置
+                                    {tf('每月 {0} 日重置', n.traffic?.reset_day || 1)}
                                   </div>
                                 </div>
                               )}
@@ -752,7 +780,7 @@ export function AdminView({
                                   onClick={() => setInspectNode(n)}
                                 >
                                   <Terminal className="w-3 h-3" />
-                                  接入
+                                  {t('接入')}
                                 </Button>
                                 <Button
                                   type="button"
@@ -761,7 +789,7 @@ export function AdminView({
                                   onClick={() => openEdit(n)}
                                 >
                                   <Pencil className="w-3 h-3" />
-                                  编辑
+                                  {t('编辑')}
                                 </Button>
                                 <DropdownMenu
                                   placement="bottom-end"
@@ -782,13 +810,13 @@ export function AdminView({
                                     icon={<RotateCcw className="w-3.5 h-3.5" />}
                                     onSelect={() => requestResetCycleUsage(n)}
                                   >
-                                    清零本周期流量
+                                    {t('清零本周期流量')}
                                   </MenuItem>
                                   <MenuItem
                                     icon={<KeyRound className="w-3.5 h-3.5" />}
                                     onSelect={() => requestRotateToken(n)}
                                   >
-                                    重置 Token
+                                    {t('重置节点 Token')}
                                   </MenuItem>
                                   <MenuSeparator />
                                   <MenuItem
@@ -796,7 +824,7 @@ export function AdminView({
                                     icon={<Trash2 className="w-3.5 h-3.5" />}
                                     onSelect={() => requestDeleteNode(n)}
                                   >
-                                    删除节点
+                                    {t('删除节点')}
                                   </MenuItem>
                                 </DropdownMenu>
                               </div>
@@ -832,7 +860,7 @@ export function AdminView({
                           }}
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          添加第一个拨测任务
+                          {t('添加第一个拨测任务')}
                         </Button>
                       }
                     />
@@ -841,12 +869,12 @@ export function AdminView({
                   <table className="w-full text-left text-sm ph-table">
                     <thead>
                       <tr className="text-xs">
-                        <th className="py-3 px-5">任务名称</th>
-                        <th className="py-3 px-4">协议</th>
-                        <th className="py-3 px-4">探测目标</th>
-                        <th className="py-3 px-4">间隔</th>
-                        <th className="py-3 px-4">状态</th>
-                        <th className="py-3 px-5 text-right">操作</th>
+                        <th className="py-3 px-5">{t('任务名称')}</th>
+                        <th className="py-3 px-4">{t('协议')}</th>
+                        <th className="py-3 px-4">{t('探测目标')}</th>
+                        <th className="py-3 px-4">{t('探测间隔')}</th>
+                        <th className="py-3 px-4">{t('状态')}</th>
+                        <th className="py-3 px-5 text-right">{t('操作')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -860,7 +888,7 @@ export function AdminView({
                           <td className="py-3 px-4 text-xs ph-text-3 tabular">{p.interval_sec}s</td>
                           <td className="py-3 px-4">
                             <Badge tone={p.enabled ? 'success' : 'neutral'} dot>
-                              {p.enabled ? '启用' : '停用'}
+                              {p.enabled ? t('启用') : t('停用')}
                             </Badge>
                           </td>
                           <td className="py-3 px-5 text-right">
@@ -875,7 +903,7 @@ export function AdminView({
                                 }}
                               >
                                 <Pencil className="w-3 h-3" />
-                                编辑
+                                {t('编辑')}
                               </Button>
                               <Button
                                 type="button"
@@ -896,6 +924,10 @@ export function AdminView({
                 )}
               </div>
             </div>
+          ) : tab === 'alerts' ? (
+            <AlertsPanel onChanged={() => void loadNodes()} />
+          ) : tab === 'incidents' ? (
+            <IncidentsPanel onChanged={() => void loadNodes()} />
           ) : tab === 'mcp' ? (
             <MCPPanel
               enabled={mcpEnabled}

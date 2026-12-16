@@ -13,6 +13,7 @@ import {
   type SelectOptions,
 } from 'oink-ui'
 import { api } from '../api'
+import { useI18n } from '../i18n'
 import type { AdminNode, BillingCycle, TrafficMode } from '../types'
 import { formatBytes, GIB, splitQuotaBytes, toQuotaBytes } from '../utils/format'
 import { normalizeRegionCode, REGION_OPTIONS, regionName } from '../utils/regions'
@@ -65,6 +66,7 @@ interface Props {
 }
 
 export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycle }: Props) {
+  const { t, tf } = useI18n()
   const [name, setName] = useState('')
   const [groupName, setGroupName] = useState('')
   const [region, setRegion] = useState('__auto__')
@@ -90,7 +92,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
     const groups: SelectOptions = [
       {
         value: '__auto__',
-        label: '自动识别（按 IP）',
+        label: t('自动识别（按 IP）'),
         icon: <Globe className="w-3.5 h-3.5 ph-text-3" />,
       },
     ]
@@ -115,7 +117,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       })
     }
     return groups
-  }, [region])
+  }, [region, t])
 
   useEffect(() => {
     if (!open) return
@@ -162,7 +164,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (!name.trim()) {
-      setError('请填写节点名称')
+      setError(t('请填写节点名称'))
       return
     }
     setSaving(true)
@@ -178,7 +180,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       if (calibrateGB.trim() !== '') {
         const cal = Number(calibrateGB)
         if (!Number.isFinite(cal) || cal < 0) {
-          setError('校准流量必须为非负数字')
+          setError(t('校准流量必须为非负数字'))
           setSaving(false)
           return
         }
@@ -217,15 +219,15 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
 
       if (node) {
         const updated = await api.adminUpdateNode(node.id, payload)
-        toast.success(`已保存节点「${updated.name}」`)
+        toast.success(tf('已保存节点「{0}」', updated.name))
         onSaved(updated, false)
       } else {
         const created = await api.adminCreateNode(payload)
-        toast.success(`已创建节点「${created.name}」`)
+        toast.success(tf('已创建节点「{0}」', created.name))
         onSaved(created, true)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      setError(err instanceof Error ? err.message : t('保存失败'))
     } finally {
       setSaving(false)
     }
@@ -234,11 +236,11 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   return (
     <Modal
       open={open}
-      title={node ? `编辑节点 · ${node.name}` : '添加监控节点'}
+      title={node ? `${t('编辑节点')} · ${node.name}` : t('添加监控节点')}
       subtitle={
         node
-          ? '调整名称、月流量配额或校准当前计费周期已用流量'
-          : '创建后自动生成一键 systemd 安装命令'
+          ? t('调整名称、月流量配额或校准当前计费周期已用流量')
+          : t('创建后自动生成一键 systemd 安装命令')
       }
       maxWidth="xl"
       onClose={onClose}
@@ -247,10 +249,10 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         {/* Section 1: Basic */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <div className="sm:col-span-4">
-            <label className="block text-xs ph-text-2 mb-1.5">节点名称 *</label>
+            <label className="block text-xs ph-text-2 mb-1.5">{t('节点名称')} *</label>
             <Input
               size="sm"
-              placeholder="如 HK-01"
+              placeholder={t('如 HK-01')}
               value={name}
               onChange={setName}
               required
@@ -258,11 +260,11 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
             />
           </div>
           <div className="sm:col-span-3">
-            <label className="block text-xs ph-text-2 mb-1.5">分组</label>
-            <Input size="sm" placeholder="如 线路机" value={groupName} onChange={setGroupName} />
+            <label className="block text-xs ph-text-2 mb-1.5">{t('分组')}</label>
+            <Input size="sm" placeholder={t('如 线路机')} value={groupName} onChange={setGroupName} />
           </div>
           <div className="sm:col-span-5">
-            <label className="block text-xs ph-text-2 mb-1.5">国家 / 地区</label>
+            <label className="block text-xs ph-text-2 mb-1.5">{t('国家 / 地区')}</label>
             <Select
               size="sm"
               block
@@ -276,7 +278,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         {/* Section 2: Monthly traffic quota */}
         <div className="space-y-3.5 pt-4 border-t ph-border">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium ph-text">月流量配额</span>
+            <span className="text-xs font-medium ph-text">{t('月流量配额')}</span>
             <div className="flex items-center gap-1.5 flex-wrap">
               {QUOTA_PRESETS.map((p) => {
                 const active = limitVal === p.value && (p.value === '' || limitUnit === p.unit)
@@ -289,7 +291,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                       setLimitUnit(p.unit)
                     }}
                   >
-                    {p.label}
+                    {t(p.label)}
                   </Chip>
                 )
               })}
@@ -299,7 +301,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] ph-text-3 mb-1.5">
-                总配额（留空或 0 表示不限）
+                {t('总配额（留空或 0 表示不限）')}
               </label>
               <div className="flex items-center gap-2">
                 <Input
@@ -307,7 +309,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                   type="number"
                   min={0}
                   step="any"
-                  placeholder="不限"
+                  placeholder={t('不限')}
                   value={limitVal}
                   onChange={setLimitVal}
                   className="flex-1 min-w-0"
@@ -325,7 +327,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
             </div>
 
             <div>
-              <label className="block text-[11px] ph-text-3 mb-1.5">每月重置日</label>
+              <label className="block text-[11px] ph-text-3 mb-1.5">{t('每月重置日')}</label>
               <Input
                 size="sm"
                 type="number"
@@ -333,14 +335,14 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                 max={31}
                 value={resetDay}
                 onChange={setResetDay}
-                prefix={<span className="text-xs ph-text-3">每月</span>}
-                suffix={<span className="text-xs ph-text-3">日</span>}
+                prefix={<span className="text-xs ph-text-3">{t('每月')}</span>}
+                suffix={<span className="text-xs ph-text-3">{t('日')}</span>}
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-[11px] ph-text-3 mb-1.5">计费统计口径</label>
+            <label className="block text-[11px] ph-text-3 mb-1.5">{t('计费统计口径')}</label>
             <Segmented
               size="sm"
               block
@@ -350,8 +352,8 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                 value: o.value,
                 label: (
                   <span className="inline-flex items-center gap-1">
-                    <span>{o.label}</span>
-                    <span className="text-[10px] opacity-60 hidden sm:inline">({o.hint})</span>
+                    <span>{t(o.label)}</span>
+                    <span className="text-[10px] opacity-60 hidden sm:inline">({t(o.hint)})</span>
                   </span>
                 ),
               }))}
@@ -361,15 +363,15 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           <div>
             <label className="block text-[11px] ph-text-3 mb-1.5">
               {node
-                ? `校准当前周期已用流量（当前 ${formatBytes(node.traffic?.used_total)}，留空不改动）`
-                : '初始已用流量（选填，适合月中接入已有流量的机器）'}
+                ? tf('校准当前周期已用流量（当前 {0}，留空不改动）', formatBytes(node.traffic?.used_total))
+                : t('初始已用流量（选填，适合月中接入已有流量的机器）')}
             </label>
             <Input
               size="sm"
               type="number"
               min={0}
               step="any"
-              placeholder={node ? '留空保持当前累计' : '0'}
+              placeholder={node ? t('留空保持当前累计') : '0'}
               value={calibrateGB}
               onChange={setCalibrateGB}
               suffix={<span className="text-xs ph-text-3">GB</span>}
@@ -388,7 +390,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                 value: 'advanced',
                 title: (
                   <span className="text-xs ph-text-2">
-                    高级选项（到期日期、费用、备注、排序 — 仅管理员可见）
+                    {t('高级选项（到期日期、费用、备注、排序 — 仅管理员可见）')}
                   </span>
                 ),
                 content: (
@@ -396,30 +398,30 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                       <div className="sm:col-span-4">
                         <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
-                          到期日期
+                          {t('到期日期')}
                         </label>
                         <DatePicker
                           size="sm"
                           value={expiresDate}
                           onChange={setExpiresDate}
-                          placeholder="选择日期"
+                          placeholder={t('选择日期')}
                         />
                       </div>
                       <div className="sm:col-span-3">
                         <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
-                          续费周期
+                          {t('续费周期')}
                         </label>
                         <Select
                           size="sm"
                           block
                           value={billingCycle}
                           onChange={(v) => setBillingCycle(v)}
-                          options={CYCLE_OPTIONS}
+                          options={CYCLE_OPTIONS.map((o) => ({ ...o, label: t(String(o.label)) }))}
                         />
                       </div>
                       <div className="sm:col-span-5">
                         <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
-                          周期价格
+                          {t('周期价格')}
                         </label>
                         <div className="flex items-center gap-2">
                           <div className="w-24 shrink-0">
@@ -447,17 +449,17 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
 
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                       <div className="sm:col-span-8">
-                        <label className="block text-[11px] ph-text-3 mb-1.5">备注</label>
+                        <label className="block text-[11px] ph-text-3 mb-1.5">{t('备注')}</label>
                         <Input
                           size="sm"
-                          placeholder="选填，如商家 / 套餐说明"
+                          placeholder={t('选填，如商家 / 套餐说明')}
                           value={note}
                           onChange={setNote}
                         />
                       </div>
                       <div className="sm:col-span-4">
                         <label className="block text-[11px] ph-text-3 mb-1.5">
-                          排序权重（小靠前）
+                          {t('排序权重（小靠前）')}
                         </label>
                         <Input
                           size="sm"
@@ -487,17 +489,17 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                 onClick={() => onRequestResetCycle(node)}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                清零本周期
+                {t('清零本周期')}
               </Button>
             )}
           </div>
 
           <div className="flex items-center gap-2">
             <Button type="button" variant="soft" size="sm" onClick={onClose}>
-              取消
+              {t('取消')}
             </Button>
             <Button type="submit" variant="primary" size="sm" loading={saving}>
-              {node ? '保存修改' : '创建节点'}
+              {node ? t('保存修改') : t('创建节点')}
             </Button>
           </div>
         </div>

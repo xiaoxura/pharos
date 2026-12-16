@@ -1,7 +1,12 @@
 import type {
   AdminNode,
+  AlertEvent,
+  AlertSettings,
+  BackupsResponse,
   BillingCycle,
   BootstrapStatus,
+  CustomRange,
+  Incident,
   MCPScope,
   MCPToken,
   MCPTokenCreated,
@@ -68,6 +73,25 @@ export interface ProbeUpsertPayload {
   target: string
   interval_sec: number
   enabled: boolean
+  expect_status?: number
+  keyword?: string
+}
+
+export interface IncidentPayload {
+  title: string
+  message: string
+  kind: string
+  level: string
+  starts_at: number
+  ends_at: number
+  active: boolean
+}
+
+function rangeQuery(range: TimeRange, custom?: CustomRange): string {
+  if (range === 'custom' && custom && custom.to > custom.from) {
+    return `from=${Math.floor(custom.from / 1000)}&to=${Math.floor(custom.to / 1000)}`
+  }
+  return `range=${range === 'custom' ? '1h' : range}`
 }
 
 export const api = {
@@ -99,14 +123,16 @@ export const api = {
 
   getNode: (id: string) => request<NodeOverview>(`/api/nodes/${encodeURIComponent(id)}`),
 
-  getNodeMetrics: (id: string, range: TimeRange) =>
+  listIncidents: () => request<{ incidents: Incident[] }>('/api/incidents'),
+
+  getNodeMetrics: (id: string, range: TimeRange, custom?: CustomRange) =>
     request<{ node_id: string; range: TimeRange; points: MetricSnapshot[] }>(
-      `/api/nodes/${encodeURIComponent(id)}/metrics?range=${range}`,
+      `/api/nodes/${encodeURIComponent(id)}/metrics?${rangeQuery(range, custom)}`,
     ),
 
-  getNodeProbes: (id: string, range: TimeRange) =>
+  getNodeProbes: (id: string, range: TimeRange, custom?: CustomRange) =>
     request<{ node_id: string; range: TimeRange; series: ProbeSeries[] }>(
-      `/api/nodes/${encodeURIComponent(id)}/probes?range=${range}`,
+      `/api/nodes/${encodeURIComponent(id)}/probes?${rangeQuery(range, custom)}`,
     ),
 
   adminListNodes: () => request<{ nodes: AdminNode[] }>('/api/admin/nodes'),
@@ -200,4 +226,84 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
     }),
+
+  adminGetAlertSettings: () => request<AlertSettings>('/api/admin/alerts/settings'),
+
+  adminUpdateAlertSettings: (payload: AlertSettings) =>
+    request<AlertSettings>('/api/admin/alerts/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminListAlerts: (limit = 200) =>
+    request<{ active: AlertEvent[]; alerts: AlertEvent[] }>(`/api/admin/alerts?limit=${limit}`),
+
+  adminDeleteAlert: (id: number) =>
+    request<{ ok: boolean }>(`/api/admin/alerts/${id}`, { method: 'DELETE' }),
+
+  adminClearResolvedAlerts: () =>
+    request<{ deleted: number }>('/api/admin/alerts/clear-resolved', { method: 'POST' }),
+
+  adminTestAlert: (override?: {
+    notify_webhook?: string
+    notify_telegram_token?: string
+    notify_telegram_chat?: string
+  }) =>
+    request<{ ok: boolean }>('/api/admin/alerts/test', {
+      method: 'POST',
+      body: override ? JSON.stringify(override) : undefined,
+    }),
+
+  adminListIncidents: () => request<{ incidents: Incident[] }>('/api/admin/incidents'),
+
+  adminCreateIncident: (payload: IncidentPayload) =>
+    request<Incident>('/api/admin/incidents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateIncident: (id: string, payload: IncidentPayload) =>
+    request<Incident>(`/api/admin/incidents/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminDeleteIncident: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/incidents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  adminListBackups: () => request<BackupsResponse>('/api/admin/system/backups'),
+
+  adminCreateBackup: () =>
+    request<{ name: string; size_bytes: number; created_at: number }>('/api/admin/system/backup', {
+      method: 'POST',
+    }),
+
+  adminRestoreBackup: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/admin/system/restore', {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    })
+    const text = await res.text()
+    let data: unknown = null
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = { error: text }
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        typeof data === 'object' && data !== null && 'error' in data
+          ? String((data as { error: unknown }).error)
+          : `HTTP ${res.status}`
+      throw new Error(msg)
+    }
+    return data as { ok: boolean }
+  },
 }

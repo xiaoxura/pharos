@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import {
+  Database,
+  DatabaseBackup,
   Download,
+  FileSpreadsheet,
   LayoutGrid,
   List,
   LogOut,
   RefreshCw,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import {
   Alert,
@@ -17,15 +21,18 @@ import {
   Input,
   Row,
   Segmented,
+  Select,
   Switch,
   Tabs,
   toast,
 } from 'oink-ui'
 import { api } from '../api'
-import type { SiteSettings, SystemStatsResponse } from '../types'
+import { useI18n } from '../i18n'
+import type { AdminNode, BackupInfo, BackupsResponse, SiteSettings, SystemStatsResponse } from '../types'
 import { formatBytes, formatUptime } from '../utils/format'
 import type { SettingsSection } from '../utils/route'
 import { resolveEndpoint } from '../utils/url'
+import { ConfirmModal } from './Modal'
 
 interface Props {
   settings: SiteSettings
@@ -46,6 +53,7 @@ export function SettingsPanel({
   onUsernameUpdated,
   onError,
 }: Props) {
+  const { t, tf } = useI18n()
   // General & Monitoring settings
   const [siteName, setSiteName] = useState(settings.site_name)
   const [siteSubtitle, setSiteSubtitle] = useState(settings.site_subtitle ?? '')
@@ -73,6 +81,14 @@ export function SettingsPanel({
   const [sysInfo, setSysInfo] = useState<SystemStatsResponse | null>(null)
   const [loadingStats, setLoadingStats] = useState(true)
   const [pruning, setPruning] = useState(false)
+  const [backupsInfo, setBackupsInfo] = useState<BackupsResponse | null>(null)
+  const [creatingBackup, setCreatingBackup] = useState(false)
+  const [restoreFile, setRestoreFile] = useState<File | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [confirmRestore, setConfirmRestore] = useState(false)
+  const [exportNodes, setExportNodes] = useState<AdminNode[]>([])
+  const [exportNodeId, setExportNodeId] = useState('')
+  const [exportRange, setExportRange] = useState('7d')
 
   useEffect(() => {
     setSiteName(settings.site_name)
@@ -91,8 +107,16 @@ export function SettingsPanel({
   const loadStats = useCallback(async () => {
     setLoadingStats(true)
     try {
-      const res = await api.adminSystemStats()
+      const [res, backups, nodesRes] = await Promise.all([
+        api.adminSystemStats(),
+        api.adminListBackups().catch(() => null),
+        api.adminListNodes().catch(() => ({ nodes: [] as AdminNode[] })),
+      ])
       setSysInfo(res)
+      if (backups) setBackupsInfo(backups)
+      const list = nodesRes.nodes ?? []
+      setExportNodes(list)
+      setExportNodeId((prev) => (prev && list.some((n) => n.id === prev) ? prev : (list[0]?.id ?? '')))
     } catch {
       // Non-fatal
     } finally {
@@ -120,7 +144,7 @@ export function SettingsPanel({
       })
       onSettingsUpdated(updated)
       setPublicUrl(updated.public_url ?? '')
-      toast.success('系统设置已保存并立即生效')
+      toast.success(t('系统设置已保存并立即生效'))
     } catch (err) {
       const msg = err instanceof Error ? err.message : '保存设置失败'
       onError(msg)
@@ -214,15 +238,44 @@ export function SettingsPanel({
     }
   }
 
+  async function handleCreateBackup() {
+    setCreatingBackup(true)
+    try {
+      const info = await api.adminCreateBackup()
+      toast.success(tf('备份已创建：{0}', info.name))
+      void loadStats()
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('操作失败'))
+    } finally {
+      setCreatingBackup(false)
+    }
+  }
+
+  async function handleRestore() {
+    if (!restoreFile) return
+    setRestoring(true)
+    try {
+      await api.adminRestoreBackup(restoreFile)
+      setConfirmRestore(false)
+      toast.success(t('恢复成功，Agent 将重新连接，页面即将刷新'))
+      window.setTimeout(() => window.location.reload(), 1500)
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('操作失败'))
+      setConfirmRestore(false)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
   const resolvedOrigin = resolveEndpoint(publicUrl).origin
 
   const generalContent = (
     <form onSubmit={handleSaveSettings} className="space-y-5 pt-4">
       <div className="space-y-2">
-        <div className="px-1 text-xs ph-text-3">站点与访问地址</div>
+        <div className="px-1 text-xs ph-text-3">{t('站点与访问地址')}</div>
         <Group>
           <Row
-            label="站点名称"
+            label={t('站点名称')}
             description="显示在浏览器标题与导航栏左上角"
             controlWidth={280}
             stack="auto"
@@ -231,7 +284,7 @@ export function SettingsPanel({
           </Row>
 
           <Row
-            label="首页副标题 / 公告"
+            label={t('首页副标题 / 公告')}
             description="可选，显示在监控首页顶部的简洁横幅中，留空隐藏"
             controlWidth={360}
             stack="auto"
@@ -247,7 +300,7 @@ export function SettingsPanel({
           </Row>
 
           <Row
-            label="外部访问地址（域名 / IP）"
+            label={t('外部访问地址（域名 / IP）')}
             description={
               <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>
@@ -277,13 +330,13 @@ export function SettingsPanel({
                 size="sm"
                 onClick={() => setPublicUrl(window.location.origin)}
               >
-                当前地址
+                {t('当前地址')}
               </Button>
             </div>
           </Row>
 
           <Row
-            label="访客默认首页视图"
+            label={t('访客默认首页视图')}
             description="新访客首次打开监控页时默认采用的布局"
             stack="auto"
           >
@@ -292,8 +345,8 @@ export function SettingsPanel({
               value={defaultViewMode}
               onChange={(v) => setDefaultViewMode(v)}
               options={[
-                { value: 'card', label: '卡片', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-                { value: 'table', label: '表格', icon: <List className="w-3.5 h-3.5" /> },
+                { value: 'card', label: t('卡片'), icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+                { value: 'table', label: t('表格'), icon: <List className="w-3.5 h-3.5" /> },
               ]}
             />
           </Row>
@@ -301,22 +354,22 @@ export function SettingsPanel({
       </div>
 
       <div className="space-y-2">
-        <div className="px-1 text-xs ph-text-3">监控与数据策略</div>
+        <div className="px-1 text-xs ph-text-3">{t('监控与数据策略')}</div>
         <Group>
           <Row
-            label="公开只读访问"
+            label={t('公开只读访问')}
             description="关闭后，访问监控总览与节点详情均需先登录管理员账号"
           >
             <Switch
               size="sm"
               checked={publicView}
               onChange={setPublicView}
-              aria-label="公开只读访问"
+              aria-label={t('公开只读访问')}
             />
           </Row>
 
           <Row
-            label="节点离线判定超时"
+            label={t('节点离线判定超时')}
             description="超过该时长未收到心跳则判定离线（10–300 秒，无需重启）"
             controlWidth={140}
           >
@@ -332,7 +385,7 @@ export function SettingsPanel({
           </Row>
 
           <Row
-            label="历史数据保留期"
+            label={t('历史数据保留期')}
             description="超出保留期的时序指标与拨测采样会自动清理（1–365 天）"
             controlWidth={140}
           >
@@ -351,7 +404,7 @@ export function SettingsPanel({
 
       <div className="flex items-center justify-end gap-2 pt-1">
         <Button type="submit" variant="primary" size="sm" loading={savingSettings}>
-          保存系统设置
+          {t('保存系统设置')}
         </Button>
       </div>
     </form>
@@ -459,40 +512,40 @@ export function SettingsPanel({
     <div className="space-y-5 pt-4">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="ph-card px-4 py-3.5">
-          <div className="text-[11px] ph-text-3">SQLite 体积</div>
+          <div className="text-[11px] ph-text-3">{t('SQLite 体积')}</div>
           <div className="text-lg font-medium ph-text mt-1 tabular">
             {sysInfo ? formatBytes(sysInfo.stats.db_size_bytes) : '—'}
           </div>
-          <div className="text-[11px] ph-text-3 mt-0.5">WAL 单文件存储</div>
+          <div className="text-[11px] ph-text-3 mt-0.5">WAL</div>
         </div>
         <div className="ph-card px-4 py-3.5">
-          <div className="text-[11px] ph-text-3">指标采样记录</div>
+          <div className="text-[11px] ph-text-3">{t('指标采样记录')}</div>
           <div className="text-lg font-medium ph-text mt-1 tabular">
             {sysInfo ? sysInfo.stats.metric_count.toLocaleString() : '—'}
           </div>
           <div className="text-[11px] ph-text-3 mt-0.5">
-            {sysInfo ? `${sysInfo.stats.node_count} 台节点` : '—'}
+            {sysInfo ? `${sysInfo.stats.node_count} ${t('节点')}` : '—'}
           </div>
         </div>
         <div className="ph-card px-4 py-3.5">
-          <div className="text-[11px] ph-text-3">网络拨测记录</div>
+          <div className="text-[11px] ph-text-3">{t('网络拨测记录')}</div>
           <div className="text-lg font-medium ph-text mt-1 tabular">
             {sysInfo ? sysInfo.stats.probe_result_count.toLocaleString() : '—'}
           </div>
           <div className="text-[11px] ph-text-3 mt-0.5">
-            {sysInfo ? `${sysInfo.stats.probe_target_count} 个拨测目标` : '—'}
+            {sysInfo ? `${sysInfo.stats.probe_target_count} ${t('拨测')}` : '—'}
           </div>
         </div>
         <div className="ph-card px-4 py-3.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] ph-text-3">主控运行时长</span>
+            <span className="text-[11px] ph-text-3">{t('主控运行时长')}</span>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               iconOnly
               onClick={() => void loadStats()}
-              aria-label="刷新统计"
+              aria-label={t('刷新')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin' : ''}`} />
             </Button>
@@ -507,11 +560,11 @@ export function SettingsPanel({
       </div>
 
       <div className="space-y-2">
-        <div className="px-1 text-xs ph-text-3">维护与备份</div>
+        <div className="px-1 text-xs ph-text-3">{t('维护与备份')}</div>
         <Group>
           <Row
-            label="立即清理过期采样数据"
-            description={`按当前 ${retentionDays} 天保留策略清理过期指标、拨测记录与失效会话，并截断 WAL 回收空间`}
+            label={t('立即清理过期采样数据')}
+            description={tf('按当前 {0} 天保留策略清理过期指标、拨测记录与失效会话，并截断 WAL 回收空间', retentionDays)}
           >
             <Button
               type="button"
@@ -521,28 +574,204 @@ export function SettingsPanel({
               onClick={() => void handlePrune()}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              立即清理
+              {t('立即清理')}
             </Button>
           </Row>
 
           <Row
-            label="导出配置与节点备份（JSON）"
-            description="导出系统设置、节点清单（含流量配额与账单）及拨测目标，自动剔除 Agent 密钥与登录凭证"
+            label={t('导出配置与节点备份（JSON）')}
+            description={t('导出系统设置、节点清单（含流量配额与账单）及拨测目标，自动剔除 Agent 密钥与登录凭证')}
           >
             <Button
               type="button"
-              variant="primary"
+              variant="outline"
               size="sm"
               onClick={() => {
                 window.location.href = '/api/admin/system/export'
               }}
             >
               <Download className="w-3.5 h-3.5" />
-              下载 JSON
+              {t('下载 JSON')}
             </Button>
+          </Row>
+
+          <Row
+            label={t('自动备份')}
+            description={
+              <span>
+                {tf('每 {0} 小时自动备份 SQLite 到 {1}，保留最近 {2} 份', backupsInfo?.interval_hours ?? 24, backupsInfo?.directory ?? 'pharos-data/backups', backupsInfo?.keep_count ?? 7)}
+              </span>
+            }
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" loading={creatingBackup} onClick={() => void handleCreateBackup()}>
+                <DatabaseBackup className="w-3.5 h-3.5" />
+                {t('立即创建备份')}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  window.location.href = '/api/admin/system/backup'
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t('下载 SQLite 备份')}
+              </Button>
+            </div>
+          </Row>
+
+          <Row
+            label={t('从备份恢复数据库')}
+            description={t('上传 .db 备份会覆盖当前全部数据（自动保留 .pre-restore 副本），确定继续吗？')}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--ok-r-2)] border ph-border text-xs ph-text-2 hover:bg-[var(--ok-hover)] cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                {t('选择数据库文件')}
+                <input
+                  type="file"
+                  accept=".db,.sqlite,application/octet-stream"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null
+                    setRestoreFile(f)
+                    if (f) setConfirmRestore(true)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+              {restoreFile && <span className="text-[11px] ph-text-3 max-w-44 truncate">{restoreFile.name}</span>}
+            </div>
           </Row>
         </Group>
       </div>
+
+      {backupsInfo && backupsInfo.backups.length > 0 && (
+        <div className="space-y-2">
+          <div className="px-1 text-xs ph-text-3">{t('最近备份')}</div>
+          <Group>
+            {backupsInfo.backups.slice(0, 5).map((b: BackupInfo) => (
+              <Row
+                key={b.name}
+                label={<span className="tabular">{b.name}</span>}
+                description={new Date(b.created_at * 1000).toLocaleString()}
+              >
+                <span className="text-xs ph-text-2 tabular">{formatBytes(b.size_bytes)}</span>
+              </Row>
+            ))}
+          </Group>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <div className="px-1 text-xs ph-text-3">{t('数据导出')}</div>
+        <Group>
+          <Row
+            label={t('导出节点与账单 CSV')}
+            description={t('导出节点实时指标、流量与账单为 CSV 表格')}
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                window.location.href = '/api/admin/system/export/csv?type=nodes'
+              }}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              {t('导出 CSV')}
+            </Button>
+          </Row>
+
+          <Row
+            label={t('导出指标 CSV')}
+            description={t('导出节点指标历史为 CSV')}
+            controlWidth={320}
+            stack="auto"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-36">
+                <Select
+                  size="sm"
+                  value={exportNodeId}
+                  onChange={(v) => setExportNodeId(String(v))}
+                  disabled={exportNodes.length === 0}
+                  aria-label={t('节点')}
+                  options={
+                    exportNodes.length === 0
+                      ? [{ value: '', label: t('暂无数据') }]
+                      : exportNodes.map((n) => ({ value: n.id, label: n.name }))
+                  }
+                />
+              </div>
+              <div className="min-w-28">
+                <Select
+                  size="sm"
+                  value={exportRange}
+                  onChange={(v) => setExportRange(String(v))}
+                  aria-label={t('时间范围')}
+                  options={[
+                    { value: '1h', label: t('1 小时') },
+                    { value: '6h', label: t('6 小时') },
+                    { value: '24h', label: t('24 小时') },
+                    { value: '7d', label: t('7 天') },
+                    { value: '30d', label: t('30 天') },
+                  ]}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!exportNodeId}
+                onClick={() => {
+                  window.location.href = `/api/admin/system/export/csv?type=metrics&node_id=${encodeURIComponent(exportNodeId)}&range=${exportRange}`
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                {t('导出 CSV')}
+              </Button>
+            </div>
+          </Row>
+        </Group>
+      </div>
+
+      <div className="space-y-2">
+        <div className="px-1 text-xs ph-text-3">{t('Prometheus 指标')}</div>
+        <Group>
+          <Row
+            label={t('Prometheus 抓取地址')}
+            description={tf(
+              '将 {0}/metrics 配置为 Prometheus 抓取目标（公开只读访问开启时无需额外认证，否则需管理员会话或 MCP Token）',
+              resolvedOrigin,
+            )}
+          >
+            <Code>{`${resolvedOrigin}/metrics`}</Code>
+          </Row>
+        </Group>
+      </div>
+
+      <ConfirmModal
+        open={confirmRestore}
+        title={t('从备份恢复数据库')}
+        description={
+          restoreFile
+            ? tf('确认使用「{0}」覆盖当前全部数据吗？恢复后 Agent 需要重新连接。', restoreFile.name)
+            : ''
+        }
+        confirmText={t('确认恢复')}
+        danger
+        loading={restoring}
+        onConfirm={() => void handleRestore()}
+        onClose={() => {
+          if (!restoring) {
+            setConfirmRestore(false)
+            setRestoreFile(null)
+          }
+        }}
+      />
     </div>
   )
 
@@ -552,9 +781,9 @@ export function SettingsPanel({
       value={section}
       onChange={(v) => onSectionChange(v as SettingsSection)}
       items={[
-        { value: 'general', label: '常规设置', content: generalContent },
-        { value: 'security', label: '账号安全', content: securityContent },
-        { value: 'storage', label: '存储维护', content: storageContent },
+        { value: 'general', label: t('常规设置'), content: generalContent },
+        { value: 'security', label: t('账号安全'), content: securityContent },
+        { value: 'storage', label: t('存储维护'), content: storageContent },
       ]}
     />
   )

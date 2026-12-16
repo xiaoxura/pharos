@@ -9,6 +9,7 @@ import {
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useOink } from 'oink-ui'
+import { useI18n } from '../i18n'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
@@ -61,6 +62,7 @@ export function MetricChart({
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
   const { resolvedTheme } = useOink()
+  const { t } = useI18n()
   const isDark = resolvedTheme === 'dark'
 
   useEffect(() => {
@@ -203,7 +205,7 @@ export function MetricChart({
         />
         {labels.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center text-xs ph-text-3">
-            暂无历史数据，等待探针上报...
+            {t('暂无历史数据，等待探针上报...')}
           </div>
         )}
       </div>

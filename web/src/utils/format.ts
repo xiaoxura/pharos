@@ -46,7 +46,7 @@ export function barTone(percent?: number): string {
 export function formatChartTime(tsSec: number, range: string): string {
   const d = new Date(tsSec * 1000)
   const pad = (n: number) => String(n).padStart(2, '0')
-  if (range === '7d') {
+  if (range === '7d' || range === '30d' || range === 'custom') {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
