@@ -719,16 +719,41 @@ func mcpToolCatalog() []mcpToolDef {
 			adminOnly:   true,
 		},
 		{
-			Name:        "create_probe",
-			Description: "Create a new network latency/loss probe target (TCPing host:port or HTTP URL) and immediately push it to all online agents.",
+			Name:        "list_alerts",
+			Description: "List currently firing alerts and recent alert history (offline, CPU/mem/disk/temp, traffic, billing expiry, probe loss, TLS cert expiry).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name":         map[string]any{"type": "string", "description": "Probe display name, e.g. Cloudflare or CT-SH"},
-					"type":         map[string]any{"type": "string", "enum": []string{"tcp", "http"}, "description": "Probe protocol type"},
-					"target":       map[string]any{"type": "string", "description": "host:port for tcp (e.g. 1.1.1.1:443) or full http(s):// URL for http"},
-					"interval_sec": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "description": "Probe interval in seconds (default: 60)"},
-					"enabled":      map[string]any{"type": "boolean", "description": "Whether the probe is enabled (default: true)"},
+					"status": map[string]any{"type": "string", "enum": []string{"all", "firing", "resolved"}, "description": "Filter alert history by status (default: all)"},
+					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum history records to return (default: 50)"},
+				},
+			},
+			Annotations: readAnn,
+		},
+		{
+			Name:        "list_incidents",
+			Description: "List status page incidents, notices, and maintenance windows (maintenance windows pause alert evaluation).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"include_inactive": map[string]any{"type": "boolean", "description": "Include inactive or scheduled/ended items (default: true)"},
+				},
+			},
+			Annotations: readAnn,
+		},
+		{
+			Name:        "create_probe",
+			Description: "Create a new network probe target (tcp, http, icmp, dns, or tls) and immediately push it to all online agents.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":          map[string]any{"type": "string", "description": "Probe display name, e.g. Cloudflare or TLS Check"},
+					"type":          map[string]any{"type": "string", "enum": []string{"tcp", "http", "icmp", "dns", "tls"}, "description": "Probe protocol type"},
+					"target":        map[string]any{"type": "string", "description": "host:port for tcp/tls, URL for http, host/IP for icmp, host[@dns] for dns"},
+					"interval_sec":  map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "description": "Probe interval in seconds (default: 60)"},
+					"enabled":       map[string]any{"type": "boolean", "description": "Whether the probe is enabled (default: true)"},
+					"expect_status": map[string]any{"type": "integer", "minimum": 0, "maximum": 599, "description": "HTTP only: expected status code (0 accepts <400)"},
+					"keyword":       map[string]any{"type": "string", "description": "HTTP only: optional keyword required in response body"},
 				},
 				"required": []string{"name", "type", "target"},
 			},
@@ -741,12 +766,14 @@ func mcpToolCatalog() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"probe_id":     map[string]any{"type": "string", "description": "Probe target ID"},
-					"name":         map[string]any{"type": "string"},
-					"type":         map[string]any{"type": "string", "enum": []string{"tcp", "http"}},
-					"target":       map[string]any{"type": "string"},
-					"interval_sec": map[string]any{"type": "integer", "minimum": 10, "maximum": 3600},
-					"enabled":      map[string]any{"type": "boolean"},
+					"probe_id":      map[string]any{"type": "string", "description": "Probe target ID"},
+					"name":          map[string]any{"type": "string"},
+					"type":          map[string]any{"type": "string", "enum": []string{"tcp", "http", "icmp", "dns", "tls"}},
+					"target":        map[string]any{"type": "string"},
+					"interval_sec":  map[string]any{"type": "integer", "minimum": 10, "maximum": 3600},
+					"enabled":       map[string]any{"type": "boolean"},
+					"expect_status": map[string]any{"type": "integer", "minimum": 0, "maximum": 599},
+					"keyword":       map[string]any{"type": "string"},
 				},
 				"required": []string{"probe_id"},
 			},
@@ -762,6 +789,58 @@ func mcpToolCatalog() []mcpToolDef {
 					"probe_id": map[string]any{"type": "string", "description": "Probe target ID"},
 				},
 				"required": []string{"probe_id"},
+			},
+			Annotations: deleteAnn,
+			adminOnly:   true,
+		},
+		{
+			Name:        "create_incident",
+			Description: "Create a status page notice, incident, or maintenance window. Active maintenance windows pause all alert evaluation and notifications.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":     map[string]any{"type": "string", "description": "Short title (1-120 chars)"},
+					"message":   map[string]any{"type": "string", "description": "Detailed message"},
+					"kind":      map[string]any{"type": "string", "enum": []string{"notice", "incident", "maintenance"}, "description": "Item kind (default: notice)"},
+					"level":     map[string]any{"type": "string", "enum": []string{"info", "warning", "critical"}, "description": "Severity level (default: info)"},
+					"starts_at": map[string]any{"type": "integer", "description": "Unix seconds when effective (0 = now)"},
+					"ends_at":   map[string]any{"type": "integer", "description": "Unix seconds when ending (0 = open-ended)"},
+					"active":    map[string]any{"type": "boolean", "description": "Whether enabled (default: true)"},
+				},
+				"required": []string{"title"},
+			},
+			Annotations: writeAnn,
+			adminOnly:   true,
+		},
+		{
+			Name:        "update_incident",
+			Description: "Update or end an existing incident, notice, or maintenance window (partial update).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"incident_id": map[string]any{"type": "string", "description": "Incident ID"},
+					"title":       map[string]any{"type": "string"},
+					"message":     map[string]any{"type": "string"},
+					"kind":        map[string]any{"type": "string", "enum": []string{"notice", "incident", "maintenance"}},
+					"level":       map[string]any{"type": "string", "enum": []string{"info", "warning", "critical"}},
+					"starts_at":   map[string]any{"type": "integer"},
+					"ends_at":     map[string]any{"type": "integer"},
+					"active":      map[string]any{"type": "boolean"},
+				},
+				"required": []string{"incident_id"},
+			},
+			Annotations: updateAnn,
+			adminOnly:   true,
+		},
+		{
+			Name:        "delete_incident",
+			Description: "Delete an incident, notice, or maintenance window by ID.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"incident_id": map[string]any{"type": "string", "description": "Incident ID"},
+				},
+				"required": []string{"incident_id"},
 			},
 			Annotations: deleteAnn,
 			adminOnly:   true,
@@ -825,6 +904,10 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		out, err = s.mcpListProbes(ctx)
 	case "get_settings":
 		out, err = s.mcpGetSettings(ctx)
+	case "list_alerts":
+		out, err = s.mcpListAlerts(ctx, rawArgs)
+	case "list_incidents":
+		out, err = s.mcpListIncidents(ctx, rawArgs)
 	case "create_node":
 		out, err = s.mcpCreateNode(ctx, rawArgs, baseURL)
 	case "update_node":
@@ -841,6 +924,12 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		out, err = s.mcpUpdateProbe(ctx, rawArgs)
 	case "delete_probe":
 		out, err = s.mcpDeleteProbe(ctx, rawArgs)
+	case "create_incident":
+		out, err = s.mcpCreateIncident(ctx, rawArgs)
+	case "update_incident":
+		out, err = s.mcpUpdateIncident(ctx, rawArgs)
+	case "delete_incident":
+		out, err = s.mcpDeleteIncident(ctx, rawArgs)
 	case "update_settings":
 		out, err = s.mcpUpdateSettings(ctx, rawArgs)
 	default:
@@ -1933,4 +2022,155 @@ func (s *Server) mcpUpdateSettings(ctx context.Context, rawArgs json.RawMessage)
 	}
 	s.hub.SetOfflineThreshold(updated.OfflineThresholdSec)
 	return updated.SanitizedCopy(), nil
+}
+
+func (s *Server) mcpListAlerts(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Status string `json:"status"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	if args.Limit <= 0 {
+		args.Limit = 50
+	}
+	active, err := s.store.ListActiveAlerts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	history, err := s.store.ListAlerts(ctx, args.Limit)
+	if err != nil {
+		return nil, err
+	}
+	status := strings.ToLower(strings.TrimSpace(args.Status))
+	if status == store.AlertStatusFiring || status == store.AlertStatusResolved {
+		filtered := make([]model.AlertEvent, 0, len(history))
+		for _, a := range history {
+			if a.Status == status {
+				filtered = append(filtered, a)
+			}
+		}
+		history = filtered
+	}
+	return map[string]any{
+		"active_count": len(active),
+		"active":       active,
+		"history":      history,
+	}, nil
+}
+
+func (s *Server) mcpListIncidents(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		IncludeInactive *bool `json:"include_inactive"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	includeInactive := true
+	if args.IncludeInactive != nil {
+		includeInactive = *args.IncludeInactive
+	}
+	now := time.Now().Unix()
+	list, err := s.store.ListIncidents(ctx, includeInactive, now)
+	if err != nil {
+		return nil, err
+	}
+	maint, _ := s.store.ActiveMaintenanceAt(ctx, now)
+	return map[string]any{
+		"under_maintenance": maint,
+		"count":             len(list),
+		"incidents":         list,
+	}, nil
+}
+
+func (s *Server) mcpCreateIncident(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Title    string `json:"title"`
+		Message  string `json:"message"`
+		Kind     string `json:"kind"`
+		Level    string `json:"level"`
+		StartsAt int64  `json:"starts_at"`
+		EndsAt   int64  `json:"ends_at"`
+		Active   *bool  `json:"active"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	active := true
+	if args.Active != nil {
+		active = *args.Active
+	}
+	return s.store.CreateIncident(ctx, model.Incident{
+		Title:    args.Title,
+		Message:  args.Message,
+		Kind:     args.Kind,
+		Level:    args.Level,
+		StartsAt: args.StartsAt,
+		EndsAt:   args.EndsAt,
+		Active:   active,
+	})
+}
+
+func (s *Server) mcpUpdateIncident(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		IncidentID string  `json:"incident_id"`
+		Title      *string `json:"title"`
+		Message    *string `json:"message"`
+		Kind       *string `json:"kind"`
+		Level      *string `json:"level"`
+		StartsAt   *int64  `json:"starts_at"`
+		EndsAt     *int64  `json:"ends_at"`
+		Active     *bool   `json:"active"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	id := strings.TrimSpace(args.IncidentID)
+	if id == "" {
+		return nil, errors.New("incident_id is required")
+	}
+	cur, err := s.store.GetIncident(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if args.Title != nil {
+		cur.Title = *args.Title
+	}
+	if args.Message != nil {
+		cur.Message = *args.Message
+	}
+	if args.Kind != nil {
+		cur.Kind = *args.Kind
+	}
+	if args.Level != nil {
+		cur.Level = *args.Level
+	}
+	if args.StartsAt != nil {
+		cur.StartsAt = *args.StartsAt
+	}
+	if args.EndsAt != nil {
+		cur.EndsAt = *args.EndsAt
+	}
+	if args.Active != nil {
+		cur.Active = *args.Active
+	}
+	return s.store.UpdateIncident(ctx, cur)
+}
+
+func (s *Server) mcpDeleteIncident(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		IncidentID string `json:"incident_id"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	id := strings.TrimSpace(args.IncidentID)
+	if id == "" {
+		return nil, errors.New("incident_id is required")
+	}
+	if err := s.store.DeleteIncident(ctx, id); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true, "incident_id": id}, nil
 }

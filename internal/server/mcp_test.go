@@ -250,3 +250,93 @@ func TestMCPScopeEnforcementAndCRUD(t *testing.T) {
 		t.Fatalf("expected delete_node with confirm=true to succeed, got %s", rec.Body.String())
 	}
 }
+
+func TestMCPAlertsAndIncidentsTools(t *testing.T) {
+	srv, st, readTok, adminTok := setupMCPTestServer(t)
+	ctx := context.Background()
+
+	node, err := st.CreateNode(ctx, store.NodeUpsertInput{Name: "ops-node"})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	_, _ = st.CreateAlert(ctx, model.AlertEvent{
+		NodeID: node.ID, NodeName: node.Name, Kind: "cpu", Severity: "warning",
+		Title: "CPU high", Message: "92%",
+	})
+
+	// Read token can list alerts and incidents, but cannot create incidents.
+	rec := doMCP(t, srv, readTok, map[string]any{
+		"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+		"params": map[string]any{"name": "list_alerts", "arguments": map[string]any{"status": "firing"}},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "CPU high") {
+		t.Fatalf("list_alerts failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doMCP(t, srv, readTok, map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{"name": "create_incident", "arguments": map[string]any{"title": "Nope"}},
+	})
+	if !strings.Contains(rec.Body.String(), "Permission denied") {
+		t.Fatalf("read token should not be allowed to call create_incident: %s", rec.Body.String())
+	}
+
+	// Admin token creates a maintenance window, lists it, updates it, and deletes it.
+	rec = doMCP(t, srv, adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+		"params": map[string]any{
+			"name": "create_incident",
+			"arguments": map[string]any{
+				"title": "Kernel upgrade", "kind": "maintenance", "level": "warning", "active": true,
+			},
+		},
+	})
+	var callResp struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &callResp); err != nil || callResp.Result.IsError {
+		t.Fatalf("create_incident failed: %s", rec.Body.String())
+	}
+	var createdInc model.Incident
+	if err := json.Unmarshal([]byte(callResp.Result.Content[0].Text), &createdInc); err != nil || createdInc.ID == "" {
+		t.Fatalf("decode created incident: %v %s", err, callResp.Result.Content[0].Text)
+	}
+
+	rec = doMCP(t, srv, readTok, map[string]any{
+		"jsonrpc": "2.0", "id": 13, "method": "tools/call",
+		"params": map[string]any{"name": "list_incidents", "arguments": map[string]any{}},
+	})
+	if err := json.Unmarshal(rec.Body.Bytes(), &callResp); err != nil || callResp.Result.IsError {
+		t.Fatalf("list_incidents failed: %s", rec.Body.String())
+	}
+	if !strings.Contains(callResp.Result.Content[0].Text, "Kernel upgrade") || !strings.Contains(callResp.Result.Content[0].Text, `"under_maintenance": true`) {
+		t.Fatalf("list_incidents unexpected: %s", callResp.Result.Content[0].Text)
+	}
+
+	rec = doMCP(t, srv, adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "update_incident",
+			"arguments": map[string]any{"incident_id": createdInc.ID, "active": false},
+		},
+	})
+	if err := json.Unmarshal(rec.Body.Bytes(), &callResp); err != nil || callResp.Result.IsError {
+		t.Fatalf("update_incident failed: %s", rec.Body.String())
+	}
+
+	rec = doMCP(t, srv, adminTok, map[string]any{
+		"jsonrpc": "2.0", "id": 15, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "delete_incident",
+			"arguments": map[string]any{"incident_id": createdInc.ID},
+		},
+	})
+	if err := json.Unmarshal(rec.Body.Bytes(), &callResp); err != nil || callResp.Result.IsError {
+		t.Fatalf("delete_incident failed: %s", rec.Body.String())
+	}
+}
