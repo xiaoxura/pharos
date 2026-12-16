@@ -24,13 +24,20 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: Build release binaries
         run: |
           make release VERSION="${GITHUB_REF_NAME#v}" COMMIT="${GITHUB_SHA::7}"
           cp scripts/install-agent.sh bin/install-agent.sh
-          cd bin && sha256sum pharos-linux-* pharos-agent-linux-* > checksums.txt
+          cd bin && sha256sum \
+            pharos-linux-amd64 \
+            pharos-linux-arm64 \
+            pharos-agent-linux-amd64 \
+            pharos-agent-linux-arm64 \
+            pharos-agent-darwin-amd64 \
+            pharos-agent-darwin-arm64 \
+            pharos-agent-windows-amd64.exe > checksums.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -41,5 +48,8 @@ jobs:
             bin/pharos-linux-arm64
             bin/pharos-agent-linux-amd64
             bin/pharos-agent-linux-arm64
+            bin/pharos-agent-darwin-amd64
+            bin/pharos-agent-darwin-arm64
+            bin/pharos-agent-windows-amd64.exe
             bin/install-agent.sh
             bin/checksums.txt
