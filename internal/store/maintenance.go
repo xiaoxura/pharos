@@ -44,8 +44,10 @@ func (s *Store) UpdateAdminAccount(ctx context.Context, userID int64, currentPas
 		return "", 0, errors.New("新密码至少需要 6 位")
 	}
 
+	s.dbMu.RLock()
 	var curUsername, curHash string
 	err := s.db.QueryRowContext(ctx, `SELECT username, password_hash FROM users WHERE id = ?`, userID).Scan(&curUsername, &curHash)
+	s.dbMu.RUnlock()
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, ErrNotFound
 	}
@@ -69,6 +71,8 @@ func (s *Store) UpdateAdminAccount(ctx context.Context, userID int64, currentPas
 		finalHash = string(h)
 	}
 
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", 0, err
@@ -104,6 +108,8 @@ func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keepSessi
 	if keepSessionToken != "" {
 		keepHash = hashSessionToken(keepSessionToken)
 	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token != ?`, userID, keepHash)
 	if err != nil {
 		return 0, err
@@ -113,6 +119,8 @@ func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keepSessi
 }
 
 func (s *Store) GetSystemStats(ctx context.Context, userID int64) (SystemStats, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	var st SystemStats
 	var pageCount, pageSize int64
 	_ = s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pageCount)
@@ -135,13 +143,16 @@ func (s *Store) PruneExpiredData(ctx context.Context, retentionDays int) (PruneR
 	cutoff := time.Now().AddDate(0, 0, -retentionDays).Unix()
 	var rep PruneReport
 
-	mDel, err := s.PruneOldMetrics(ctx, cutoff)
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+
+	mDel, err := s.pruneOldMetricsLocked(ctx, cutoff)
 	if err != nil {
 		return rep, err
 	}
 	rep.MetricsDeleted = mDel
 
-	pDel, err := s.PruneOldProbeResults(ctx, cutoff)
+	pDel, err := s.pruneOldProbeResultsLocked(ctx, cutoff)
 	if err != nil {
 		return rep, err
 	}

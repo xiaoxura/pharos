@@ -46,6 +46,8 @@ func (s *Store) CreateMCPToken(ctx context.Context, name, scope string) (model.M
 	hash := hashMCPToken(rawToken)
 	now := time.Now().Unix()
 
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO mcp_tokens (id, name, token_hash, prefix, scope, last_used_at, created_at)
 VALUES (?, ?, ?, ?, ?, 0, ?)`,
@@ -68,6 +70,8 @@ VALUES (?, ?, ?, ?, ?, 0, ?)`,
 }
 
 func (s *Store) ListMCPTokens(ctx context.Context) ([]model.MCPToken, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, prefix, scope, last_used_at, created_at
 FROM mcp_tokens
@@ -95,6 +99,8 @@ ORDER BY created_at DESC, id ASC`)
 }
 
 func (s *Store) DeleteMCPToken(ctx context.Context, id string) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM mcp_tokens WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -113,6 +119,8 @@ func (s *Store) VerifyMCPToken(ctx context.Context, rawToken string) (model.MCPT
 	}
 	hash := hashMCPToken(rawToken)
 
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	var t model.MCPToken
 	var lastUsed, created int64
 	err := s.db.QueryRowContext(ctx, `

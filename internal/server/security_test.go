@@ -94,7 +94,7 @@ func TestSecurityHardening(t *testing.T) {
 	}
 
 	// 6. Probe validation blocks file:// and whitespace.
-	if _, err := st.CreateProbeTarget(ctx, "BadFile", model.ProbeTypeHTTP, "file:///etc/passwd", 60, true); err == nil {
+	if _, err := st.CreateProbeTarget(ctx, "BadFile", model.ProbeTypeHTTP, "file:///etc/passwd", 60, true, 0, ""); err == nil {
 		t.Fatalf("expected file:// probe target to be rejected")
 	}
 

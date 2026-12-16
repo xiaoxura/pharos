@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -41,6 +42,8 @@ type Server struct {
 	staticFS  fs.FS
 	agentsDir string
 	exeDir    string
+	backupDir string
+	backupMu  sync.Mutex
 	startedAt time.Time
 	authLimit *authRateLimiter
 	mux       *http.ServeMux
@@ -65,8 +68,14 @@ func (s *Server) SetAgentAssetDirs(agentsDir, exeDir string) {
 	s.exeDir = exeDir
 }
 
+func (s *Server) SetBackupDir(dir string) {
+	s.backupDir = dir
+}
+
 func (s *Server) StartBackground(ctx context.Context) {
 	go s.hub.StartJanitor(ctx)
+	go s.runAlertLoop(ctx)
+	go s.runBackupLoop(ctx)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -100,6 +109,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/nodes/{id}/metrics", s.handleNodeMetrics)
 	s.mux.HandleFunc("GET /api/nodes/{id}/probes", s.handleNodeProbes)
 	s.mux.HandleFunc("GET /api/stream", s.handleStream)
+	s.mux.HandleFunc("GET /api/incidents", s.handlePublicIncidents)
+
+	// Prometheus exposition (requires public_view, admin session or MCP token)
+	s.mux.HandleFunc("GET /metrics", s.handlePrometheus)
 
 	// Admin endpoints
 	s.mux.HandleFunc("GET /api/admin/nodes", s.requireAdmin(s.handleAdminListNodes))
@@ -118,6 +131,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/system/stats", s.requireAdmin(s.handleAdminSystemStats))
 	s.mux.HandleFunc("POST /api/admin/system/prune", s.requireAdmin(s.handleAdminSystemPrune))
 	s.mux.HandleFunc("GET /api/admin/system/export", s.requireAdmin(s.handleAdminSystemExport))
+	s.mux.HandleFunc("GET /api/admin/system/export/csv", s.requireAdmin(s.handleAdminExportCSV))
+	s.mux.HandleFunc("GET /api/admin/system/backups", s.requireAdmin(s.handleAdminListBackups))
+	s.mux.HandleFunc("POST /api/admin/system/backup", s.requireAdmin(s.handleAdminCreateBackup))
+	s.mux.HandleFunc("GET /api/admin/system/backup", s.requireAdmin(s.handleAdminDownloadBackup))
+	s.mux.HandleFunc("POST /api/admin/system/restore", s.requireAdmin(s.handleAdminRestoreBackup))
+	s.mux.HandleFunc("GET /api/admin/alerts/settings", s.requireAdmin(s.handleAdminGetAlertSettings))
+	s.mux.HandleFunc("PUT /api/admin/alerts/settings", s.requireAdmin(s.handleAdminUpdateAlertSettings))
+	s.mux.HandleFunc("GET /api/admin/alerts", s.requireAdmin(s.handleAdminListAlerts))
+	s.mux.HandleFunc("DELETE /api/admin/alerts/{id}", s.requireAdmin(s.handleAdminDeleteAlert))
+	s.mux.HandleFunc("POST /api/admin/alerts/test", s.requireAdmin(s.handleAdminTestAlert))
+	s.mux.HandleFunc("POST /api/admin/alerts/clear-resolved", s.requireAdmin(s.handleAdminClearResolvedAlerts))
+	s.mux.HandleFunc("GET /api/admin/incidents", s.requireAdmin(s.handleAdminListIncidents))
+	s.mux.HandleFunc("POST /api/admin/incidents", s.requireAdmin(s.handleAdminCreateIncident))
+	s.mux.HandleFunc("PUT /api/admin/incidents/{id}", s.requireAdmin(s.handleAdminUpdateIncident))
+	s.mux.HandleFunc("DELETE /api/admin/incidents/{id}", s.requireAdmin(s.handleAdminDeleteIncident))
 	s.mux.HandleFunc("GET /api/admin/mcp/tokens", s.requireAdmin(s.handleAdminListMCPTokens))
 	s.mux.HandleFunc("POST /api/admin/mcp/tokens", s.requireAdmin(s.handleAdminCreateMCPToken))
 	s.mux.HandleFunc("DELETE /api/admin/mcp/tokens/{id}", s.requireAdmin(s.handleAdminDeleteMCPToken))
@@ -428,27 +456,8 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rng := r.URL.Query().Get("range")
-	var duration time.Duration
-	var bucketSec int64
-	switch rng {
-	case "6h":
-		duration = 6 * time.Hour
-		bucketSec = 60
-	case "24h":
-		duration = 24 * time.Hour
-		bucketSec = 240
-	case "7d":
-		duration = 7 * 24 * time.Hour
-		bucketSec = 1800
-	default:
-		rng = "1h"
-		duration = 1 * time.Hour
-		bucketSec = 10
-	}
-
-	fromUnix := time.Now().Add(-duration).Unix()
-	points, err := s.store.QueryMetrics(r.Context(), id, fromUnix, bucketSec)
+	fromUnix, toUnix, rng, bucketSec := resolveTimeRange(r, false)
+	points, err := s.store.QueryMetricsBetween(r.Context(), id, fromUnix, toUnix, bucketSec)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query metrics")
 		return
@@ -474,27 +483,8 @@ func (s *Server) handleNodeProbes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rng := r.URL.Query().Get("range")
-	var duration time.Duration
-	var bucketSec int64
-	switch rng {
-	case "6h":
-		duration = 6 * time.Hour
-		bucketSec = 120
-	case "24h":
-		duration = 24 * time.Hour
-		bucketSec = 300
-	case "7d":
-		duration = 7 * 24 * time.Hour
-		bucketSec = 1800
-	default:
-		rng = "1h"
-		duration = 1 * time.Hour
-		bucketSec = 1
-	}
-
-	fromUnix := time.Now().Add(-duration).Unix()
-	series, err := s.store.QueryNodeProbes(r.Context(), id, fromUnix, bucketSec)
+	fromUnix, toUnix, rng, bucketSec := resolveTimeRange(r, true)
+	series, err := s.store.QueryNodeProbesRange(r.Context(), id, fromUnix, toUnix, bucketSec)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query probe results")
 		return
@@ -718,11 +708,13 @@ func (s *Server) handleAdminListProbes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string `json:"name"`
-		Type        string `json:"type"`
-		Target      string `json:"target"`
-		IntervalSec int    `json:"interval_sec"`
-		Enabled     *bool  `json:"enabled"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		Target       string `json:"target"`
+		IntervalSec  int    `json:"interval_sec"`
+		Enabled      *bool  `json:"enabled"`
+		ExpectStatus int    `json:"expect_status"`
+		Keyword      string `json:"keyword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
@@ -732,7 +724,7 @@ func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) 
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	p, err := s.store.CreateProbeTarget(r.Context(), req.Name, req.Type, req.Target, req.IntervalSec, enabled)
+	p, err := s.store.CreateProbeTarget(r.Context(), req.Name, req.Type, req.Target, req.IntervalSec, enabled, req.ExpectStatus, req.Keyword)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -744,17 +736,19 @@ func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminUpdateProbe(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name        string `json:"name"`
-		Type        string `json:"type"`
-		Target      string `json:"target"`
-		IntervalSec int    `json:"interval_sec"`
-		Enabled     bool   `json:"enabled"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		Target       string `json:"target"`
+		IntervalSec  int    `json:"interval_sec"`
+		Enabled      bool   `json:"enabled"`
+		ExpectStatus int    `json:"expect_status"`
+		Keyword      string `json:"keyword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
-	p, err := s.store.UpdateProbeTarget(r.Context(), id, req.Name, req.Type, req.Target, req.IntervalSec, req.Enabled)
+	p, err := s.store.UpdateProbeTarget(r.Context(), id, req.Name, req.Type, req.Target, req.IntervalSec, req.Enabled, req.ExpectStatus, req.Keyword)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "probe not found")
 		return
@@ -818,6 +812,17 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		OfflineThresholdSec: current.OfflineThresholdSec,
 		RetentionDays:       req.RetentionDays,
 		MCPEnabled:          current.MCPEnabled,
+		AlertEnabled:        current.AlertEnabled,
+		AlertCPU:            current.AlertCPU,
+		AlertMem:            current.AlertMem,
+		AlertDisk:           current.AlertDisk,
+		AlertTemp:           current.AlertTemp,
+		AlertTraffic:        current.AlertTraffic,
+		AlertExpireDays:     current.AlertExpireDays,
+		AlertProbeLoss:      current.AlertProbeLoss,
+		NotifyWebhook:       current.NotifyWebhook,
+		NotifyTelegramToken: current.NotifyTelegramToken,
+		NotifyTelegramChat:  current.NotifyTelegramChat,
 	}
 	if req.SiteSubtitle != nil {
 		next.SiteSubtitle = *req.SiteSubtitle
@@ -840,7 +845,7 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	}
 	cfg, _ := s.store.GetSettings(r.Context())
 	s.hub.SetOfflineThreshold(cfg.OfflineThresholdSec)
-	writeJSON(w, http.StatusOK, cfg)
+	writeJSON(w, http.StatusOK, cfg.SanitizedCopy())
 }
 
 func (s *Server) currentSessionToken(r *http.Request) string {
@@ -967,7 +972,7 @@ func (s *Server) handleAdminSystemExport(w http.ResponseWriter, r *http.Request)
 	payload := map[string]any{
 		"exported_at": time.Now().UTC().Format(time.RFC3339),
 		"version":     version.Version,
-		"settings":    cfg,
+		"settings":    cfg.SanitizedCopy(),
 		"nodes":       nodes,
 		"probes":      probes,
 	}
@@ -1088,11 +1093,18 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resolveAgentBinary(name string) (string, bool) {
-	allowed := map[string]string{
-		"pharos-agent-linux-amd64": "amd64",
-		"pharos-agent-linux-arm64": "arm64",
+	type targetPlatform struct {
+		goos string
+		arch string
 	}
-	reqArch, ok := allowed[name]
+	allowed := map[string]targetPlatform{
+		"pharos-agent-linux-amd64":       {goos: "linux", arch: "amd64"},
+		"pharos-agent-linux-arm64":       {goos: "linux", arch: "arm64"},
+		"pharos-agent-darwin-amd64":      {goos: "darwin", arch: "amd64"},
+		"pharos-agent-darwin-arm64":      {goos: "darwin", arch: "arm64"},
+		"pharos-agent-windows-amd64.exe": {goos: "windows", arch: "amd64"},
+	}
+	reqTarget, ok := allowed[name]
 	if !ok {
 		return "", false
 	}
@@ -1103,8 +1115,12 @@ func (s *Server) resolveAgentBinary(name string) (string, bool) {
 	}
 	if s.exeDir != "" {
 		candidates = append(candidates, filepath.Join(s.exeDir, name))
-		if runtime.GOOS == "linux" && reqArch == runtime.GOARCH {
-			candidates = append(candidates, filepath.Join(s.exeDir, "pharos-agent"))
+		if reqTarget.goos == runtime.GOOS && reqTarget.arch == runtime.GOARCH {
+			localBin := "pharos-agent"
+			if runtime.GOOS == "windows" {
+				localBin += ".exe"
+			}
+			candidates = append(candidates, filepath.Join(s.exeDir, localBin))
 		}
 	}
 
@@ -1128,6 +1144,9 @@ func (s *Server) handleAgentLatest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := fmt.Sprintf("pharos-agent-%s-%s", goos, arch)
+	if goos == "windows" {
+		name += ".exe"
+	}
 	p, ok := s.resolveAgentBinary(name)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1201,6 +1220,8 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		if statErr == nil && !stat.IsDir() {
 			if strings.HasPrefix(cleanPath, "assets/") || strings.HasPrefix(cleanPath, "fonts/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if cleanPath == "index.html" || cleanPath == "sw.js" || cleanPath == "manifest.webmanifest" {
+				w.Header().Set("Cache-Control", "no-cache")
 			}
 			http.FileServer(http.FS(s.staticFS)).ServeHTTP(w, r)
 			return
@@ -1214,6 +1235,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(indexBytes)
 }

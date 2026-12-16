@@ -294,6 +294,29 @@ func (h *Hub) BroadcastProbes(ctx context.Context) {
 	}
 }
 
+// ResetRuntime closes all live agent connections and clears in-memory caches.
+// Used after a database restore so agents reconnect and re-authenticate.
+func (h *Hub) ResetRuntime(ctx context.Context) {
+	h.mu.Lock()
+	conns := make([]*liveAgent, 0, len(h.agents))
+	for _, la := range h.agents {
+		conns = append(conns, la)
+	}
+	h.agents = make(map[string]*liveAgent)
+	h.latest = make(map[string]*model.MetricSnapshot)
+	h.traffic = make(map[string]*store.TrafficState)
+	h.mu.Unlock()
+
+	if cfg, err := h.store.GetSettings(ctx); err == nil {
+		h.SetOfflineThreshold(cfg.OfflineThresholdSec)
+	}
+	for _, la := range conns {
+		if la.conn != nil {
+			_ = la.conn.Close(websocket.StatusPolicyViolation, "database restored")
+		}
+	}
+}
+
 func (h *Hub) DisconnectNode(nodeID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -311,11 +334,14 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 		return nil, err
 	}
 
-	now := time.Now()
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	uptimeMap, _ := h.store.GetUptime30dMap(ctx)
 
+	now := time.Now()
+	threshold := h.OfflineThreshold()
 	out := make([]model.NodeOverview, 0, len(nodes))
+	missingLatest := make([]int, 0)
+
+	h.mu.RLock()
 	for _, n := range nodes {
 		ov := model.NodeOverview{
 			ID:         n.ID,
@@ -328,13 +354,14 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 			HostInfo:   n.HostInfo,
 			Traffic:    n.Traffic,
 			Billing:    n.Billing,
+			Uptime30d:  uptimeMap[n.ID],
 			CreatedAt:  n.CreatedAt,
 		}
 		if ts, ok := h.traffic[n.ID]; ok {
 			ov.Traffic = ts.ToStats(now)
 		}
 		if la, ok := h.agents[n.ID]; ok {
-			ov.Online = now.Sub(la.lastSeen) <= h.OfflineThreshold()
+			ov.Online = now.Sub(la.lastSeen) <= threshold
 			t := la.lastSeen.UTC()
 			ov.LastSeenAt = &t
 			if la.hostInfo != nil {
@@ -342,24 +369,34 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 			}
 			if la.latest != nil {
 				snap := *la.latest
+				snap.Detail = nil // Detail is heavy; serve only via single-node BuildNodeOverview.
 				ov.Latest = &snap
 			}
 		} else if cached, ok := h.latest[n.ID]; ok {
 			snap := *cached
+			snap.Detail = nil
 			ov.Latest = &snap
 		}
 		if ov.Latest == nil {
-			if m, err := h.store.LatestMetric(ctx, n.ID); err == nil && m != nil {
-				ov.Latest = m
-			}
-		}
-		if ov.Region == "" && ov.HostInfo != nil && ov.HostInfo.GeoCountryCode != "" {
-			ov.Region = ov.HostInfo.GeoCountryCode
-		}
-		if !includePrivate {
-			redactOverview(&ov)
+			missingLatest = append(missingLatest, len(out))
 		}
 		out = append(out, ov)
+	}
+	h.mu.RUnlock()
+
+	for _, idx := range missingLatest {
+		if m, err := h.store.LatestMetric(ctx, out[idx].ID); err == nil && m != nil {
+			m.Detail = nil
+			out[idx].Latest = m
+		}
+	}
+	for i := range out {
+		if out[i].Region == "" && out[i].HostInfo != nil && out[i].HostInfo.GeoCountryCode != "" {
+			out[i].Region = out[i].HostInfo.GeoCountryCode
+		}
+		if !includePrivate {
+			redactOverview(&out[i])
+		}
 	}
 	return out, nil
 }
@@ -421,6 +458,7 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 	if ov.Region == "" && ov.HostInfo != nil && ov.HostInfo.GeoCountryCode != "" {
 		ov.Region = ov.HostInfo.GeoCountryCode
 	}
+	ov.Uptime30d = h.store.GetUptime30d(ctx, n.ID)
 	if !includePrivate {
 		redactOverview(&ov)
 	}
@@ -436,6 +474,11 @@ func redactOverview(ov *model.NodeOverview) {
 		cp.PublicIPv4 = ""
 		cp.PublicIPv6 = ""
 		ov.HostInfo = &cp
+	}
+	if ov.Latest != nil {
+		cp := *ov.Latest
+		cp.Detail = nil
+		ov.Latest = &cp
 	}
 }
 
@@ -471,15 +514,20 @@ func (h *Hub) LiveTraffic(nodeID string) (model.TrafficStats, bool) {
 	return ts.ToStats(time.Now()), true
 }
 
-// StartJanitor periodically cleans expired sessions and metrics older than retention_days.
+// StartJanitor periodically cleans expired sessions and metrics older than retention_days,
+// and records per-node daily availability buckets for SLA reporting.
 func (h *Hub) StartJanitor(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
+	availTicker := time.NewTicker(30 * time.Second)
+	defer availTicker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-availTicker.C:
+			h.recordAvailability(ctx)
 		case <-ticker.C:
 			_ = h.store.PruneExpiredSessions(ctx)
 			if cfg, err := h.store.GetSettings(ctx); err == nil {
@@ -488,7 +536,28 @@ func (h *Hub) StartJanitor(ctx context.Context) {
 					h.logger.Info("pruned expired metrics", "deleted", n, "retention_days", cfg.RetentionDays)
 				}
 				_, _ = h.store.PruneOldProbeResults(ctx, cutoff)
+				cutoffDay := time.Now().AddDate(0, 0, -400).Unix() / 86400
+				_, _ = h.store.PruneOldAvailability(ctx, cutoffDay)
 			}
 		}
 	}
+}
+
+func (h *Hub) recordAvailability(ctx context.Context) {
+	nodes, err := h.store.ListNodes(ctx, false)
+	if err != nil || len(nodes) == 0 {
+		return
+	}
+	now := time.Now()
+	h.mu.RLock()
+	online := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if la, ok := h.agents[n.ID]; ok && now.Sub(la.lastSeen) <= h.OfflineThreshold() {
+			online[n.ID] = true
+		} else {
+			online[n.ID] = false
+		}
+	}
+	h.mu.RUnlock()
+	_ = h.store.AddAvailability(ctx, now.Unix(), online, 30)
 }

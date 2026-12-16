@@ -1,0 +1,403 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/xiaoxura/pharos/internal/model"
+	"github.com/xiaoxura/pharos/internal/store"
+)
+
+type alertCondition struct {
+	Kind      string
+	Severity  string
+	Title     string
+	Message   string
+	Value     float64
+	Threshold float64
+}
+
+type notifyPayload struct {
+	Title     string  `json:"title"`
+	Message   string  `json:"message"`
+	Level     string  `json:"level"`
+	Event     string  `json:"event"` // firing | resolved | test
+	NodeID    string  `json:"node_id,omitempty"`
+	NodeName  string  `json:"node_name,omitempty"`
+	Kind      string  `json:"kind,omitempty"`
+	Value     float64 `json:"value,omitempty"`
+	Threshold float64 `json:"threshold,omitempty"`
+	Timestamp int64   `json:"ts"`
+}
+
+func (s *Server) runAlertLoop(ctx context.Context) {
+	// Initial short delay so agents settle after controller restart.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(8 * time.Second):
+	}
+	s.evaluateAlerts(ctx)
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.evaluateAlerts(ctx)
+		}
+	}
+}
+
+func (s *Server) evaluateAlerts(ctx context.Context) {
+	cfg, err := s.store.GetSettings(ctx)
+	if err != nil || !cfg.AlertEnabled {
+		return
+	}
+	now := time.Now()
+	if underMaintenance, err := s.store.ActiveMaintenanceAt(ctx, now.Unix()); err != nil || underMaintenance {
+		return
+	}
+	nodes, err := s.hub.BuildOverviews(ctx, true)
+	if err != nil {
+		return
+	}
+	nodeByID := make(map[string]model.NodeOverview, len(nodes))
+	for _, n := range nodes {
+		nodeByID[n.ID] = n
+	}
+
+	probeStats, _ := s.store.RecentProbeStats(ctx, now.Add(-10*time.Minute).Unix())
+	if cfg.AlertProbeLoss <= 0 {
+		probeStats = nil
+	}
+
+	active, err := s.store.ListActiveAlerts(ctx)
+	if err != nil {
+		return
+	}
+	activeByKey := make(map[string]model.AlertEvent, len(active))
+	for _, a := range active {
+		activeByKey[a.NodeID+"|"+a.Kind] = a
+	}
+
+	firing := make(map[string]alertCondition)
+	offlineNodes := make(map[string]bool)
+	for _, n := range nodes {
+		if !n.Online {
+			offlineNodes[n.ID] = true
+		}
+		base := n.Name
+		if base == "" {
+			base = n.ID
+		}
+		list := evaluateNodeConditions(cfg, n)
+		for _, st := range probeStats {
+			if st.NodeID != n.ID || st.Total < 2 {
+				continue
+			}
+			loss := float64(st.Fail) / float64(st.Total) * 100
+			if loss >= float64(cfg.AlertProbeLoss) {
+				list = append(list, alertCondition{
+					Kind:      "probe:" + st.TargetID,
+					Severity:  "warning",
+					Title:     fmt.Sprintf("拨测异常：%s / %s", base, st.TargetName),
+					Message:   fmt.Sprintf("近 10 分钟探测「%s」丢包率 %.1f%%（%d/%d 次失败，阈值 %d%%）", st.TargetName, loss, st.Fail, st.Total, cfg.AlertProbeLoss),
+					Value:     loss,
+					Threshold: float64(cfg.AlertProbeLoss),
+				})
+			}
+		}
+		for _, c := range list {
+			firing[n.ID+"|"+c.Kind] = c
+		}
+	}
+
+	// Resolve alerts whose condition is no longer firing.
+	for key, a := range activeByKey {
+		if _, still := firing[key]; still {
+			continue
+		}
+		// If the node was deleted, clean up orphaned alert silently without sending a false recovery.
+		if _, exists := nodeByID[a.NodeID]; !exists {
+			_ = s.store.DeleteAlert(ctx, a.ID)
+			continue
+		}
+		// When a node is offline, do not falsely resolve live metric alerts (cpu/mem/disk/temp).
+		if offlineNodes[a.NodeID] && isLiveMetricAlertKind(a.Kind) {
+			continue
+		}
+		if err := s.store.ResolveAlert(ctx, a.ID, now.Unix()); err != nil {
+			continue
+		}
+		a.Status = store.AlertStatusResolved
+		_ = s.sendAlertNotification(ctx, cfg, a, "resolved")
+	}
+
+	// Create alerts for new firing conditions, or escalate existing alerts when severity worsens.
+	for key, c := range firing {
+		if existing, exists := activeByKey[key]; exists {
+			if existing.Severity != c.Severity && c.Severity == "critical" {
+				if err := s.store.UpdateAlertDetails(ctx, existing.ID, c.Severity, c.Title, c.Message, c.Value, c.Threshold); err == nil {
+					existing.Severity = c.Severity
+					existing.Title = c.Title
+					existing.Message = c.Message
+					existing.Value = c.Value
+					existing.Threshold = c.Threshold
+					if s.sendAlertNotification(ctx, cfg, existing, "firing") {
+						_ = s.store.MarkAlertNotified(ctx, existing.ID, time.Now().Unix())
+					}
+				}
+			}
+			continue
+		}
+		nodeID, _, _ := strings.Cut(key, "|")
+		nodeName := nodeByID[nodeID].Name
+		ev, err := s.store.CreateAlert(ctx, model.AlertEvent{
+			NodeID:    nodeID,
+			NodeName:  nodeName,
+			Kind:      c.Kind,
+			Severity:  c.Severity,
+			Title:     c.Title,
+			Message:   c.Message,
+			Value:     c.Value,
+			Threshold: c.Threshold,
+			StartedAt: now.Unix(),
+		})
+		if err != nil {
+			continue
+		}
+		if s.sendAlertNotification(ctx, cfg, ev, "firing") {
+			_ = s.store.MarkAlertNotified(ctx, ev.ID, time.Now().Unix())
+		}
+	}
+}
+
+func isLiveMetricAlertKind(kind string) bool {
+	switch kind {
+	case "cpu", "mem", "disk", "temp":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatBytesHuman(b uint64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := uint64(unit), 0
+	for n := b / unit; n >= unit && exp < 4; n /= unit {
+		div *= unit
+		exp++
+	}
+	suffixes := []string{"KiB", "MiB", "GiB", "TiB", "PiB"}
+	return fmt.Sprintf("%.2f %s", float64(b)/float64(div), suffixes[exp])
+}
+
+func evaluateNodeConditions(cfg store.SiteSettings, n model.NodeOverview) []alertCondition {
+	var out []alertCondition
+	name := n.Name
+	if name == "" {
+		name = n.ID
+	}
+	if n.LastSeenAt != nil && !n.Online {
+		out = append(out, alertCondition{
+			Kind:      "offline",
+			Severity:  "critical",
+			Title:     "节点离线：" + name,
+			Message:   fmt.Sprintf("节点「%s」已离线，最后在线时间 %s", name, n.LastSeenAt.Local().Format("2006-01-02 15:04:05")),
+			Value:     0,
+			Threshold: 0,
+		})
+	}
+	if m := n.Latest; m != nil && n.Online {
+		if cfg.AlertCPU > 0 && m.CPUPercent >= float64(cfg.AlertCPU) {
+			out = append(out, alertCondition{
+				Kind: "cpu", Severity: "warning",
+				Title:   "CPU 使用率过高：" + name,
+				Message: fmt.Sprintf("节点「%s」CPU 使用率 %.1f%%，超过阈值 %d%%", name, m.CPUPercent, cfg.AlertCPU),
+				Value:   m.CPUPercent, Threshold: float64(cfg.AlertCPU),
+			})
+		}
+		if cfg.AlertMem > 0 && m.MemPercent >= float64(cfg.AlertMem) {
+			out = append(out, alertCondition{
+				Kind: "mem", Severity: "warning",
+				Title:   "内存使用率过高：" + name,
+				Message: fmt.Sprintf("节点「%s」内存使用率 %.1f%%，超过阈值 %d%%", name, m.MemPercent, cfg.AlertMem),
+				Value:   m.MemPercent, Threshold: float64(cfg.AlertMem),
+			})
+		}
+		if cfg.AlertDisk > 0 && m.DiskPercent >= float64(cfg.AlertDisk) {
+			out = append(out, alertCondition{
+				Kind: "disk", Severity: "warning",
+				Title:   "磁盘空间不足：" + name,
+				Message: fmt.Sprintf("节点「%s」磁盘使用率 %.1f%%，超过阈值 %d%%", name, m.DiskPercent, cfg.AlertDisk),
+				Value:   m.DiskPercent, Threshold: float64(cfg.AlertDisk),
+			})
+		}
+		if cfg.AlertTemp > 0 && m.Temperature >= float64(cfg.AlertTemp) {
+			out = append(out, alertCondition{
+				Kind: "temp", Severity: "warning",
+				Title:   "温度过高：" + name,
+				Message: fmt.Sprintf("节点「%s」温度 %.1f°C，超过阈值 %d°C", name, m.Temperature, cfg.AlertTemp),
+				Value:   m.Temperature, Threshold: float64(cfg.AlertTemp),
+			})
+		}
+	}
+	if cfg.AlertTraffic > 0 && n.Traffic.LimitBytes > 0 && n.Traffic.UsedPercent >= float64(cfg.AlertTraffic) {
+		out = append(out, alertCondition{
+			Kind: "traffic", Severity: "warning",
+			Title:   "流量接近上限：" + name,
+			Message: fmt.Sprintf("节点「%s」本周期流量已用 %.1f%%（%s / %s），超过阈值 %d%%", name, n.Traffic.UsedPercent, formatBytesHuman(n.Traffic.UsedTotal), formatBytesHuman(n.Traffic.LimitBytes), cfg.AlertTraffic),
+			Value:   n.Traffic.UsedPercent, Threshold: float64(cfg.AlertTraffic),
+		})
+	}
+	if cfg.AlertExpireDays > 0 && n.Billing.ExpiresAt > 0 {
+		diffSec := n.Billing.ExpiresAt - time.Now().Unix()
+		daysLeft := int64(math.Floor(float64(diffSec) / 86400.0))
+		if diffSec <= 0 {
+			out = append(out, alertCondition{
+				Kind:      "expire",
+				Severity:  "critical",
+				Title:     "节点已到期：" + name,
+				Message:   fmt.Sprintf("节点「%s」已于 %s 到期", name, time.Unix(n.Billing.ExpiresAt, 0).Format("2006-01-02")),
+				Value:     float64(daysLeft),
+				Threshold: float64(cfg.AlertExpireDays),
+			})
+		} else if daysLeft <= int64(cfg.AlertExpireDays) {
+			remDays := int64(math.Ceil(float64(diffSec) / 86400.0))
+			out = append(out, alertCondition{
+				Kind:      "expire",
+				Severity:  "warning",
+				Title:     "节点即将到期：" + name,
+				Message:   fmt.Sprintf("节点「%s」将在 %d 天内到期（%s）", name, remDays, time.Unix(n.Billing.ExpiresAt, 0).Format("2006-01-02")),
+				Value:     float64(remDays),
+				Threshold: float64(cfg.AlertExpireDays),
+			})
+		}
+	}
+	return out
+}
+
+func hasNotifyChannel(cfg store.SiteSettings) bool {
+	return cfg.NotifyWebhook != "" || (cfg.NotifyTelegramToken != "" && cfg.NotifyTelegramChat != "")
+}
+
+func (s *Server) sendAlertNotification(ctx context.Context, cfg store.SiteSettings, a model.AlertEvent, event string) bool {
+	if !hasNotifyChannel(cfg) {
+		return false
+	}
+	level := a.Severity
+	if event == "resolved" {
+		level = "info"
+	}
+	payload := notifyPayload{
+		Title:     a.Title,
+		Message:   a.Message,
+		Level:     level,
+		Event:     event,
+		NodeID:    a.NodeID,
+		NodeName:  a.NodeName,
+		Kind:      a.Kind,
+		Value:     a.Value,
+		Threshold: a.Threshold,
+		Timestamp: time.Now().Unix(),
+	}
+	if event == "resolved" {
+		payload.Title = "[已恢复] " + a.Title
+		payload.Message = "告警已恢复：" + a.Message
+	}
+	return s.deliverNotification(ctx, cfg, payload)
+}
+
+func (s *Server) deliverNotification(ctx context.Context, cfg store.SiteSettings, payload notifyPayload) bool {
+	ok := false
+	if cfg.NotifyWebhook != "" {
+		if err := postWebhook(ctx, cfg.NotifyWebhook, payload); err != nil {
+			s.logger.Warn("webhook notification failed", "err", err)
+		} else {
+			ok = true
+		}
+	}
+	if cfg.NotifyTelegramToken != "" && cfg.NotifyTelegramChat != "" {
+		if err := postTelegram(ctx, cfg.NotifyTelegramToken, cfg.NotifyTelegramChat, payload); err != nil {
+			s.logger.Warn("telegram notification failed", "err", err)
+		} else {
+			ok = true
+		}
+	}
+	return ok
+}
+
+func postWebhook(ctx context.Context, endpoint string, payload notifyPayload) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	nctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(nctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "pharos-alert")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 2048))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func postTelegram(ctx context.Context, token, chatID string, payload notifyPayload) error {
+	if !strings.Contains(token, ":") {
+		return errors.New("invalid telegram bot token")
+	}
+	form := url.Values{}
+	form.Set("chat_id", chatID)
+	text := fmt.Sprintf("%s\n%s", payload.Title, payload.Message)
+	if len([]rune(text)) > 3900 {
+		text = string([]rune(text)[:3900])
+	}
+	form.Set("text", text)
+	endpoint := "https://api.telegram.org/bot" + token + "/sendMessage"
+	nctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(nctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		// Unwrap *url.Error so the bot token embedded in endpoint is never leaked into logs.
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			return fmt.Errorf("telegram request failed: %w", ue.Err)
+		}
+		return errors.New("telegram request failed")
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("telegram returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
+}

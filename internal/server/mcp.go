@@ -74,9 +74,9 @@ type mcpResourceDef struct {
 }
 
 type mcpPromptDef struct {
-	Name        string           `json:"name"`
-	Description string           `json:"description"`
-	Arguments   []mcpPromptArg   `json:"arguments,omitempty"`
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Arguments   []mcpPromptArg `json:"arguments,omitempty"`
 }
 
 type mcpPromptArg struct {
@@ -1771,11 +1771,13 @@ func (s *Server) mcpRotateNodeToken(ctx context.Context, rawArgs json.RawMessage
 
 func (s *Server) mcpCreateProbe(ctx context.Context, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		Name        string `json:"name"`
-		Type        string `json:"type"`
-		Target      string `json:"target"`
-		IntervalSec int    `json:"interval_sec"`
-		Enabled     *bool  `json:"enabled"`
+		Name         string `json:"name"`
+		Type         string `json:"type"`
+		Target       string `json:"target"`
+		IntervalSec  int    `json:"interval_sec"`
+		Enabled      *bool  `json:"enabled"`
+		ExpectStatus int    `json:"expect_status"`
+		Keyword      string `json:"keyword"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -1787,7 +1789,7 @@ func (s *Server) mcpCreateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 	if args.IntervalSec <= 0 {
 		args.IntervalSec = 60
 	}
-	p, err := s.store.CreateProbeTarget(ctx, args.Name, args.Type, args.Target, args.IntervalSec, enabled)
+	p, err := s.store.CreateProbeTarget(ctx, args.Name, args.Type, args.Target, args.IntervalSec, enabled, args.ExpectStatus, args.Keyword)
 	if err != nil {
 		return nil, err
 	}
@@ -1797,12 +1799,14 @@ func (s *Server) mcpCreateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 
 func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		ProbeID     string  `json:"probe_id"`
-		Name        *string `json:"name"`
-		Type        *string `json:"type"`
-		Target      *string `json:"target"`
-		IntervalSec *int    `json:"interval_sec"`
-		Enabled     *bool   `json:"enabled"`
+		ProbeID      string  `json:"probe_id"`
+		Name         *string `json:"name"`
+		Type         *string `json:"type"`
+		Target       *string `json:"target"`
+		IntervalSec  *int    `json:"interval_sec"`
+		Enabled      *bool   `json:"enabled"`
+		ExpectStatus *int    `json:"expect_status"`
+		Keyword      *string `json:"keyword"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -1832,6 +1836,8 @@ func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 	target := existing.Target
 	interval := existing.IntervalSec
 	enabled := existing.Enabled
+	expectStatus := existing.ExpectStatus
+	keyword := existing.Keyword
 	if args.Name != nil {
 		name = *args.Name
 	}
@@ -1847,8 +1853,14 @@ func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 	if args.Enabled != nil {
 		enabled = *args.Enabled
 	}
+	if args.ExpectStatus != nil {
+		expectStatus = *args.ExpectStatus
+	}
+	if args.Keyword != nil {
+		keyword = *args.Keyword
+	}
 
-	updated, err := s.store.UpdateProbeTarget(ctx, id, name, typ, target, interval, enabled)
+	updated, err := s.store.UpdateProbeTarget(ctx, id, name, typ, target, interval, enabled, expectStatus, keyword)
 	if err != nil {
 		return nil, err
 	}
@@ -1920,5 +1932,5 @@ func (s *Server) mcpUpdateSettings(ctx context.Context, rawArgs json.RawMessage)
 		return nil, err
 	}
 	s.hub.SetOfflineThreshold(updated.OfflineThresholdSec)
-	return updated, nil
+	return updated.SanitizedCopy(), nil
 }

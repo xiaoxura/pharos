@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,11 +15,20 @@ import (
 )
 
 func normalizeProbeType(t string) string {
-	if strings.EqualFold(strings.TrimSpace(t), model.ProbeTypeHTTP) {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case model.ProbeTypeHTTP:
 		return model.ProbeTypeHTTP
+	case model.ProbeTypeICMP:
+		return model.ProbeTypeICMP
+	case model.ProbeTypeDNS:
+		return model.ProbeTypeDNS
+	case model.ProbeTypeTLS:
+		return model.ProbeTypeTLS
 	}
 	return model.ProbeTypeTCP
 }
+
+var validHostOrIPPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 
 func validateProbeInput(name, ptype, target string) error {
 	if name == "" || len([]rune(name)) > 80 {
@@ -41,6 +51,44 @@ func validateProbeInput(name, ptype, target string) error {
 		}
 		return nil
 	}
+	if ptype == model.ProbeTypeICMP {
+		if strings.Contains(target, "://") || strings.HasPrefix(target, "-") || !validHostOrIPPattern.MatchString(target) {
+			return errors.New("ICMP probe target must be a valid hostname or IP address")
+		}
+		return nil
+	}
+	if ptype == model.ProbeTypeDNS {
+		if strings.Contains(target, "://") {
+			return errors.New("DNS probe target must be a hostname (optionally host@dns-server)")
+		}
+		host := target
+		if h, server, ok := strings.Cut(target, "@"); ok {
+			host = h
+			if strings.TrimSpace(server) == "" {
+				return errors.New("DNS probe server after @ must not be empty")
+			}
+		}
+		if strings.TrimSpace(host) == "" {
+			return errors.New("DNS probe target host is required")
+		}
+		return nil
+	}
+	if ptype == model.ProbeTypeTLS {
+		host := target
+		if h, p, err := net.SplitHostPort(target); err == nil {
+			host = h
+			portNum, err := strconv.Atoi(p)
+			if err != nil || portNum < 1 || portNum > 65535 {
+				return errors.New("TLS probe port must be between 1 and 65535")
+			}
+		} else if strings.Contains(target, ":") && !strings.Contains(target, "]") && net.ParseIP(target) == nil {
+			return errors.New("TLS probe target must be host:port or host")
+		}
+		if strings.TrimSpace(host) == "" {
+			return errors.New("TLS probe target host is required")
+		}
+		return nil
+	}
 	if strings.Contains(target, ":") {
 		h, p, err := net.SplitHostPort(target)
 		if err != nil || strings.TrimSpace(h) == "" {
@@ -54,12 +102,19 @@ func validateProbeInput(name, ptype, target string) error {
 	return nil
 }
 
-func (s *Store) CreateProbeTarget(ctx context.Context, name, ptype, target string, intervalSec int, enabled bool) (model.ProbeTarget, error) {
+func (s *Store) CreateProbeTarget(ctx context.Context, name, ptype, target string, intervalSec int, enabled bool, expectStatus int, keyword string) (model.ProbeTarget, error) {
 	name = strings.TrimSpace(name)
 	target = strings.TrimSpace(target)
+	keyword = strings.TrimSpace(keyword)
 	ptype = normalizeProbeType(ptype)
 	if err := validateProbeInput(name, ptype, target); err != nil {
 		return model.ProbeTarget{}, err
+	}
+	if len([]rune(keyword)) > 200 {
+		return model.ProbeTarget{}, errors.New("probe keyword must be at most 200 characters")
+	}
+	if expectStatus != 0 && (expectStatus < 100 || expectStatus > 599) {
+		return model.ProbeTarget{}, errors.New("expected HTTP status must be between 100 and 599")
 	}
 	if intervalSec < 10 {
 		intervalSec = 60
@@ -77,31 +132,42 @@ func (s *Store) CreateProbeTarget(ctx context.Context, name, ptype, target strin
 		en = 1
 	}
 	ptype = normalizeProbeType(ptype)
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	_, err = s.db.ExecContext(ctx, `
-INSERT INTO probe_targets (id, name, type, target, interval_sec, enabled, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, name, ptype, target, intervalSec, en, now.Unix(),
+INSERT INTO probe_targets (id, name, type, target, interval_sec, enabled, expect_status, keyword, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, name, ptype, target, intervalSec, en, expectStatus, keyword, now.Unix(),
 	)
 	if err != nil {
 		return model.ProbeTarget{}, err
 	}
 	return model.ProbeTarget{
-		ID:          id,
-		Name:        name,
-		Type:        ptype,
-		Target:      target,
-		IntervalSec: intervalSec,
-		Enabled:     enabled,
-		CreatedAt:   now,
+		ID:           id,
+		Name:         name,
+		Type:         ptype,
+		Target:       target,
+		IntervalSec:  intervalSec,
+		Enabled:      enabled,
+		ExpectStatus: expectStatus,
+		Keyword:      keyword,
+		CreatedAt:    now,
 	}, nil
 }
 
-func (s *Store) UpdateProbeTarget(ctx context.Context, id, name, ptype, target string, intervalSec int, enabled bool) (model.ProbeTarget, error) {
+func (s *Store) UpdateProbeTarget(ctx context.Context, id, name, ptype, target string, intervalSec int, enabled bool, expectStatus int, keyword string) (model.ProbeTarget, error) {
 	name = strings.TrimSpace(name)
 	target = strings.TrimSpace(target)
+	keyword = strings.TrimSpace(keyword)
 	ptype = normalizeProbeType(ptype)
 	if err := validateProbeInput(name, ptype, target); err != nil {
 		return model.ProbeTarget{}, err
+	}
+	if len([]rune(keyword)) > 200 {
+		return model.ProbeTarget{}, errors.New("probe keyword must be at most 200 characters")
+	}
+	if expectStatus != 0 && (expectStatus < 100 || expectStatus > 599) {
+		return model.ProbeTarget{}, errors.New("expected HTTP status must be between 100 and 599")
 	}
 	if intervalSec < 10 {
 		intervalSec = 60
@@ -114,9 +180,11 @@ func (s *Store) UpdateProbeTarget(ctx context.Context, id, name, ptype, target s
 		en = 1
 	}
 	ptype = normalizeProbeType(ptype)
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	res, err := s.db.ExecContext(ctx, `
-UPDATE probe_targets SET name = ?, type = ?, target = ?, interval_sec = ?, enabled = ? WHERE id = ?`,
-		name, ptype, target, intervalSec, en, id,
+UPDATE probe_targets SET name = ?, type = ?, target = ?, interval_sec = ?, enabled = ?, expect_status = ?, keyword = ? WHERE id = ?`,
+		name, ptype, target, intervalSec, en, expectStatus, keyword, id,
 	)
 	if err != nil {
 		return model.ProbeTarget{}, err
@@ -124,10 +192,12 @@ UPDATE probe_targets SET name = ?, type = ?, target = ?, interval_sec = ?, enabl
 	if n, _ := res.RowsAffected(); n == 0 {
 		return model.ProbeTarget{}, ErrNotFound
 	}
-	return s.GetProbeTarget(ctx, id)
+	return s.getProbeTargetLocked(ctx, id)
 }
 
 func (s *Store) DeleteProbeTarget(ctx context.Context, id string) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM probe_targets WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -139,12 +209,18 @@ func (s *Store) DeleteProbeTarget(ctx context.Context, id string) error {
 }
 
 func (s *Store) GetProbeTarget(ctx context.Context, id string) (model.ProbeTarget, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.getProbeTargetLocked(ctx, id)
+}
+
+func (s *Store) getProbeTargetLocked(ctx context.Context, id string) (model.ProbeTarget, error) {
 	var p model.ProbeTarget
 	var en int
 	var created int64
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, type, target, interval_sec, enabled, created_at
-FROM probe_targets WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &created)
+SELECT id, name, type, target, interval_sec, enabled, expect_status, keyword, created_at
+FROM probe_targets WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &p.ExpectStatus, &p.Keyword, &created)
 	if err != nil {
 		return model.ProbeTarget{}, ErrNotFound
 	}
@@ -154,7 +230,13 @@ FROM probe_targets WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Type, &p.Target, &
 }
 
 func (s *Store) ListProbeTargets(ctx context.Context, onlyEnabled bool) ([]model.ProbeTarget, error) {
-	q := `SELECT id, name, type, target, interval_sec, enabled, created_at FROM probe_targets`
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.listProbeTargetsLocked(ctx, onlyEnabled)
+}
+
+func (s *Store) listProbeTargetsLocked(ctx context.Context, onlyEnabled bool) ([]model.ProbeTarget, error) {
+	q := `SELECT id, name, type, target, interval_sec, enabled, expect_status, keyword, created_at FROM probe_targets`
 	if onlyEnabled {
 		q += ` WHERE enabled = 1`
 	}
@@ -171,7 +253,7 @@ func (s *Store) ListProbeTargets(ctx context.Context, onlyEnabled bool) ([]model
 		var p model.ProbeTarget
 		var en int
 		var created int64
-		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &created); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &p.ExpectStatus, &p.Keyword, &created); err != nil {
 			return nil, err
 		}
 		p.Enabled = en == 1
@@ -185,6 +267,8 @@ func (s *Store) InsertProbeResults(ctx context.Context, nodeID string, results [
 	if len(results) == 0 {
 		return nil
 	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -192,8 +276,8 @@ func (s *Store) InsertProbeResults(ctx context.Context, nodeID string, results [
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx, `
-INSERT OR REPLACE INTO probe_results (node_id, target_id, ts, latency_ms, success)
-VALUES (?, ?, ?, ?, ?)`)
+INSERT OR REPLACE INTO probe_results (node_id, target_id, ts, latency_ms, success, detail, extra)
+VALUES (?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -204,7 +288,7 @@ VALUES (?, ?, ?, ?, ?)`)
 		if r.Success {
 			ok = 1
 		}
-		if _, err := stmt.ExecContext(ctx, nodeID, r.TargetID, r.Timestamp, r.LatencyMs, ok); err != nil {
+		if _, err := stmt.ExecContext(ctx, nodeID, r.TargetID, r.Timestamp, r.LatencyMs, ok, r.Detail, r.Extra); err != nil {
 			// Skip orphaned target_id if probe was just deleted.
 			continue
 		}
@@ -213,7 +297,17 @@ VALUES (?, ?, ?, ?, ?)`)
 }
 
 func (s *Store) QueryNodeProbes(ctx context.Context, nodeID string, fromUnix int64, bucketSec int64) ([]model.ProbeSeries, error) {
-	targets, err := s.ListProbeTargets(ctx, false)
+	return s.QueryNodeProbesRange(ctx, nodeID, fromUnix, 0, bucketSec)
+}
+
+// QueryNodeProbesRange bounds results to fromUnix <= ts <= toUnix (toUnix <= 0 means unbounded).
+func (s *Store) QueryNodeProbesRange(ctx context.Context, nodeID string, fromUnix, toUnix int64, bucketSec int64) ([]model.ProbeSeries, error) {
+	if toUnix <= 0 {
+		toUnix = math.MaxInt64
+	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	targets, err := s.listProbeTargetsLocked(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -228,17 +322,17 @@ func (s *Store) QueryNodeProbes(ctx context.Context, nodeID string, fromUnix int
 
 		if bucketSec <= 1 {
 			rows, err := s.db.QueryContext(ctx, `
-SELECT ts, latency_ms, success
+SELECT ts, latency_ms, success, detail, extra
 FROM probe_results
-WHERE node_id = ? AND target_id = ? AND ts >= ?
-ORDER BY ts ASC`, nodeID, t.ID, fromUnix)
+WHERE node_id = ? AND target_id = ? AND ts >= ? AND ts <= ?
+ORDER BY ts ASC`, nodeID, t.ID, fromUnix, toUnix)
 			if err != nil {
 				return nil, err
 			}
 			for rows.Next() {
 				var r model.ProbeResult
 				var ok int
-				if err := rows.Scan(&r.Timestamp, &r.LatencyMs, &ok); err != nil {
+				if err := rows.Scan(&r.Timestamp, &r.LatencyMs, &ok, &r.Detail, &r.Extra); err != nil {
 					rows.Close()
 					return nil, err
 				}
@@ -253,18 +347,19 @@ ORDER BY ts ASC`, nodeID, t.ID, fromUnix)
 SELECT
 	(ts / ?) * ? AS bucket_ts,
 	COALESCE(AVG(CASE WHEN success = 1 THEN latency_ms END), -1),
-	MAX(success)
+	MAX(success),
+	COALESCE(AVG(extra), 0)
 FROM probe_results
-WHERE node_id = ? AND target_id = ? AND ts >= ?
+WHERE node_id = ? AND target_id = ? AND ts >= ? AND ts <= ?
 GROUP BY bucket_ts
-ORDER BY bucket_ts ASC`, bucketSec, bucketSec, nodeID, t.ID, fromUnix)
+ORDER BY bucket_ts ASC`, bucketSec, bucketSec, nodeID, t.ID, fromUnix, toUnix)
 			if err != nil {
 				return nil, err
 			}
 			for rows.Next() {
 				var r model.ProbeResult
 				var ok int
-				if err := rows.Scan(&r.Timestamp, &r.LatencyMs, &ok); err != nil {
+				if err := rows.Scan(&r.Timestamp, &r.LatencyMs, &ok, &r.Extra); err != nil {
 					rows.Close()
 					return nil, err
 				}
@@ -289,7 +384,7 @@ SELECT
 	COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0),
 	COALESCE(AVG(CASE WHEN success = 1 THEN latency_ms END), 0)
 FROM probe_results
-WHERE node_id = ? AND target_id = ? AND ts >= ?`, nodeID, t.ID, fromUnix).Scan(&totalCnt, &failCnt, &avgLat)
+WHERE node_id = ? AND target_id = ? AND ts >= ? AND ts <= ?`, nodeID, t.ID, fromUnix, toUnix).Scan(&totalCnt, &failCnt, &avgLat)
 
 		if !t.Enabled && totalCnt == 0 {
 			continue
@@ -299,21 +394,68 @@ WHERE node_id = ? AND target_id = ? AND ts >= ?`, nodeID, t.ID, fromUnix).Scan(&
 		if totalCnt > 0 {
 			lossPct = math.Round(float64(failCnt)/float64(totalCnt)*10000) / 100
 		}
+		var latestDetail string
+		var latestExtra float64
+		_ = s.db.QueryRowContext(ctx, `
+SELECT detail, extra FROM probe_results
+WHERE node_id = ? AND target_id = ? AND ts >= ? AND ts <= ?
+ORDER BY ts DESC LIMIT 1`, nodeID, t.ID, fromUnix, toUnix).Scan(&latestDetail, &latestExtra)
 
 		out = append(out, model.ProbeSeries{
-			TargetID:    t.ID,
-			TargetName:  t.Name,
-			Type:        t.Type,
-			Target:      t.Target,
-			AvgLatency:  math.Round(avgLat*100) / 100,
-			LossPercent: lossPct,
-			Points:      pts,
+			TargetID:     t.ID,
+			TargetName:   t.Name,
+			Type:         t.Type,
+			Target:       t.Target,
+			AvgLatency:   math.Round(avgLat*100) / 100,
+			LossPercent:  lossPct,
+			LatestDetail: latestDetail,
+			LatestExtra:  latestExtra,
+			Points:       pts,
 		})
 	}
 	return out, nil
 }
 
+// ProbeStat summarizes raw probe results in a recent window for alert evaluation.
+type ProbeStat struct {
+	NodeID     string
+	TargetID   string
+	TargetName string
+	Total      int
+	Fail       int
+}
+
+func (s *Store) RecentProbeStats(ctx context.Context, sinceUnix int64) ([]ProbeStat, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `
+SELECT pr.node_id, pr.target_id, pt.name, COUNT(*), COALESCE(SUM(CASE WHEN pr.success = 0 THEN 1 ELSE 0 END), 0)
+FROM probe_results pr
+JOIN probe_targets pt ON pt.id = pr.target_id
+WHERE pr.ts >= ? AND pt.enabled = 1
+GROUP BY pr.node_id, pr.target_id, pt.name`, sinceUnix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProbeStat
+	for rows.Next() {
+		var st ProbeStat
+		if err := rows.Scan(&st.NodeID, &st.TargetID, &st.TargetName, &st.Total, &st.Fail); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) PruneOldProbeResults(ctx context.Context, cutoffUnix int64) (int64, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.pruneOldProbeResultsLocked(ctx, cutoffUnix)
+}
+
+func (s *Store) pruneOldProbeResultsLocked(ctx context.Context, cutoffUnix int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM probe_results WHERE ts < ?`, cutoffUnix)
 	if err != nil {
 		return 0, err
