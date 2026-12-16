@@ -8,16 +8,18 @@ import { Logo } from './Logo'
 import { ThemeToggle } from './ThemeToggle'
 
 interface Props {
+  setupTokenRequired?: boolean
   onCompleted: (status: BootstrapStatus) => void
 }
 
-export function SetupView({ onCompleted }: Props) {
-  const { t, tf } = useI18n()
+export function SetupView({ setupTokenRequired, onCompleted }: Props) {
+  const { t } = useI18n()
   const [siteName, setSiteName] = useState('Pharos')
   const [publicUrl, setPublicUrl] = useState(() => window.location.origin)
   const [username, setUsername] = useState('admin')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [setupToken, setSetupToken] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -38,6 +40,11 @@ export function SetupView({ onCompleted }: Props) {
       return
     }
 
+    if (setupTokenRequired && !setupToken.trim()) {
+      setError(t('请输入服务端启动日志中的初始化口令'))
+      return
+    }
+
     setSubmitting(true)
     try {
       const status = await api.setup({
@@ -45,6 +52,7 @@ export function SetupView({ onCompleted }: Props) {
         public_url: publicUrl.trim(),
         username: username.trim(),
         password,
+        setup_token: setupTokenRequired ? setupToken.trim() : undefined,
       })
       toast.success(t('初始化完成，欢迎使用 Pharos'))
       onCompleted(status)
@@ -126,6 +134,21 @@ export function SetupView({ onCompleted }: Props) {
               required
             />
           </div>
+
+          {setupTokenRequired && (
+            <div>
+              <label className="block text-xs ph-text-2 mb-1.5">{t('初始化口令')}</label>
+              <Input
+                size="sm"
+                type="password"
+                value={setupToken}
+                onChange={setSetupToken}
+                autoComplete="off"
+                placeholder={t('请从服务端启动日志中复制一次性口令')}
+                required
+              />
+            </div>
+          )}
 
           {error && <Alert tone="danger">{error}</Alert>}
 

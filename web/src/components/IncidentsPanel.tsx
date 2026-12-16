@@ -188,7 +188,7 @@ export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
             <EmptyState
               size="sm"
               title={t('暂无事件或维护公告')}
-              description={t('发布的事件、公告和维护窗口会显示在公开状态页')}
+              description={t('发布的事件、公告和维护窗口会显示在监控首页顶部公告区')}
               actions={
                 <Button type="button" variant="primary" size="sm" onClick={openCreate}>
                   <Plus className="w-3.5 h-3.5" />
@@ -255,7 +255,7 @@ export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
       <Modal
         open={modalOpen}
         title={editing ? t('编辑事件') : t('新增事件 / 公告')}
-        subtitle={t('发布后会展示在状态页与监控首页公告区')}
+        subtitle={t('发布后会展示在监控首页顶部公告区')}
         maxWidth="md"
         onClose={() => setModalOpen(false)}
       >

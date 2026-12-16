@@ -46,7 +46,7 @@ const READ_TOOLS = [
   { name: 'get_node_probes', desc: '查询节点到各拨测目标的延迟（ms）与丢包率统计' },
   { name: 'list_probes', desc: '查看已配置的网络拨测任务列表' },
   { name: 'list_alerts', desc: '查看进行中的活跃告警与历史触发/恢复记录' },
-  { name: 'list_incidents', desc: '查看状态页事件、公告与维护窗口状态' },
+  { name: 'list_incidents', desc: '查看当前事件、公告与维护窗口状态' },
   { name: 'get_settings', desc: '查看站点名称、公开策略与数据保留天数' },
 ]
 
@@ -57,7 +57,7 @@ const ADMIN_TOOLS = [
   { name: 'get_node_deploy_command', desc: '获取指定节点的一键安装脚本与 agent config.yml' },
   { name: 'rotate_node_token', desc: '重置节点 Agent 密钥并断开旧连接（需 confirm=true）' },
   { name: 'create_probe / update_probe / delete_probe', desc: '增删改网络拨测目标（TCP / HTTP / ICMP / DNS / TLS）并实时广播给在线 Agent' },
-  { name: 'create_incident / update_incident / delete_incident', desc: '创建或结束维护窗口、事件与状态页公告' },
+  { name: 'create_incident / update_incident / delete_incident', desc: '创建或结束维护窗口、事件与首页公告' },
   { name: 'update_settings', desc: '修改站点名称、访问地址、离线超时与保留天数' },
 ]
 

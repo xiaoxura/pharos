@@ -3,7 +3,6 @@ export type SettingsSection = 'general' | 'security' | 'storage'
 
 export type AppRoute =
   | { page: 'dashboard' }
-  | { page: 'status' }
   | { page: 'detail'; nodeId: string }
   | { page: 'admin'; adminTab: AdminTab; settingsSection: SettingsSection }
 
@@ -24,14 +23,17 @@ export function parseRoute(pathname = window.location.pathname, search = window.
     return { page: 'admin', adminTab, settingsSection }
   }
 
-  if (clean === '/status') {
-    return { page: 'status' }
-  }
-
   if (clean.startsWith('/nodes/')) {
-    const nodeId = decodeURIComponent(clean.slice('/nodes/'.length).split('/')[0] ?? '')
-    if (nodeId) {
-      return { page: 'detail', nodeId }
+    const rawSeg = clean.slice('/nodes/'.length).split('/')[0] ?? ''
+    if (rawSeg) {
+      try {
+        const nodeId = decodeURIComponent(rawSeg)
+        if (nodeId) {
+          return { page: 'detail', nodeId }
+        }
+      } catch {
+        return { page: 'dashboard' }
+      }
     }
   }
 
@@ -39,9 +41,6 @@ export function parseRoute(pathname = window.location.pathname, search = window.
 }
 
 export function buildRouteUrl(route: AppRoute): string {
-  if (route.page === 'status') {
-    return '/status'
-  }
   if (route.page === 'detail') {
     return `/nodes/${encodeURIComponent(route.nodeId)}`
   }

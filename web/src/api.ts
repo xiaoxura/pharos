@@ -22,14 +22,27 @@ import type {
   TrafficMode,
 } from './types'
 
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn
+}
+
+function shouldNotifyUnauthorized(url: string, status: number): boolean {
+  if (status !== 401) return false
+  if (url === '/api/auth/login' || url === '/api/admin/account') return false
+  return true
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const { headers: initHeaders, credentials, ...restInit } = init ?? {}
   const res = await fetch(url, {
-    credentials: 'same-origin',
+    ...restInit,
+    credentials: credentials ?? 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
+      ...(initHeaders ?? {}),
     },
-    ...init,
   })
   const text = await res.text()
   let data: unknown = null
@@ -41,6 +54,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
+    if (shouldNotifyUnauthorized(url, res.status)) {
+      unauthorizedHandler?.()
+    }
     const errMsg =
       typeof data === 'object' && data !== null && 'error' in data
         ? String((data as { error: unknown }).error)
@@ -102,6 +118,7 @@ export const api = {
     password: string
     site_name: string
     public_url?: string
+    setup_token?: string
   }) =>
     request<BootstrapStatus>('/api/setup', {
       method: 'POST',
@@ -299,6 +316,9 @@ export const api = {
       }
     }
     if (!res.ok) {
+      if (shouldNotifyUnauthorized('/api/admin/system/restore', res.status)) {
+        unauthorizedHandler?.()
+      }
       const msg =
         typeof data === 'object' && data !== null && 'error' in data
           ? String((data as { error: unknown }).error)

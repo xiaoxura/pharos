@@ -4,6 +4,7 @@ import 'oink-ui/styles.css'
 import { OinkProvider, Toaster } from 'oink-ui'
 import './index.css'
 import { App } from './App'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { I18nProvider, useI18n } from './i18n'
 
 if ('serviceWorker' in navigator) {
@@ -23,7 +24,9 @@ function Root() {
       storageKey="pharos_oink_ui"
       locale={lang === 'en' ? 'en-US' : 'zh-CN'}
     >
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
       <Toaster position="bottom-right" />
     </OinkProvider>
   )

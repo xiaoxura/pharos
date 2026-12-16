@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Database,
   DatabaseBackup,
@@ -90,7 +90,14 @@ export function SettingsPanel({
   const [exportNodeId, setExportNodeId] = useState('')
   const [exportRange, setExportRange] = useState('7d')
 
+  // Only re-sync form state when the saved settings content actually changes,
+  // not on every parent re-render (which recreates the `settings` object and
+  // would otherwise clobber unsaved edits like the default view mode toggle).
+  const settingsKey = JSON.stringify(settings)
+  const lastSyncedRef = useRef(settingsKey)
   useEffect(() => {
+    if (lastSyncedRef.current === settingsKey) return
+    lastSyncedRef.current = settingsKey
     setSiteName(settings.site_name)
     setSiteSubtitle(settings.site_subtitle ?? '')
     setPublicUrl(settings.public_url ?? '')
@@ -98,7 +105,7 @@ export function SettingsPanel({
     setPublicView(settings.public_view)
     setOfflineThreshold(String(settings.offline_threshold_sec ?? 45))
     setRetentionDays(String(settings.retention_days))
-  }, [settings])
+  }, [settingsKey, settings])
 
   useEffect(() => {
     setNewUsername(username ?? '')

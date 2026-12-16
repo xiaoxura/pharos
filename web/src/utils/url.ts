@@ -26,13 +26,25 @@ export function resolveEndpoint(publicUrl?: string): ResolvedEndpoint {
     }
     try {
       const u = new URL(candidate)
-      if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname) {
+      const cleanHost = u.hostname.replace(/^\[|\]$/g, '')
+      const path = u.pathname.replace(/\/+$/, '')
+      const safeHost = /^[A-Za-z0-9._:-]+$/.test(cleanHost)
+      const safePath = /^[A-Za-z0-9._/-]*$/.test(path)
+      if (
+        (u.protocol === 'http:' || u.protocol === 'https:') &&
+        cleanHost &&
+        safeHost &&
+        safePath &&
+        !u.username &&
+        !u.password &&
+        !u.search &&
+        !u.hash
+      ) {
         const isTLS = u.protocol === 'https:'
         const port = u.port ? Number(u.port) : isTLS ? 443 : 80
-        const path = u.pathname.replace(/\/+$/, '')
         return {
           origin: `${u.origin}${path}`,
-          host: u.hostname,
+          host: cleanHost,
           port,
           isTLS,
           fromConfig: true,

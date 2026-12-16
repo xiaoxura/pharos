@@ -211,6 +211,7 @@ export interface AdminNode {
 
 export interface BootstrapStatus {
   initialized: boolean
+  setup_token_required?: boolean
   site_name: string
   site_subtitle?: string
   public_url?: string

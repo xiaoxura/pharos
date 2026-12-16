@@ -35,7 +35,7 @@ import {
   type CommandItem,
   type SelectOptions,
 } from 'oink-ui'
-import { api } from './api'
+import { api, setUnauthorizedHandler } from './api'
 import { DeployModal } from './components/DeployModal'
 import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
@@ -55,11 +55,8 @@ const CompareModal = lazy(() =>
 const NodeDetailView = lazy(() =>
   import('./components/NodeDetailView').then((m) => ({ default: m.NodeDetailView })),
 )
-const StatusView = lazy(() =>
-  import('./components/StatusView').then((m) => ({ default: m.StatusView })),
-)
 import { useI18n } from './i18n'
-import type { AdminNode, BootstrapStatus, Incident, NodeOverview } from './types'
+import type { AdminNode, BootstrapStatus, Incident, NodeOverview, SiteSettings } from './types'
 import {
   daysUntil,
   formatBytes,
@@ -171,6 +168,25 @@ export function App() {
   useEffect(() => {
     void loadBootstrap()
   }, [loadBootstrap])
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setBoot((prev) => {
+        if (!prev || !prev.authenticated) return prev
+        toast.error(t('登录会话已过期，请重新登录'))
+        return { ...prev, authenticated: false, username: undefined }
+      })
+      setRoute((cur) => {
+        if (cur.page === 'admin') {
+          const next: AppRoute = { page: 'dashboard' }
+          pushRoute(next, true)
+          return next
+        }
+        return cur
+      })
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [t])
 
   const canWatchNodes = Boolean(boot?.initialized && (boot.public_view || boot.authenticated))
 
@@ -300,7 +316,11 @@ export function App() {
   )
 
   async function handleLogout() {
-    await api.logout()
+    try {
+      await api.logout()
+    } catch {
+      // Even if logout request fails (e.g. session already expired), clear local auth state.
+    }
     setBoot((prev) => (prev ? { ...prev, authenticated: false, username: undefined } : prev))
     if (page === 'admin') navigate({ page: 'dashboard' }, true)
     toast(t('已退出管理员登录'))
@@ -369,24 +389,14 @@ export function App() {
         onSelect: () => navigate({ page: 'detail', nodeId: n.id }),
       })
     }
-    items.push(
-      {
-        id: 'nav-dashboard',
-        group: t('导航'),
-        label: t('监控首页'),
-        description: t('查看全部服务器实时状态'),
-        icon: <LayoutGrid className="w-4 h-4" />,
-        onSelect: () => navigate({ page: 'dashboard' }),
-      },
-      {
-        id: 'nav-status',
-        group: t('导航'),
-        label: t('状态页'),
-        description: t('实时节点可用性与近期事件 / 维护公告'),
-        icon: <ShieldCheck className="w-4 h-4" />,
-        onSelect: () => navigate({ page: 'status' }),
-      },
-    )
+    items.push({
+      id: 'nav-dashboard',
+      group: t('导航'),
+      label: t('监控首页'),
+      description: t('查看全部服务器实时状态'),
+      icon: <LayoutGrid className="w-4 h-4" />,
+      onSelect: () => navigate({ page: 'dashboard' }),
+    })
     if (boot?.authenticated) {
       items.push(
         {
@@ -449,6 +459,26 @@ export function App() {
     return items
   }, [nodes, boot?.authenticated, navigate, resolvedTheme, setTheme, t])
 
+  // Stable settings object: avoids re-creating it on every render, which used
+  // to reset unsaved edits in the SettingsPanel. Kept above every early
+  // return so the hook order stays consistent between renders.
+  const adminSettings = useMemo<SiteSettings | null>(
+    () =>
+      boot
+        ? {
+            site_name: boot.site_name,
+            site_subtitle: boot.site_subtitle,
+            public_url: boot.public_url,
+            public_view: boot.public_view,
+            default_view_mode: boot.default_view_mode,
+            offline_threshold_sec: boot.offline_threshold_sec,
+            retention_days: boot.retention_days,
+            mcp_enabled: boot.mcp_enabled,
+          }
+        : null,
+    [boot],
+  )
+
   // Loading state
   if (!boot) {
     return (
@@ -462,6 +492,7 @@ export function App() {
   if (!boot.initialized) {
     return (
       <SetupView
+        setupTokenRequired={Boolean(boot.setup_token_required)}
         onCompleted={(status) => {
           setBoot(status)
           document.title = status.site_name || 'Pharos'
@@ -524,16 +555,7 @@ export function App() {
           }
         >
           <AdminView
-          settings={{
-            site_name: boot.site_name,
-            site_subtitle: boot.site_subtitle,
-            public_url: boot.public_url,
-            public_view: boot.public_view,
-            default_view_mode: boot.default_view_mode,
-            offline_threshold_sec: boot.offline_threshold_sec,
-            retention_days: boot.retention_days,
-            mcp_enabled: boot.mcp_enabled,
-          }}
+          settings={adminSettings!}
           username={boot.username}
           version={boot.version}
           tab={route.adminTab}
@@ -590,18 +612,6 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            {page !== 'status' && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate({ page: 'status' })}
-                title={t('状态页')}
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{t('状态页')}</span>
-              </Button>
-            )}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -668,14 +678,7 @@ export function App() {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7">
-        {page === 'status' ? (
-          <Suspense fallback={lazyFallback}>
-            <StatusView
-              nodes={nodes}
-              onOpenNode={(id) => navigate({ page: 'detail', nodeId: id })}
-            />
-          </Suspense>
-        ) : page === 'detail' && selectedNode ? (
+        {page === 'detail' && selectedNode ? (
           <Suspense fallback={lazyFallback}>
             <NodeDetailView
               node={selectedNode}
@@ -697,7 +700,7 @@ export function App() {
               </div>
             )}
 
-            {incidents.slice(0, 2).map((inc) => (
+            {incidents.map((inc) => (
               <div key={inc.id} className="ph-card px-4 py-3 text-xs flex items-start gap-2.5">
                 <span
                   className="w-1.5 h-1.5 rounded-full shrink-0 mt-1.5"
@@ -717,13 +720,6 @@ export function App() {
                   </div>
                   {inc.message && <div className="ph-text-2 mt-0.5 whitespace-pre-wrap break-words">{inc.message}</div>}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigate({ page: 'status' })}
-                  className="ml-auto shrink-0 ph-text-3 hover:text-[var(--ok-text)] underline underline-offset-2 cursor-pointer"
-                >
-                  {t('查看全部事件')}
-                </button>
               </div>
             ))}
 

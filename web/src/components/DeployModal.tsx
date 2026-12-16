@@ -11,40 +11,51 @@ interface Props {
   onClose: () => void
 }
 
+function shellQuoteArg(value: string): string {
+  if (/^[A-Za-z0-9._:/-]+$/.test(value)) {
+    return value
+  }
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function psQuoteArg(value: string): string {
+  return `'${value.replace(/'/g, `''`)}'`
+}
+
 export function DeployModal({ node, publicUrl, onClose }: Props) {
   const { t } = useI18n()
   const [deployTab, setDeployTab] = useState<'systemd' | 'cross' | 'manual' | 'yaml'>('systemd')
   const { origin, host, port, isTLS, fromConfig } = resolveEndpoint(publicUrl)
 
   function buildInstallCmd(n: AdminNode): string {
-    return `curl -fsSL ${origin}/install-agent.sh | sudo bash -s -- --host ${host} --port ${port}${isTLS ? ' --tls' : ''} --id ${n.id} --token ${n.token}`
+    return `curl -fsSL ${shellQuoteArg(`${origin}/install-agent.sh`)} | sudo bash -s -- --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}`
   }
 
   function buildUninstallCmd(): string {
-    return `curl -fsSL ${origin}/install-agent.sh | sudo bash -s -- --uninstall`
+    return `curl -fsSL ${shellQuoteArg(`${origin}/install-agent.sh`)} | sudo bash -s -- --uninstall`
   }
 
   function buildMacCmd(n: AdminNode): string {
-    return `ARCH=$(uname -m | sed 's/x86_64/amd64/;s/arm64/arm64/') && curl -fsSL ${origin}/downloads/pharos-agent-darwin-$ARCH -o pharos-agent && chmod +x pharos-agent && ./pharos-agent --host ${host} --port ${port}${isTLS ? ' --tls' : ''} --id ${n.id} --token ${n.token}`
+    return `ARCH=$(uname -m | sed 's/x86_64/amd64/;s/arm64/arm64/') && curl -fsSL ${shellQuoteArg(`${origin}/downloads/pharos-agent-darwin-`)}"$ARCH" -o pharos-agent && chmod +x pharos-agent && ./pharos-agent --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}`
   }
 
   function buildWindowsCmd(n: AdminNode): string {
-    return `Invoke-WebRequest -Uri "${origin}/downloads/pharos-agent-windows-amd64.exe" -OutFile "pharos-agent.exe"; .\\pharos-agent.exe --host ${host} --port ${port}${isTLS ? ' --tls' : ''} --id ${n.id} --token ${n.token}`
+    return `Invoke-WebRequest -Uri ${psQuoteArg(`${origin}/downloads/pharos-agent-windows-amd64.exe`)} -OutFile "pharos-agent.exe"; .\\pharos-agent.exe --host ${psQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${psQuoteArg(n.id)} --token ${psQuoteArg(n.token)}`
   }
 
   function buildAgentCmd(n: AdminNode): string {
-    return `./pharos-agent --host ${host} --port ${port}${isTLS ? ' --tls' : ''} --id ${n.id} --token ${n.token}`
+    return `./pharos-agent --host ${shellQuoteArg(host)} --port ${port}${isTLS ? ' --tls' : ''} --id ${shellQuoteArg(n.id)} --token ${shellQuoteArg(n.token)}`
   }
 
   function buildAgentYaml(n: AdminNode): string {
     return `server:
-  host: ${host}
+  host: ${JSON.stringify(host)}
   port: ${port}
   tls: ${isTLS}
 
 agent:
-  id: "${n.id}"
-  token: "${n.token}"
+  id: ${JSON.stringify(n.id)}
+  token: ${JSON.stringify(n.token)}
   auto_update: false
 
 report:
