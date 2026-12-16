@@ -226,9 +226,11 @@ func TestNodeTagsHideForGuestAndAutoRenew(t *testing.T) {
 	// Onetime cycle must not allow auto-renew.
 	past := time.Now().Add(-48 * time.Hour).Unix()
 	n1, err := st.CreateNode(ctx, NodeUpsertInput{
-		Name:         "Hidden-HK",
-		Tags:         "CN2 GIA, 1Gbps",
-		HideForGuest: true,
+		Name:             "Hidden-HK",
+		Tags:             "CN2 GIA, 1Gbps",
+		HideForGuest:     true,
+		BandwidthInMbps:  200,
+		BandwidthOutMbps: 50,
 		Billing: model.BillingInfo{
 			Price:     19.9,
 			Currency:  "USD",
@@ -240,7 +242,7 @@ func TestNodeTagsHideForGuestAndAutoRenew(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create node: %v", err)
 	}
-	if n1.Tags != "CN2 GIA, 1Gbps" || !n1.HideForGuest || !n1.Billing.AutoRenew {
+	if n1.Tags != "CN2 GIA, 1Gbps" || !n1.HideForGuest || !n1.Billing.AutoRenew || n1.BandwidthInMbps != 200 || n1.BandwidthOutMbps != 50 {
 		t.Fatalf("unexpected created node metadata: %+v", n1)
 	}
 	if n1.Billing.ExpiresAt <= time.Now().Unix() {

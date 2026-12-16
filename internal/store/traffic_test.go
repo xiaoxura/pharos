@@ -76,3 +76,34 @@ func TestCycleBoundsShortMonth(t *testing.T) {
 		t.Fatalf("unexpected next: %v", next)
 	}
 }
+
+func TestTrafficNoResetCumulativeMode(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	ts := TrafficState{
+		LimitBytes: 1000,
+		Mode:       model.TrafficModeBoth,
+		ResetDay:   0, // never reset
+	}
+
+	t1 := time.Date(2026, 5, 20, 10, 0, 0, 0, loc)
+	ts.ApplySample(t1, 5000, 8000)
+	ts.ApplySample(t1.Add(time.Minute), 5100, 8200)
+	ts.OffsetBytes = 50
+
+	// Even 3 months later, ResetDay=0 must NOT reset counters or offset, and exposes BootIn/BootOut.
+	tLater := time.Date(2026, 8, 25, 10, 0, 0, 0, loc)
+	stBefore := ts.ToStats(tLater)
+	if stBefore.ResetDay != 0 || stBefore.NextResetAt != 0 {
+		t.Fatalf("expected reset_day=0 & next_reset_at=0, got %+v", stBefore)
+	}
+	if stBefore.UsedTotal != 350 || stBefore.BootIn != 5100 || stBefore.BootOut != 8200 {
+		t.Fatalf("expected cumulative stats preserved across months, got %+v", stBefore)
+	}
+
+	// Reboot in a later month still accumulates without resetting.
+	ts.ApplySample(tLater, 40, 60)
+	stAfter := ts.ToStats(tLater)
+	if stAfter.UsedIn != 140 || stAfter.UsedOut != 260 || stAfter.UsedTotal != 450 || stAfter.BootIn != 40 || stAfter.BootOut != 60 {
+		t.Fatalf("expected cumulative reboot delta preserved, got %+v", stAfter)
+	}
+}

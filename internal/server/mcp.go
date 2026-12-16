@@ -635,11 +635,13 @@ func mcpToolCatalog() []mcpToolDef {
 					"tags":                map[string]any{"type": "string", "description": "Optional public tags / route labels (comma-separated, e.g. CN2 GIA, 1Gbps), visible to guests"},
 					"note":                map[string]any{"type": "string", "description": "Private admin note (hidden from unauthenticated visitors)"},
 					"hide_for_guest":      map[string]any{"type": "boolean", "description": "Hide this node from unauthenticated visitors"},
+					"bandwidth_in_mbps":   map[string]any{"type": "integer", "minimum": 0, "description": "Optional inbound/download bandwidth spec in Mbps (0 = unset)"},
+					"bandwidth_out_mbps":  map[string]any{"type": "integer", "minimum": 0, "description": "Optional outbound/upload bandwidth spec in Mbps (0 = unset)"},
 					"sort_order":          map[string]any{"type": "integer", "description": "Display sort order (smaller appears first)"},
 					"traffic_limit_gb":    map[string]any{"type": "number", "description": "Monthly traffic quota in GiB (0 = unlimited)"},
 					"traffic_limit_bytes": map[string]any{"type": "integer", "description": "Exact monthly traffic quota in bytes (overrides traffic_limit_gb if set)"},
 					"traffic_mode":        map[string]any{"type": "string", "enum": []string{"both", "out", "in", "max"}, "description": "Traffic billing mode (default: both)"},
-					"traffic_reset_day":   map[string]any{"type": "integer", "minimum": 1, "maximum": 31, "description": "Day of month when traffic resets (1-31, default: 1)"},
+					"traffic_reset_day":   map[string]any{"type": "integer", "minimum": 0, "maximum": 31, "description": "Day of month when traffic resets (1-31), or 0 for never reset / cumulative (default: 1)"},
 					"billing_price":       map[string]any{"type": "number", "description": "Renewal price amount"},
 					"billing_currency":    map[string]any{"type": "string", "enum": []string{"CNY", "USD", "EUR", "HKD", "JPY"}, "description": "Currency code (default: CNY)"},
 					"billing_cycle":       map[string]any{"type": "string", "enum": []string{"", "monthly", "quarterly", "semiannual", "annual", "onetime"}, "description": "Billing renewal cycle"},
@@ -664,11 +666,13 @@ func mcpToolCatalog() []mcpToolDef {
 					"tags":                 map[string]any{"type": "string", "description": "Public tags / route labels (comma-separated)"},
 					"note":                 map[string]any{"type": "string"},
 					"hide_for_guest":       map[string]any{"type": "boolean", "description": "Hide this node from unauthenticated visitors"},
+					"bandwidth_in_mbps":    map[string]any{"type": "integer", "minimum": 0, "description": "Inbound bandwidth spec in Mbps (0 = unset)"},
+					"bandwidth_out_mbps":   map[string]any{"type": "integer", "minimum": 0, "description": "Outbound bandwidth spec in Mbps (0 = unset)"},
 					"sort_order":           map[string]any{"type": "integer"},
 					"traffic_limit_gb":     map[string]any{"type": "number", "description": "Monthly traffic quota in GiB (0 = unlimited)"},
 					"traffic_limit_bytes":  map[string]any{"type": "integer"},
 					"traffic_mode":         map[string]any{"type": "string", "enum": []string{"both", "out", "in", "max"}},
-					"traffic_reset_day":    map[string]any{"type": "integer", "minimum": 1, "maximum": 31},
+					"traffic_reset_day":    map[string]any{"type": "integer", "minimum": 0, "maximum": 31, "description": "1-31 for monthly reset, or 0 for never reset / cumulative"},
 					"calibrate_used_gb":    map[string]any{"type": "number", "description": "Calibrate current cycle traffic usage to this GiB value"},
 					"calibrate_used_bytes": map[string]any{"type": "integer"},
 					"reset_cycle_usage":    map[string]any{"type": "boolean", "description": "Reset current billing cycle usage counters to 0"},
@@ -721,6 +725,19 @@ func mcpToolCatalog() []mcpToolDef {
 					"confirm": map[string]any{"type": "boolean", "description": "Must be set to true to confirm rotation"},
 				},
 				"required": []string{"node_id", "confirm"},
+			},
+			Annotations: writeAnn,
+			adminOnly:   true,
+		},
+		{
+			Name:        "trigger_node_update",
+			Description: "Push an immediate self-update check command over WebSocket to a specific online node or all outdated online nodes.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"node_id": map[string]any{"type": "string", "description": "Node ID or name, or 'all' / omit to update all outdated online nodes"},
+					"force":   map[string]any{"type": "boolean", "description": "When updating all nodes, send command even to nodes already matching controller version"},
+				},
 			},
 			Annotations: writeAnn,
 			adminOnly:   true,
@@ -925,6 +942,8 @@ func (s *Server) callMCPTool(ctx context.Context, name string, rawArgs json.RawM
 		out, err = s.mcpGetNodeDeployCommand(ctx, rawArgs, baseURL)
 	case "rotate_node_token":
 		out, err = s.mcpRotateNodeToken(ctx, rawArgs, baseURL)
+	case "trigger_node_update":
+		out, err = s.mcpTriggerNodeUpdate(ctx, rawArgs)
 	case "create_probe":
 		out, err = s.mcpCreateProbe(ctx, rawArgs)
 	case "update_probe":
@@ -1650,11 +1669,13 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 		Tags              string   `json:"tags"`
 		Note              string   `json:"note"`
 		HideForGuest      bool     `json:"hide_for_guest"`
+		BandwidthInMbps   int      `json:"bandwidth_in_mbps"`
+		BandwidthOutMbps  int      `json:"bandwidth_out_mbps"`
 		SortOrder         int      `json:"sort_order"`
 		TrafficLimitGB    *float64 `json:"traffic_limit_gb"`
 		TrafficLimitBytes *uint64  `json:"traffic_limit_bytes"`
 		TrafficMode       string   `json:"traffic_mode"`
-		TrafficResetDay   int      `json:"traffic_reset_day"`
+		TrafficResetDay   *int     `json:"traffic_reset_day"`
 		BillingPrice      float64  `json:"billing_price"`
 		BillingCurrency   string   `json:"billing_currency"`
 		BillingCycle      string   `json:"billing_cycle"`
@@ -1677,18 +1698,25 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 		return nil, err
 	}
 
+	resetDay := 1
+	if args.TrafficResetDay != nil {
+		resetDay = *args.TrafficResetDay
+	}
+
 	node, err := s.store.CreateNode(ctx, store.NodeUpsertInput{
 		Name:         args.Name,
 		GroupName:    args.GroupName,
 		Region:       args.Region,
 		Tags:         args.Tags,
 		Note:         args.Note,
-		HideForGuest: args.HideForGuest,
-		SortOrder:    args.SortOrder,
+		HideForGuest:     args.HideForGuest,
+		BandwidthInMbps:  args.BandwidthInMbps,
+		BandwidthOutMbps: args.BandwidthOutMbps,
+		SortOrder:        args.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: limitBytes,
 			Mode:       args.TrafficMode,
-			ResetDay:   args.TrafficResetDay,
+			ResetDay:   resetDay,
 		},
 		Billing: model.BillingInfo{
 			Price:     args.BillingPrice,
@@ -1717,6 +1745,8 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 		Tags               *string  `json:"tags"`
 		Note               *string  `json:"note"`
 		HideForGuest       *bool    `json:"hide_for_guest"`
+		BandwidthInMbps    *int     `json:"bandwidth_in_mbps"`
+		BandwidthOutMbps   *int     `json:"bandwidth_out_mbps"`
 		SortOrder          *int     `json:"sort_order"`
 		TrafficLimitGB     *float64 `json:"traffic_limit_gb"`
 		TrafficLimitBytes  *uint64  `json:"traffic_limit_bytes"`
@@ -1750,8 +1780,10 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 		Region:       existing.Region,
 		Tags:         existing.Tags,
 		Note:         existing.Note,
-		HideForGuest: existing.HideForGuest,
-		SortOrder:    existing.SortOrder,
+		HideForGuest:     existing.HideForGuest,
+		BandwidthInMbps:  existing.BandwidthInMbps,
+		BandwidthOutMbps: existing.BandwidthOutMbps,
+		SortOrder:        existing.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: existing.Traffic.LimitBytes,
 			Mode:       existing.Traffic.Mode,
@@ -1778,6 +1810,12 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 	}
 	if args.HideForGuest != nil {
 		in.HideForGuest = *args.HideForGuest
+	}
+	if args.BandwidthInMbps != nil {
+		in.BandwidthInMbps = *args.BandwidthInMbps
+	}
+	if args.BandwidthOutMbps != nil {
+		in.BandwidthOutMbps = *args.BandwidthOutMbps
 	}
 	if args.SortOrder != nil {
 		in.SortOrder = *args.SortOrder
@@ -1883,6 +1921,41 @@ func (s *Server) mcpGetNodeDeployCommand(ctx context.Context, rawArgs json.RawMe
 		"node_id":   node.ID,
 		"node_name": node.Name,
 		"deploy":    buildDeploySnippets(targetURL, node),
+	}, nil
+}
+
+func (s *Server) mcpTriggerNodeUpdate(ctx context.Context, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		NodeID string `json:"node_id"`
+		Force  bool   `json:"force"`
+	}
+	if len(rawArgs) > 0 {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	target := strings.TrimSpace(args.NodeID)
+	if target == "" || strings.EqualFold(target, "all") {
+		sent, skipped := s.hub.TriggerUpdateAll(!args.Force, version.Version)
+		return map[string]any{
+			"ok":             true,
+			"sent_count":     len(sent),
+			"node_ids":       sent,
+			"skipped_count":  skipped,
+			"target_version": version.Version,
+		}, nil
+	}
+	id, err := s.resolveNodeID(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	if !s.hub.TriggerNodeUpdate(id) {
+		return nil, errors.New("node is offline")
+	}
+	return map[string]any{
+		"ok":             true,
+		"node_id":        id,
+		"target_version": version.Version,
 	}, nil
 }
 

@@ -52,7 +52,7 @@ func (r *Runner) startAutoUpdater(ctx context.Context) {
 			return
 		case <-time.After(1 * time.Minute):
 		}
-		r.checkAndApplyUpdate(ctx)
+		r.triggerUpdate(ctx, false)
 
 		ticker := time.NewTicker(updateCheckInterval)
 		defer ticker.Stop()
@@ -61,7 +61,7 @@ func (r *Runner) startAutoUpdater(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				r.checkAndApplyUpdate(ctx)
+				r.triggerUpdate(ctx, false)
 			}
 		}
 	}()
@@ -79,13 +79,32 @@ func (r *Runner) httpBaseURL() string {
 	return u.String()
 }
 
-func (r *Runner) checkAndApplyUpdate(ctx context.Context) {
-	if runtime.GOOS != "linux" {
+func (r *Runner) triggerUpdate(ctx context.Context, manual bool) {
+	if !r.updating.CompareAndSwap(false, true) {
+		r.logger.Info("agent update already in progress, skipping duplicate trigger")
 		return
+	}
+	defer r.updating.Store(false)
+	r.checkAndApplyUpdate(ctx, manual)
+}
+
+func (r *Runner) checkAndApplyUpdate(ctx context.Context, manual bool) {
+	if runtime.GOOS != "linux" {
+		if manual {
+			r.logger.Info("ignoring remote update trigger on non-Linux platform", "os", runtime.GOOS)
+		}
+		return
+	}
+
+	if manual {
+		r.logger.Info("remote update check triggered by controller", "current", version.Version)
 	}
 
 	downloadURL, targetVersion, expectedSHA := r.resolveUpdateSource(ctx)
 	if downloadURL == "" || !isNewerVersion(targetVersion, version.Version) {
+		if manual {
+			r.logger.Info("no newer agent version available", "current", version.Version, "target", targetVersion)
+		}
 		return
 	}
 
@@ -93,10 +112,11 @@ func (r *Runner) checkAndApplyUpdate(ctx context.Context) {
 		"current", version.Version,
 		"target", targetVersion,
 		"url", downloadURL,
+		"manual", manual,
 	)
 
 	if err := applyBinaryUpdate(ctx, downloadURL, expectedSHA, r.logger); err != nil {
-		r.logger.Warn("agent auto-update failed", "err", err)
+		r.logger.Warn("agent update failed", "err", err)
 	}
 }
 

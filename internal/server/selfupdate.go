@@ -1,0 +1,719 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/xiaoxura/pharos/internal/version"
+)
+
+const (
+	defaultPharosGitHubRepo = "xiaoxura/pharos"
+	maxControllerUploadSize = 128 << 20 // 128 MiB
+	maxAgentUploadSize      = 64 << 20  // 64 MiB
+)
+
+var selfUpdateInProgress atomic.Bool
+
+type hostedAgentInfo struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+	SHA256    string `json:"sha256"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func (s *Server) SetSelfRestartHandler(fn func()) {
+	s.selfRestart = fn
+}
+
+func (s *Server) triggerSelfRestart() {
+	if s.selfRestart != nil {
+		s.selfRestart()
+	}
+}
+
+func resolveControllerExecutable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		return resolved, nil
+	}
+	return exe, nil
+}
+
+func canSelfUpdateExecutable() (string, bool, string) {
+	if runtime.GOOS != "linux" {
+		return "", false, fmt.Sprintf("仅支持 Linux 平台在线热替换（当前为 %s）", runtime.GOOS)
+	}
+	exePath, err := resolveControllerExecutable()
+	if err != nil || exePath == "" {
+		return "", false, "无法定位当前主控可执行文件路径"
+	}
+	dir := filepath.Dir(exePath)
+	probe, err := os.CreateTemp(dir, ".pharos-perm-check-*")
+	if err != nil {
+		return exePath, false, "当前主控所在目录无写入权限，无法在线替换"
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return exePath, true, ""
+}
+
+func (s *Server) listHostedAgents() []hostedAgentInfo {
+	order := []string{
+		"pharos-agent-linux-amd64",
+		"pharos-agent-linux-arm64",
+		"pharos-agent-darwin-amd64",
+		"pharos-agent-darwin-arm64",
+		"pharos-agent-windows-amd64.exe",
+	}
+	out := make([]hostedAgentInfo, 0, len(order))
+	if s.agentsDir == "" {
+		return out
+	}
+	for _, name := range order {
+		p := filepath.Join(s.agentsDir, name)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		sum, _ := fileSHA256(p)
+		out = append(out, hostedAgentInfo{
+			Name:      name,
+			SizeBytes: info.Size(),
+			SHA256:    sum,
+			UpdatedAt: info.ModTime().Unix(),
+		})
+	}
+	return out
+}
+
+func (s *Server) handleAdminUpdateInfo(w http.ResponseWriter, r *http.Request) {
+	exePath, canUpdate, reason := canSelfUpdateExecutable()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current_version": version.Version,
+		"commit":          version.Commit,
+		"os":              runtime.GOOS,
+		"arch":            runtime.GOARCH,
+		"executable":      exePath,
+		"can_self_update": canUpdate,
+		"reason":          reason,
+		"hosted_agents":   s.listHostedAgents(),
+	})
+}
+
+func validateMirrorPrefix(raw string) (string, error) {
+	m := strings.TrimSpace(raw)
+	if m == "" {
+		return "", nil
+	}
+	u, err := url.Parse(m)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("镜像前缀必须是有效的 https:// 地址（不能包含参数或凭证）")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") {
+		return "", errors.New("镜像地址不能指向本机")
+	}
+	return strings.TrimRight(m, "/") + "/", nil
+}
+
+func applyMirror(mirrorPrefix, rawURL string) string {
+	if mirrorPrefix == "" {
+		return rawURL
+	}
+	return mirrorPrefix + rawURL
+}
+
+type githubReleaseResp struct {
+	TagName     string `json:"tag_name"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	Body        string `json:"body"`
+	Assets      []struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+		Size               int64  `json:"size"`
+	} `json:"assets"`
+}
+
+func fetchLatestGitHubRelease(ctx context.Context) (*githubReleaseResp, error) {
+	client := &http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+defaultPharosGitHubRepo+"/releases/latest", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "pharos/"+version.Version)
+	req.Header.Set("Accept", "application/vnd.github+json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("无法连接 GitHub API: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub API 返回 HTTP %d", resp.StatusCode)
+	}
+	var rel githubReleaseResp
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+		return nil, fmt.Errorf("解析 Release 信息失败: %w", err)
+	}
+	return &rel, nil
+}
+
+func compareSemver(candidate, current string) bool {
+	parse := func(v string) [3]int {
+		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+		if idx := strings.IndexAny(v, "-+"); idx >= 0 {
+			v = v[:idx]
+		}
+		var out [3]int
+		for i, p := range strings.Split(v, ".") {
+			if i >= 3 {
+				break
+			}
+			n, _ := strconv.Atoi(p)
+			out[i] = n
+		}
+		return out
+	}
+	c := parse(candidate)
+	cur := parse(current)
+	for i := 0; i < 3; i++ {
+		if c[i] != cur[i] {
+			return c[i] > cur[i]
+		}
+	}
+	return false
+}
+
+func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	rel, err := fetchLatestGitHubRelease(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	wantAsset := fmt.Sprintf("pharos-%s-%s", runtime.GOOS, runtime.GOARCH)
+	assetAvailable := false
+	checksumsAvailable := false
+	for _, a := range rel.Assets {
+		if a.Name == wantAsset {
+			assetAvailable = true
+		}
+		if a.Name == "checksums.txt" {
+			checksumsAvailable = true
+		}
+	}
+	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current_version": version.Version,
+		"latest_version":  latestVer,
+		"tag_name":        rel.TagName,
+		"has_update":      compareSemver(latestVer, version.Version),
+		"release_url":     rel.HTMLURL,
+		"published_at":    rel.PublishedAt,
+		"notes":           rel.Body,
+		"asset_name":      wantAsset,
+		"asset_available": assetAvailable && checksumsAvailable,
+	})
+}
+
+func parseChecksumsMap(r io.Reader) map[string]string {
+	out := make(map[string]string)
+	sc := bufio.NewScanner(io.LimitReader(r, 128<<10))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		sum := strings.ToLower(strings.TrimSpace(fields[0]))
+		if len(sum) != 64 {
+			continue
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(fields[1]), "*")
+		out[name] = sum
+	}
+	return out
+}
+
+func downloadVerifiedToTemp(ctx context.Context, client *http.Client, rawURL, expectedSHA, dir, pattern string, maxBytes int64) (string, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "pharos/"+version.Version)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+	}
+
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", "", err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxBytes+1))
+	closeErr := tmp.Close()
+	if err != nil {
+		return "", "", err
+	}
+	if closeErr != nil {
+		return "", "", closeErr
+	}
+	if n == 0 || n > maxBytes {
+		return "", "", fmt.Errorf("invalid binary size (%d bytes)", n)
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	if expectedSHA != "" && !strings.EqualFold(actual, expectedSHA) {
+		return "", "", fmt.Errorf("SHA-256 校验失败（期望 %s，实际 %s）", expectedSHA, actual)
+	}
+	cleanup = false
+	return tmpPath, actual, nil
+}
+
+func verifyControllerBinary(ctx context.Context, binPath string) (string, error) {
+	f, err := os.Open(binPath)
+	if err != nil {
+		return "", err
+	}
+	var magic [4]byte
+	_, err = io.ReadFull(f, magic[:])
+	_ = f.Close()
+	if err != nil || !bytes.Equal(magic[:], []byte{0x7f, 'E', 'L', 'F'}) {
+		return "", errors.New("上传或下载的文件不是有效的 Linux ELF 可执行文件")
+	}
+	if err := os.Chmod(binPath, 0o755); err != nil {
+		return "", err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(checkCtx, binPath, "version").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("新二进制自检失败（可能架构不匹配或文件损坏）: %w", err)
+	}
+	line := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(line, "pharos ") {
+		return "", fmt.Errorf("该文件不是 Pharos 主控二进制（version 输出：%q）", line)
+	}
+	fields := strings.Fields(line)
+	if len(fields) >= 2 {
+		return strings.TrimPrefix(fields[1], "v"), nil
+	}
+	return line, nil
+}
+
+func copyFileMode(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+func atomicReplaceExecutable(exePath, newBinPath string) error {
+	backupPath := exePath + ".prev"
+	if err := copyFileMode(exePath, backupPath, 0o755); err != nil {
+		return fmt.Errorf("备份旧版本二进制失败: %w", err)
+	}
+	if err := os.Chmod(newBinPath, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(newBinPath, exePath); err != nil {
+		return fmt.Errorf("原子替换主控二进制失败: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Request) {
+	exePath, canUpdate, reason := canSelfUpdateExecutable()
+	if !canUpdate {
+		writeError(w, http.StatusBadRequest, reason)
+		return
+	}
+	var req struct {
+		Mirror     string `json:"mirror"`
+		SyncAgents bool   `json:"sync_agents"`
+		Force      bool   `json:"force"`
+	}
+	_ = decodeJSON(r, &req)
+	mirrorPrefix, err := validateMirrorPrefix(req.Mirror)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if !selfUpdateInProgress.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "已有更新任务正在进行中，请稍候")
+		return
+	}
+	defer selfUpdateInProgress.Store(false)
+
+	relBase := "https://github.com/" + defaultPharosGitHubRepo + "/releases/latest/download"
+	client := &http.Client{Timeout: 180 * time.Second}
+
+	// Fetch checksums.txt (via mirror if specified)
+	csReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, applyMirror(mirrorPrefix, relBase+"/checksums.txt"), nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	csReq.Header.Set("User-Agent", "pharos/"+version.Version)
+	csResp, err := client.Do(csReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("下载 checksums.txt 失败: %v", err))
+		return
+	}
+	checksums := parseChecksumsMap(csResp.Body)
+	_ = csResp.Body.Close()
+	if csResp.StatusCode != http.StatusOK || len(checksums) == 0 {
+		writeError(w, http.StatusBadGateway, "无法获取有效的 Release checksums.txt")
+		return
+	}
+
+	assetName := fmt.Sprintf("pharos-linux-%s", runtime.GOARCH)
+	wantSHA := checksums[assetName]
+	if wantSHA == "" {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("checksums.txt 中未找到 %s", assetName))
+		return
+	}
+
+	exeDir := filepath.Dir(exePath)
+	tmpPath, _, err := downloadVerifiedToTemp(
+		r.Context(),
+		client,
+		applyMirror(mirrorPrefix, relBase+"/"+assetName),
+		wantSHA,
+		exeDir,
+		".pharos-update-*",
+		maxControllerUploadSize,
+	)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("下载主控二进制失败: %v", err))
+		return
+	}
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	detectedVer, err := verifyControllerBinary(r.Context(), tmpPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !req.Force && !compareSemver(detectedVer, version.Version) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前已是最新版本 v%s（远端 v%s）", version.Version, detectedVer))
+		return
+	}
+
+	// Optionally sync Linux agent binaries to pharos-data/agents/ before restarting
+	syncedAgents := make([]string, 0, 2)
+	if req.SyncAgents && s.agentsDir != "" {
+		_ = os.MkdirAll(s.agentsDir, 0o755)
+		for _, agName := range []string{"pharos-agent-linux-amd64", "pharos-agent-linux-arm64"} {
+			agSHA := checksums[agName]
+			if agSHA == "" {
+				continue
+			}
+			agTmp, _, err := downloadVerifiedToTemp(
+				r.Context(),
+				client,
+				applyMirror(mirrorPrefix, relBase+"/"+agName),
+				agSHA,
+				s.agentsDir,
+				".agent-sync-*",
+				maxAgentUploadSize,
+			)
+			if err != nil {
+				continue
+			}
+			if err := os.Chmod(agTmp, 0o755); err == nil {
+				if err := os.Rename(agTmp, filepath.Join(s.agentsDir, agName)); err == nil {
+					syncedAgents = append(syncedAgents, agName)
+					continue
+				}
+			}
+			_ = os.Remove(agTmp)
+		}
+	}
+
+	if err := atomicReplaceExecutable(exePath, tmpPath); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tmpPath = "" // renamed successfully
+
+	s.logger.Info("controller binary updated from GitHub, scheduling graceful restart",
+		"from", version.Version, "to", detectedVer, "synced_agents", syncedAgents)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"from_version":  version.Version,
+		"to_version":    detectedVer,
+		"synced_agents": syncedAgents,
+		"restarting":    true,
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	go func() {
+		time.Sleep(450 * time.Millisecond)
+		s.triggerSelfRestart()
+	}()
+}
+
+func (s *Server) handleAdminUpdateUpload(w http.ResponseWriter, r *http.Request) {
+	exePath, canUpdate, reason := canSelfUpdateExecutable()
+	if !canUpdate {
+		writeError(w, http.StatusBadRequest, reason)
+		return
+	}
+	if !selfUpdateInProgress.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "已有更新任务正在进行中，请稍候")
+		return
+	}
+	defer selfUpdateInProgress.Store(false)
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxControllerUploadSize)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "解析上传文件失败（最大支持 128 MB）")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "请选择主控二进制文件")
+		return
+	}
+	defer file.Close()
+
+	exeDir := filepath.Dir(exePath)
+	tmp, err := os.CreateTemp(exeDir, ".pharos-upload-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法创建临时文件")
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, file); err != nil {
+		_ = tmp.Close()
+		writeError(w, http.StatusInternalServerError, "写入上传文件失败")
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存上传文件失败")
+		return
+	}
+
+	detectedVer, err := verifyControllerBinary(r.Context(), tmpPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := atomicReplaceExecutable(exePath, tmpPath); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tmpPath = ""
+
+	s.logger.Info("controller binary updated via upload, scheduling graceful restart",
+		"from", version.Version, "to", detectedVer)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"from_version": version.Version,
+		"to_version":   detectedVer,
+		"restarting":   true,
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	go func() {
+		time.Sleep(450 * time.Millisecond)
+		s.triggerSelfRestart()
+	}()
+}
+
+func validateAgentMagic(name string, head []byte) error {
+	if len(head) < 4 {
+		return errors.New("文件过小，不是有效的二进制文件")
+	}
+	switch {
+	case strings.HasPrefix(name, "pharos-agent-linux-"):
+		if !bytes.Equal(head[:4], []byte{0x7f, 'E', 'L', 'F'}) {
+			return errors.New("Linux Agent 必须是有效的 ELF 二进制文件")
+		}
+	case strings.HasPrefix(name, "pharos-agent-windows-"):
+		if head[0] != 'M' || head[1] != 'Z' {
+			return errors.New("Windows Agent 必须是有效的 PE (.exe) 二进制文件")
+		}
+	case strings.HasPrefix(name, "pharos-agent-darwin-"):
+		macho := bytes.Equal(head[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}) ||
+			bytes.Equal(head[:4], []byte{0xce, 0xfa, 0xed, 0xfe}) ||
+			bytes.Equal(head[:4], []byte{0xfe, 0xed, 0xfa, 0xcf}) ||
+			bytes.Equal(head[:4], []byte{0xca, 0xfe, 0xba, 0xbe})
+		if !macho {
+			return errors.New("macOS Agent 必须是有效的 Mach-O 二进制文件")
+		}
+	}
+	return nil
+}
+
+func (s *Server) handleAdminUploadAgentBinary(w http.ResponseWriter, r *http.Request) {
+	if s.agentsDir == "" {
+		writeError(w, http.StatusBadRequest, "主控未配置 Agent 托管目录")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAgentUploadSize)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "解析上传文件失败（最大支持 64 MB）")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "请选择 Agent 二进制文件")
+		return
+	}
+	defer file.Close()
+
+	targetName := strings.TrimSpace(r.FormValue("name"))
+	if targetName == "" && header != nil {
+		targetName = filepath.Base(header.Filename)
+	}
+	allowed := map[string]bool{
+		"pharos-agent-linux-amd64":       true,
+		"pharos-agent-linux-arm64":       true,
+		"pharos-agent-darwin-amd64":      true,
+		"pharos-agent-darwin-arm64":      true,
+		"pharos-agent-windows-amd64.exe": true,
+	}
+	if !allowed[targetName] {
+		writeError(w, http.StatusBadRequest, "目标文件名不受支持，请选择对应平台与架构")
+		return
+	}
+
+	if err := os.MkdirAll(s.agentsDir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, "无法创建 agents 目录")
+		return
+	}
+	tmp, err := os.CreateTemp(s.agentsDir, ".agent-upload-*")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法创建临时文件")
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	h := sha256.New()
+	var headBuf bytes.Buffer
+	mw := io.MultiWriter(tmp, h)
+	n, err := io.Copy(mw, io.TeeReader(file, &limitedWriter{w: &headBuf, rem: 8}))
+	closeErr := tmp.Close()
+	if err != nil || closeErr != nil || n == 0 {
+		writeError(w, http.StatusInternalServerError, "保存 Agent 二进制失败")
+		return
+	}
+	if err := validateAgentMagic(targetName, headBuf.Bytes()); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, "设置文件权限失败")
+		return
+	}
+	dest := filepath.Join(s.agentsDir, targetName)
+	if err := os.Rename(tmpPath, dest); err != nil {
+		writeError(w, http.StatusInternalServerError, "写入 Agent 目录失败")
+		return
+	}
+	tmpPath = ""
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"name":          targetName,
+		"size_bytes":    n,
+		"sha256":        hex.EncodeToString(h.Sum(nil)),
+		"hosted_agents": s.listHostedAgents(),
+	})
+}
+
+type limitedWriter struct {
+	w   io.Writer
+	rem int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.rem <= 0 {
+		return len(p), nil
+	}
+	n := len(p)
+	if n > l.rem {
+		n = l.rem
+	}
+	if _, err := l.w.Write(p[:n]); err != nil {
+		return 0, err
+	}
+	l.rem -= n
+	return len(p), nil
+}

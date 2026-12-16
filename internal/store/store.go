@@ -502,6 +502,8 @@ func (s *Store) ensureNodeColumns() error {
 		{"billing_auto_renew", "ALTER TABLE nodes ADD COLUMN billing_auto_renew INTEGER NOT NULL DEFAULT 0"},
 		{"tags", "ALTER TABLE nodes ADD COLUMN tags TEXT NOT NULL DEFAULT ''"},
 		{"hide_for_guest", "ALTER TABLE nodes ADD COLUMN hide_for_guest INTEGER NOT NULL DEFAULT 0"},
+		{"bandwidth_in_mbps", "ALTER TABLE nodes ADD COLUMN bandwidth_in_mbps INTEGER NOT NULL DEFAULT 0"},
+		{"bandwidth_out_mbps", "ALTER TABLE nodes ADD COLUMN bandwidth_out_mbps INTEGER NOT NULL DEFAULT 0"},
 		{"latest_detail_json", "ALTER TABLE nodes ADD COLUMN latest_detail_json TEXT NOT NULL DEFAULT ''"},
 		{"traffic_version", "ALTER TABLE nodes ADD COLUMN traffic_version INTEGER NOT NULL DEFAULT 0"},
 	}
@@ -948,6 +950,8 @@ type NodeUpsertInput struct {
 	Tags               string
 	Note               string
 	HideForGuest       bool
+	BandwidthInMbps    int
+	BandwidthOutMbps   int
 	SortOrder          int
 	Traffic            model.TrafficConfig
 	Billing            model.BillingInfo
@@ -1102,7 +1106,11 @@ func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node,
 	ts := now.Unix()
 	mode := NormalizeTrafficMode(in.Traffic.Mode)
 	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
-	cycleStart, _ := CycleBounds(now, resetDay)
+	cycleStartUnix := ts
+	if resetDay > 0 {
+		cycleStart, _ := CycleBounds(now, resetDay)
+		cycleStartUnix = cycleStart.Unix()
+	}
 	billing := normalizeBilling(in.Billing)
 
 	var offset int64
@@ -1117,6 +1125,8 @@ func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node,
 	if in.HideForGuest {
 		hideInt = 1
 	}
+	bwIn := max(0, in.BandwidthInMbps)
+	bwOut := max(0, in.BandwidthOutMbps)
 	autoRenewInt := 0
 	if billing.AutoRenew {
 		autoRenewInt = 1
@@ -1124,16 +1134,16 @@ func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node,
 
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO nodes (
-	id, name, group_name, region, tags, note, hide_for_guest, token, sort_order,
+	id, name, group_name, region, tags, note, hide_for_guest, bandwidth_in_mbps, bandwidth_out_mbps, token, sort_order,
 	host_info_json, last_seen_at, created_at, updated_at,
 	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
 	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?, ?)`,
 		id, name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), normalizeTags(in.Tags),
-		strings.TrimSpace(in.Note), hideInt,
+		strings.TrimSpace(in.Note), hideInt, bwIn, bwOut,
 		token, in.SortOrder, ts, ts,
-		in.Traffic.LimitBytes, mode, resetDay, cycleStart.Unix(), offset,
+		in.Traffic.LimitBytes, mode, resetDay, cycleStartUnix, offset,
 		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt, autoRenewInt,
 	)
 	if err != nil {
@@ -1176,17 +1186,23 @@ FROM nodes WHERE id = ?`, id).Scan(
 	prevMode := NormalizeTrafficMode(cur.Mode)
 	mode := NormalizeTrafficMode(in.Traffic.Mode)
 	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
-	cycleStart, _ := CycleBounds(now, resetDay)
 	billing := normalizeBilling(in.Billing)
 
 	cur.LimitBytes = in.Traffic.LimitBytes
 	cur.Mode = mode
 	cur.ResetDay = resetDay
-	if cur.CycleStart == 0 || cur.CycleStart < cycleStart.Unix() {
-		cur.CycleStart = cycleStart.Unix()
-		cur.UsedIn = 0
-		cur.UsedOut = 0
-		cur.OffsetBytes = 0
+	if resetDay == 0 {
+		if cur.CycleStart == 0 {
+			cur.CycleStart = now.Unix()
+		}
+	} else {
+		cycleStart, _ := CycleBounds(now, resetDay)
+		if cur.CycleStart == 0 || cur.CycleStart < cycleStart.Unix() {
+			cur.CycleStart = cycleStart.Unix()
+			cur.UsedIn = 0
+			cur.UsedOut = 0
+			cur.OffsetBytes = 0
+		}
 	}
 	if prevMode != mode && in.CalibrateUsedBytes == nil {
 		// Old calibration offset was computed relative to the previous billing mode;
@@ -1194,7 +1210,12 @@ FROM nodes WHERE id = ?`, id).Scan(
 		cur.OffsetBytes = 0
 	}
 	if in.ResetCycleUsage {
-		cur.CycleStart = cycleStart.Unix()
+		if resetDay == 0 {
+			cur.CycleStart = now.Unix()
+		} else {
+			cycleStart, _ := CycleBounds(now, resetDay)
+			cur.CycleStart = cycleStart.Unix()
+		}
 		cur.UsedIn = 0
 		cur.UsedOut = 0
 		cur.OffsetBytes = 0
@@ -1208,6 +1229,8 @@ FROM nodes WHERE id = ?`, id).Scan(
 	if in.HideForGuest {
 		hideInt = 1
 	}
+	bwIn := max(0, in.BandwidthInMbps)
+	bwOut := max(0, in.BandwidthOutMbps)
 	autoRenewInt := 0
 	if billing.AutoRenew {
 		autoRenewInt = 1
@@ -1215,13 +1238,13 @@ FROM nodes WHERE id = ?`, id).Scan(
 
 	res, err := tx.ExecContext(ctx, `
 UPDATE nodes
-SET name = ?, group_name = ?, region = ?, tags = ?, note = ?, hide_for_guest = ?, sort_order = ?, updated_at = ?,
+SET name = ?, group_name = ?, region = ?, tags = ?, note = ?, hide_for_guest = ?, bandwidth_in_mbps = ?, bandwidth_out_mbps = ?, sort_order = ?, updated_at = ?,
 	traffic_limit = ?, traffic_mode = ?, traffic_reset_day = ?, traffic_cycle_start = ?,
 	traffic_used_in = ?, traffic_used_out = ?, traffic_offset = ?, traffic_version = traffic_version + 1,
 	billing_price = ?, billing_currency = ?, billing_cycle = ?, expires_at = ?, billing_auto_renew = ?
 WHERE id = ?`,
 		name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), normalizeTags(in.Tags),
-		strings.TrimSpace(in.Note), hideInt,
+		strings.TrimSpace(in.Note), hideInt, bwIn, bwOut,
 		in.SortOrder, now.Unix(),
 		cur.LimitBytes, cur.Mode, cur.ResetDay, cur.CycleStart,
 		cur.UsedIn, cur.UsedOut, cur.OffsetBytes,
@@ -1325,12 +1348,12 @@ func (s *Store) getNodeLocked(ctx context.Context, id string, includeToken bool)
 	var hideInt, autoRenewInt int
 	var ts TrafficState
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, group_name, region, tags, note, hide_for_guest, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
+SELECT id, name, group_name, region, tags, note, hide_for_guest, bandwidth_in_mbps, bandwidth_out_mbps, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
 	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
 	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
 FROM nodes WHERE id = ?`, id).Scan(
-		&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.Token, &n.SortOrder,
+		&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.BandwidthInMbps, &n.BandwidthOutMbps, &n.Token, &n.SortOrder,
 		&hostJSON, &lastSeen, &createdAt, &updatedAt,
 		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
 		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
@@ -1371,7 +1394,7 @@ func (s *Store) ListNodes(ctx context.Context, includeToken bool) ([]model.Node,
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, group_name, region, tags, note, hide_for_guest, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
+SELECT id, name, group_name, region, tags, note, hide_for_guest, bandwidth_in_mbps, bandwidth_out_mbps, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
 	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
 	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
@@ -1391,7 +1414,7 @@ ORDER BY sort_order ASC, created_at ASC`)
 		var hideInt, autoRenewInt int
 		var ts TrafficState
 		if err := rows.Scan(
-			&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.Token, &n.SortOrder,
+			&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.BandwidthInMbps, &n.BandwidthOutMbps, &n.Token, &n.SortOrder,
 			&hostJSON, &lastSeen, &createdAt, &updatedAt,
 			&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
 			&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,

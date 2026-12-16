@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -120,6 +121,12 @@ func runServer(args []string) error {
 	srv.SetTrustedProxies(cfg.Server.TrustedProxies)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	var restartRequested atomic.Bool
+	srv.SetSelfRestartHandler(func() {
+		restartRequested.Store(true)
+		stop()
+	})
 
 	init, _ := st.IsInitialized(ctx)
 	if !init {
@@ -244,7 +251,18 @@ func runServer(args []string) error {
 		if redirectServer != nil {
 			_ = redirectServer.Shutdown(shutCtx)
 		}
-		return httpSrv.Shutdown(shutCtx)
+		err := httpSrv.Shutdown(shutCtx)
+		if restartRequested.Load() {
+			_ = st.Close()
+			if os.Getenv("INVOCATION_ID") != "" {
+				// Running under systemd: clean exit lets systemd Restart=always start the updated binary.
+				logger.Info("self-update complete, exiting for systemd restart")
+				return nil
+			}
+			logger.Info("self-update complete, re-executing updated binary")
+			return execSelf()
+		}
+		return err
 	case err := <-errCh:
 		if redirectServer != nil {
 			_ = redirectServer.Close()

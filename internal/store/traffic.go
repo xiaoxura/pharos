@@ -31,8 +31,8 @@ func NormalizeTrafficMode(mode string) string {
 }
 
 func NormalizeResetDay(day int) int {
-	if day < 1 {
-		return 1
+	if day <= 0 {
+		return 0 // 0 means never reset (cumulative traffic pack)
 	}
 	if day > 31 {
 		return 31
@@ -41,8 +41,13 @@ func NormalizeResetDay(day int) int {
 }
 
 // CycleBounds returns [start, nextReset) for the billing cycle containing now.
+// Callers should check resetDay > 0 before invoking; if <= 0 it falls back to day 1.
 func CycleBounds(now time.Time, resetDay int) (time.Time, time.Time) {
-	resetDay = NormalizeResetDay(resetDay)
+	if resetDay <= 0 {
+		resetDay = 1
+	} else if resetDay > 31 {
+		resetDay = 31
+	}
 	loc := now.Location()
 	y, m, _ := now.Date()
 
@@ -99,16 +104,26 @@ func RawUsedForMode(mode string, usedIn, usedOut uint64) uint64 {
 func (ts TrafficState) ToStats(now time.Time) model.TrafficStats {
 	mode := NormalizeTrafficMode(ts.Mode)
 	resetDay := NormalizeResetDay(ts.ResetDay)
-	cycleStart, nextReset := CycleBounds(now, resetDay)
 
+	var cycleStartUnix, nextResetUnix int64
 	usedIn := ts.UsedIn
 	usedOut := ts.UsedOut
 	offset := ts.OffsetBytes
-	// If stored cycle is stale (node offline across reset boundary), show 0 for new cycle.
-	if ts.CycleStart > 0 && ts.CycleStart < cycleStart.Unix() {
-		usedIn = 0
-		usedOut = 0
-		offset = 0
+
+	if resetDay == 0 {
+		// Cumulative (never resets automatically across months).
+		cycleStartUnix = ts.CycleStart
+		nextResetUnix = 0
+	} else {
+		cycleStart, nextReset := CycleBounds(now, resetDay)
+		cycleStartUnix = cycleStart.Unix()
+		nextResetUnix = nextReset.Unix()
+		// If stored cycle is stale (node offline across reset boundary), show 0 for new cycle.
+		if ts.CycleStart > 0 && ts.CycleStart < cycleStartUnix {
+			usedIn = 0
+			usedOut = 0
+			offset = 0
+		}
 	}
 
 	raw := int64(RawUsedForMode(mode, usedIn, usedOut))
@@ -134,37 +149,45 @@ func (ts TrafficState) ToStats(now time.Time) model.TrafficStats {
 		LimitBytes:     ts.LimitBytes,
 		Mode:           mode,
 		ResetDay:       resetDay,
-		CycleStart:     cycleStart.Unix(),
-		NextResetAt:    nextReset.Unix(),
+		CycleStart:     cycleStartUnix,
+		NextResetAt:    nextResetUnix,
 		UsedIn:         usedIn,
 		UsedOut:        usedOut,
 		OffsetBytes:    offset,
 		UsedTotal:      usedTotal,
 		RemainingBytes: remaining,
 		UsedPercent:    pct,
+		BootIn:         ts.LastRawIn,
+		BootOut:        ts.LastRawOut,
 	}
 }
 
 // ApplySample updates traffic counters from raw cumulative NIC totals safely across reboots
-// and billing cycle rollovers.
+// and billing cycle rollovers (or continuously without reset when ResetDay == 0).
 func (ts *TrafficState) ApplySample(now time.Time, rawIn, rawOut uint64) {
 	ts.Mode = NormalizeTrafficMode(ts.Mode)
 	ts.ResetDay = NormalizeResetDay(ts.ResetDay)
 
-	cycleStart, _ := CycleBounds(now, ts.ResetDay)
-	cycleStartUnix := cycleStart.Unix()
+	if ts.ResetDay == 0 {
+		if ts.CycleStart == 0 {
+			ts.CycleStart = now.Unix()
+		}
+	} else {
+		cycleStart, _ := CycleBounds(now, ts.ResetDay)
+		cycleStartUnix := cycleStart.Unix()
 
-	if ts.CycleStart == 0 {
-		ts.CycleStart = cycleStartUnix
-	} else if ts.CycleStart < cycleStartUnix {
-		// Entered a new billing cycle: reset counters and re-baseline NIC totals.
-		ts.CycleStart = cycleStartUnix
-		ts.UsedIn = 0
-		ts.UsedOut = 0
-		ts.OffsetBytes = 0
-		ts.LastRawIn = rawIn
-		ts.LastRawOut = rawOut
-		return
+		if ts.CycleStart == 0 {
+			ts.CycleStart = cycleStartUnix
+		} else if ts.CycleStart < cycleStartUnix {
+			// Entered a new billing cycle: reset counters and re-baseline NIC totals.
+			ts.CycleStart = cycleStartUnix
+			ts.UsedIn = 0
+			ts.UsedOut = 0
+			ts.OffsetBytes = 0
+			ts.LastRawIn = rawIn
+			ts.LastRawOut = rawOut
+			return
+		}
 	}
 
 	// First ever sample for this node: establish baseline without counting historical boot bytes.

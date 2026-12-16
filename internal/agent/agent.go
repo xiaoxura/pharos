@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -23,6 +24,7 @@ type Runner struct {
 	cfg       config.AgentConfig
 	collector *Collector
 	logger    *slog.Logger
+	updating  atomic.Bool
 }
 
 func NewRunner(cfg config.AgentConfig, logger *slog.Logger) *Runner {
@@ -187,8 +189,13 @@ func (r *Runner) runSession(ctx context.Context) error {
 				return
 			}
 			var srvMsg model.ServerMessage
-			if json.Unmarshal(data, &srvMsg) == nil && srvMsg.Type == "probes" {
-				prober.SetTargets(srvMsg.Probes)
+			if json.Unmarshal(data, &srvMsg) == nil {
+				switch srvMsg.Type {
+				case "probes":
+					prober.SetTargets(srvMsg.Probes)
+				case "update":
+					go r.triggerUpdate(ctx, true)
+				}
 			}
 		}
 	}()

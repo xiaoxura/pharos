@@ -13,6 +13,7 @@ AGENT_ID=""
 AGENT_TOKEN=""
 INTERVAL="2"
 AUTO_UPDATE=""
+SOURCE=""
 UNINSTALL="false"
 
 usage() {
@@ -21,7 +22,7 @@ Pharos Agent Installer
 
 Usage:
   Install / Update:
-    sudo bash install-agent.sh --host <HOST> --port <PORT> [--tls] --id <ID> --token <TOKEN> [--interval 2] [--auto-update|--no-auto-update]
+    sudo bash install-agent.sh --host <HOST> --port <PORT> [--tls] --id <ID> --token <TOKEN> [--interval 2] [--source auto|controller|github] [--auto-update|--no-auto-update]
 
   Uninstall:
     sudo bash install-agent.sh --uninstall
@@ -36,6 +37,7 @@ while [[ $# -gt 0 ]]; do
     --id)             AGENT_ID="${2:-}"; shift 2 ;;
     --token)          AGENT_TOKEN="${2:-}"; shift 2 ;;
     --interval)       INTERVAL="${2:-2}"; shift 2 ;;
+    --source)         SOURCE="${2:-}"; shift 2 ;;
     --auto-update)    AUTO_UPDATE="true"; shift ;;
     --no-auto-update) AUTO_UPDATE="false"; shift ;;
     --github-repo)    GITHUB_REPO="${2:-xiaoxura/pharos}"; shift 2 ;;
@@ -102,6 +104,10 @@ if [[ ! "${GITHUB_REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
   echo "Error: invalid --github-repo value." >&2
   exit 1
 fi
+if [[ -n "${SOURCE}" && "${SOURCE}" != "auto" && "${SOURCE}" != "controller" && "${SOURCE}" != "github" ]]; then
+  echo "Error: --source must be one of: auto, controller, github." >&2
+  exit 1
+fi
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 if [[ "${OS}" != "linux" ]]; then
@@ -118,6 +124,25 @@ case "${RAW_ARCH}" in
     exit 1
     ;;
 esac
+
+# Prompt user for download source unless explicitly passed via --source.
+if [[ -z "${SOURCE}" ]]; then
+  if [[ -r /dev/tty && -w /dev/tty ]]; then
+    echo "" >/dev/tty
+    echo "请选择 Agent 二进制下载源：" >/dev/tty
+    echo "  1) 自动（优先主控，缺失时回退 GitHub）[默认]" >/dev/tty
+    echo "  2) 仅从主控下载（适合国内节点）" >/dev/tty
+    echo "  3) 从 GitHub Releases 下载（适合海外节点）" >/dev/tty
+    read -r -p "请输入选项 [1/2/3]: " SRC_REPLY </dev/tty || SRC_REPLY=""
+    case "${SRC_REPLY}" in
+      2) SOURCE="controller" ;;
+      3) SOURCE="github" ;;
+      *) SOURCE="auto" ;;
+    esac
+  else
+    SOURCE="auto"
+  fi
+fi
 
 # Prompt user for auto-update preference unless explicitly passed via flag.
 if [[ -z "${AUTO_UPDATE}" ]]; then
@@ -207,19 +232,23 @@ TMP_BIN="$(mktemp /tmp/pharos-agent.XXXXXX)"
 TMP_META="$(mktemp /tmp/pharos-agent-meta.XXXXXX)"
 trap 'rm -f "${TMP_BIN}" "${TMP_META}"' EXIT
 
-echo "Downloading ${BIN_NAME}..."
+echo "Downloading ${BIN_NAME} (source: ${SOURCE})..."
 DOWNLOADED="false"
 
-if download_file "${LATEST_URL}" "${TMP_META}" 2>/dev/null; then
-  CTRL_SHA="$(grep -Eo '"sha256"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]{64}"' "${TMP_META}" | head -n 1 | sed -E 's/.*"([0-9a-fA-F]{64})".*/\1/' || true)"
-  if [[ -n "${CTRL_SHA}" ]] && download_file "${PRIMARY_URL}" "${TMP_BIN}" 2>/dev/null && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${CTRL_SHA}"; then
-    echo "Downloaded and verified from controller (${PRIMARY_URL})."
-    DOWNLOADED="true"
+if [[ "${SOURCE}" == "auto" || "${SOURCE}" == "controller" ]]; then
+  if download_file "${LATEST_URL}" "${TMP_META}" 2>/dev/null; then
+    CTRL_SHA="$(grep -Eo '"sha256"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]{64}"' "${TMP_META}" | head -n 1 | sed -E 's/.*"([0-9a-fA-F]{64})".*/\1/' || true)"
+    if [[ -n "${CTRL_SHA}" ]] && download_file "${PRIMARY_URL}" "${TMP_BIN}" 2>/dev/null && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${CTRL_SHA}"; then
+      echo "Downloaded and verified from controller (${PRIMARY_URL})."
+      DOWNLOADED="true"
+    fi
   fi
 fi
 
-if [[ "${DOWNLOADED}" != "true" ]]; then
-  echo "Controller download unavailable or unverified, falling back to GitHub Releases..."
+if [[ "${DOWNLOADED}" != "true" && ( "${SOURCE}" == "auto" || "${SOURCE}" == "github" ) ]]; then
+  if [[ "${SOURCE}" == "auto" ]]; then
+    echo "Controller download unavailable or unverified, falling back to GitHub Releases..."
+  fi
   if download_file "${FALLBACK_CHECKSUMS_URL}" "${TMP_META}" 2>/dev/null; then
     GH_SHA="$(awk -v name="${BIN_NAME}" '$2 == name || $2 == ("*" name) {print tolower($1); exit}' "${TMP_META}")"
     if [[ -n "${GH_SHA}" ]] && download_file "${FALLBACK_URL}" "${TMP_BIN}" && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${GH_SHA}"; then
@@ -230,8 +259,12 @@ if [[ "${DOWNLOADED}" != "true" ]]; then
 fi
 
 if [[ "${DOWNLOADED}" != "true" ]]; then
-  echo "Error: failed to download and verify ${BIN_NAME} binary." >&2
-  echo "Tip: place ${BIN_NAME} in the controller's pharos-data/agents/ folder or publish a GitHub Release with checksums.txt." >&2
+  echo "Error: failed to download and verify ${BIN_NAME} binary (source=${SOURCE})." >&2
+  if [[ "${SOURCE}" == "controller" ]]; then
+    echo "Tip: upload ${BIN_NAME} to the controller's pharos-data/agents/ folder (via Settings -> Maintenance), or retry with --source github." >&2
+  else
+    echo "Tip: upload ${BIN_NAME} to the controller's pharos-data/agents/ folder or publish a GitHub Release with checksums.txt." >&2
+  fi
   exit 1
 fi
 

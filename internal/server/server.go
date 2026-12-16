@@ -52,6 +52,7 @@ type Server struct {
 	alertStreaks   map[string]int
 	startedAt      time.Time
 	authLimit      *authRateLimiter
+	selfRestart    func()
 	mux            *http.ServeMux
 }
 
@@ -174,6 +175,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/nodes", s.requireAdmin(s.handleAdminListNodes))
 	s.mux.HandleFunc("POST /api/admin/nodes", s.requireAdmin(s.handleAdminCreateNode))
 	s.mux.HandleFunc("PUT /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminUpdateNode))
+	s.mux.HandleFunc("POST /api/admin/nodes/update-all", s.requireAdmin(s.handleAdminTriggerUpdateAll))
+	s.mux.HandleFunc("POST /api/admin/nodes/{id}/update", s.requireAdmin(s.handleAdminTriggerNodeUpdate))
 	s.mux.HandleFunc("POST /api/admin/nodes/{id}/rotate-token", s.requireAdmin(s.handleAdminRotateToken))
 	s.mux.HandleFunc("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
 	s.mux.HandleFunc("GET /api/admin/probes", s.requireAdmin(s.handleAdminListProbes))
@@ -192,6 +195,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/system/backup", s.requireAdmin(s.handleAdminCreateBackup))
 	s.mux.HandleFunc("GET /api/admin/system/backup", s.requireAdmin(s.handleAdminDownloadBackup))
 	s.mux.HandleFunc("POST /api/admin/system/restore", s.requireAdmin(s.handleAdminRestoreBackup))
+	s.mux.HandleFunc("GET /api/admin/system/update/info", s.requireAdmin(s.handleAdminUpdateInfo))
+	s.mux.HandleFunc("POST /api/admin/system/update/check", s.requireAdmin(s.handleAdminUpdateCheck))
+	s.mux.HandleFunc("POST /api/admin/system/update/github", s.requireAdmin(s.handleAdminUpdateFromGitHub))
+	s.mux.HandleFunc("POST /api/admin/system/update/upload", s.requireAdmin(s.handleAdminUpdateUpload))
+	s.mux.HandleFunc("POST /api/admin/system/agents/upload", s.requireAdmin(s.handleAdminUploadAgentBinary))
 	s.mux.HandleFunc("GET /api/admin/alerts/settings", s.requireAdmin(s.handleAdminGetAlertSettings))
 	s.mux.HandleFunc("PUT /api/admin/alerts/settings", s.requireAdmin(s.handleAdminUpdateAlertSettings))
 	s.mux.HandleFunc("GET /api/admin/alerts", s.requireAdmin(s.handleAdminListAlerts))
@@ -686,10 +694,12 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		Tags               string  `json:"tags"`
 		Note               string  `json:"note"`
 		HideForGuest       bool    `json:"hide_for_guest"`
+		BandwidthInMbps    int     `json:"bandwidth_in_mbps"`
+		BandwidthOutMbps   int     `json:"bandwidth_out_mbps"`
 		SortOrder          int     `json:"sort_order"`
 		TrafficLimitBytes  uint64  `json:"traffic_limit_bytes"`
 		TrafficMode        string  `json:"traffic_mode"`
-		TrafficResetDay    int     `json:"traffic_reset_day"`
+		TrafficResetDay    *int    `json:"traffic_reset_day"`
 		CalibrateUsedBytes *uint64 `json:"calibrate_used_bytes"`
 		BillingPrice       float64 `json:"billing_price"`
 		BillingCurrency    string  `json:"billing_currency"`
@@ -701,18 +711,24 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
+	resetDay := 1
+	if req.TrafficResetDay != nil {
+		resetDay = *req.TrafficResetDay
+	}
 	node, err := s.store.CreateNode(r.Context(), store.NodeUpsertInput{
 		Name:         req.Name,
 		GroupName:    req.GroupName,
 		Region:       req.Region,
-		Tags:         req.Tags,
-		Note:         req.Note,
-		HideForGuest: req.HideForGuest,
-		SortOrder:    req.SortOrder,
+		Tags:             req.Tags,
+		Note:             req.Note,
+		HideForGuest:     req.HideForGuest,
+		BandwidthInMbps:  req.BandwidthInMbps,
+		BandwidthOutMbps: req.BandwidthOutMbps,
+		SortOrder:        req.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: req.TrafficLimitBytes,
 			Mode:       req.TrafficMode,
-			ResetDay:   req.TrafficResetDay,
+			ResetDay:   resetDay,
 		},
 		Billing: model.BillingInfo{
 			Price:     req.BillingPrice,
@@ -739,10 +755,12 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		Tags               string  `json:"tags"`
 		Note               string  `json:"note"`
 		HideForGuest       bool    `json:"hide_for_guest"`
+		BandwidthInMbps    int     `json:"bandwidth_in_mbps"`
+		BandwidthOutMbps   int     `json:"bandwidth_out_mbps"`
 		SortOrder          int     `json:"sort_order"`
 		TrafficLimitBytes  uint64  `json:"traffic_limit_bytes"`
 		TrafficMode        string  `json:"traffic_mode"`
-		TrafficResetDay    int     `json:"traffic_reset_day"`
+		TrafficResetDay    *int    `json:"traffic_reset_day"`
 		CalibrateUsedBytes *uint64 `json:"calibrate_used_bytes"`
 		ResetCycleUsage    bool    `json:"reset_cycle_usage"`
 		BillingPrice       float64 `json:"billing_price"`
@@ -755,18 +773,24 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
+	resetDay := 1
+	if req.TrafficResetDay != nil {
+		resetDay = *req.TrafficResetDay
+	}
 	node, err := s.store.UpdateNode(r.Context(), id, store.NodeUpsertInput{
 		Name:         req.Name,
 		GroupName:    req.GroupName,
 		Region:       req.Region,
-		Tags:         req.Tags,
-		Note:         req.Note,
-		HideForGuest: req.HideForGuest,
-		SortOrder:    req.SortOrder,
+		Tags:             req.Tags,
+		Note:             req.Note,
+		HideForGuest:     req.HideForGuest,
+		BandwidthInMbps:  req.BandwidthInMbps,
+		BandwidthOutMbps: req.BandwidthOutMbps,
+		SortOrder:        req.SortOrder,
 		Traffic: model.TrafficConfig{
 			LimitBytes: req.TrafficLimitBytes,
 			Mode:       req.TrafficMode,
-			ResetDay:   req.TrafficResetDay,
+			ResetDay:   resetDay,
 		},
 		Billing: model.BillingInfo{
 			Price:     req.BillingPrice,
@@ -788,6 +812,41 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.ReloadTraffic(r.Context(), id)
 	writeJSON(w, http.StatusOK, node)
+}
+
+func (s *Server) handleAdminTriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.store.GetNode(r.Context(), id, false); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "node not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+	if !s.hub.TriggerNodeUpdate(id) {
+		writeError(w, http.StatusConflict, "节点当前离线，无法下发更新指令")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"node_id":        id,
+		"target_version": version.Version,
+	})
+}
+
+func (s *Server) handleAdminTriggerUpdateAll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Force bool `json:"force"`
+	}
+	_ = decodeJSON(r, &req)
+	sent, skipped := s.hub.TriggerUpdateAll(!req.Force, version.Version)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"sent_count":     len(sent),
+		"node_ids":       sent,
+		"skipped_count":  skipped,
+		"target_version": version.Version,
+	})
 }
 
 func (s *Server) handleAdminRotateToken(w http.ResponseWriter, r *http.Request) {

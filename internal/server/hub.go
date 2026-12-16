@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -318,6 +319,70 @@ func (h *Hub) BroadcastProbes(ctx context.Context) {
 	}
 }
 
+// TriggerNodeUpdate sends an immediate update command to one connected agent.
+// Returns false if the node is currently offline.
+func (h *Hub) TriggerNodeUpdate(nodeID string) bool {
+	now := time.Now()
+	threshold := h.OfflineThreshold()
+
+	h.mu.RLock()
+	la, ok := h.agents[nodeID]
+	online := ok && la != nil && la.conn != nil && now.Sub(la.lastSeen) <= threshold
+	h.mu.RUnlock()
+
+	if !online {
+		return false
+	}
+
+	go func(a *liveAgent) {
+		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = a.writeMsg(pctx, model.ServerMessage{Type: "update"})
+	}(la)
+	return true
+}
+
+// TriggerUpdateAll sends an immediate update command to online agents.
+// When onlyOutdated is true, agents already reporting currentVer are skipped.
+func (h *Hub) TriggerUpdateAll(onlyOutdated bool, currentVer string) (sent []string, skipped int) {
+	now := time.Now()
+	threshold := h.OfflineThreshold()
+	cleanCur := strings.TrimPrefix(strings.TrimSpace(currentVer), "v")
+
+	type target struct {
+		id string
+		la *liveAgent
+	}
+	h.mu.RLock()
+	var targets []target
+	for id, la := range h.agents {
+		if la == nil || la.conn == nil || now.Sub(la.lastSeen) > threshold {
+			continue
+		}
+		if onlyOutdated && cleanCur != "" && la.hostInfo != nil {
+			agentVer := strings.TrimPrefix(strings.TrimSpace(la.hostInfo.AgentVersion), "v")
+			if agentVer != "" && agentVer == cleanCur {
+				skipped++
+				continue
+			}
+		}
+		targets = append(targets, target{id: id, la: la})
+	}
+	h.mu.RUnlock()
+
+	msg := model.ServerMessage{Type: "update"}
+	sent = make([]string, 0, len(targets))
+	for _, t := range targets {
+		sent = append(sent, t.id)
+		go func(a *liveAgent) {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = a.writeMsg(pctx, msg)
+		}(t.la)
+	}
+	return sent, skipped
+}
+
 // ResetRuntime closes all live agent connections and clears in-memory caches.
 // Used after a database restore so agents reconnect and re-authenticate.
 func (h *Hub) ResetRuntime(ctx context.Context) {
@@ -375,10 +440,12 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 			Name:         n.Name,
 			GroupName:    n.GroupName,
 			Region:       n.Region,
-			Tags:         n.Tags,
-			Note:         n.Note,
-			HideForGuest: n.HideForGuest,
-			SortOrder:    n.SortOrder,
+			Tags:             n.Tags,
+			Note:             n.Note,
+			HideForGuest:     n.HideForGuest,
+			BandwidthInMbps:  n.BandwidthInMbps,
+			BandwidthOutMbps: n.BandwidthOutMbps,
+			SortOrder:        n.SortOrder,
 			LastSeenAt:   n.LastSeenAt,
 			HostInfo:     n.HostInfo,
 			Traffic:      n.Traffic,
@@ -456,10 +523,12 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 		Name:         n.Name,
 		GroupName:    n.GroupName,
 		Region:       n.Region,
-		Tags:         n.Tags,
-		Note:         n.Note,
-		HideForGuest: n.HideForGuest,
-		SortOrder:    n.SortOrder,
+		Tags:             n.Tags,
+		Note:             n.Note,
+		HideForGuest:     n.HideForGuest,
+		BandwidthInMbps:  n.BandwidthInMbps,
+		BandwidthOutMbps: n.BandwidthOutMbps,
+		SortOrder:        n.SortOrder,
 		LastSeenAt:   n.LastSeenAt,
 		HostInfo:     n.HostInfo,
 		Traffic:      n.Traffic,

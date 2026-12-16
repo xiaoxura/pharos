@@ -184,6 +184,31 @@ func TestServerSetupAuthAndAgentFlow(t *testing.T) {
 		t.Fatalf("expected 1 persisted point, got %d", len(histResp.Points))
 	}
 
+	// 7b. Trigger remote agent update over WebSocket and verify agent receives {"type":"update"}
+	resp, err = client.Post(ts.URL+"/api/admin/nodes/"+created.ID+"/update", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("trigger node update failed: %v %v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+
+	gotUpdate := false
+	readCtx, readCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer readCancel()
+	for i := 0; i < 4; i++ {
+		_, raw, rerr := conn.Read(readCtx)
+		if rerr != nil {
+			break
+		}
+		var srvMsg model.ServerMessage
+		if json.Unmarshal(raw, &srvMsg) == nil && srvMsg.Type == "update" {
+			gotUpdate = true
+			break
+		}
+	}
+	if !gotUpdate {
+		t.Fatalf("expected agent WebSocket to receive update command")
+	}
+
 	// 8. Logout and verify admin route rejects unauthenticated access
 	resp, err = client.Post(ts.URL+"/api/auth/logout", "application/json", bytes.NewReader(nil))
 	if err != nil || resp.StatusCode != http.StatusOK {

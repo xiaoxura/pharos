@@ -22,10 +22,10 @@ const (
 type TrafficConfig struct {
 	LimitBytes uint64 `json:"limit_bytes"` // 0 means unlimited
 	Mode       string `json:"mode"`        // both | out | in | max
-	ResetDay   int    `json:"reset_day"`   // 1..31
+	ResetDay   int    `json:"reset_day"`   // 0 = never reset (cumulative), 1..31 = monthly reset day
 }
 
-// TrafficStats represents current billing cycle traffic usage for a node.
+// TrafficStats represents current billing cycle (or cumulative) traffic usage for a node.
 type TrafficStats struct {
 	LimitBytes     uint64  `json:"limit_bytes"`
 	Mode           string  `json:"mode"`
@@ -38,6 +38,8 @@ type TrafficStats struct {
 	UsedTotal      uint64  `json:"used_total"`
 	RemainingBytes uint64  `json:"remaining_bytes"`
 	UsedPercent    float64 `json:"used_percent"`
+	BootIn         uint64  `json:"boot_in,omitempty"`
+	BootOut        uint64  `json:"boot_out,omitempty"`
 }
 
 // BillingInfo stores optional VPS renewal & cost metadata.
@@ -213,10 +215,12 @@ type Node struct {
 	Name         string       `json:"name"`
 	GroupName    string       `json:"group_name"`
 	Region       string       `json:"region"`
-	Tags         string       `json:"tags,omitempty"`
-	Note         string       `json:"note"`
-	HideForGuest bool         `json:"hide_for_guest,omitempty"`
-	Token        string       `json:"token,omitempty"`
+	Tags             string       `json:"tags,omitempty"`
+	Note             string       `json:"note"`
+	HideForGuest     bool         `json:"hide_for_guest,omitempty"`
+	BandwidthInMbps  int          `json:"bandwidth_in_mbps,omitempty"`
+	BandwidthOutMbps int          `json:"bandwidth_out_mbps,omitempty"`
+	Token            string       `json:"token,omitempty"`
 	SortOrder    int          `json:"sort_order"`
 	Traffic      TrafficStats `json:"traffic"`
 	Billing      BillingInfo  `json:"billing"`
@@ -232,10 +236,12 @@ type NodeOverview struct {
 	Name         string          `json:"name"`
 	GroupName    string          `json:"group_name"`
 	Region       string          `json:"region"`
-	Tags         string          `json:"tags,omitempty"`
-	Note         string          `json:"note,omitempty"`
-	HideForGuest bool            `json:"hide_for_guest,omitempty"`
-	SortOrder    int             `json:"sort_order"`
+	Tags             string          `json:"tags,omitempty"`
+	Note             string          `json:"note,omitempty"`
+	HideForGuest     bool            `json:"hide_for_guest,omitempty"`
+	BandwidthInMbps  int             `json:"bandwidth_in_mbps,omitempty"`
+	BandwidthOutMbps int             `json:"bandwidth_out_mbps,omitempty"`
+	SortOrder        int             `json:"sort_order"`
 	Online       bool            `json:"online"`
 	LastSeenAt   *time.Time      `json:"last_seen_at,omitempty"`
 	HostInfo     *HostInfo       `json:"host_info,omitempty"`
@@ -256,7 +262,7 @@ type AgentMessage struct {
 
 // ServerMessage is the envelope sent over WebSocket from Server to Agent.
 type ServerMessage struct {
-	Type    string        `json:"type"` // "ack", "pong", "probes", "error"
+	Type    string        `json:"type"` // "ack", "pong", "probes", "update", "error"
 	Message string        `json:"message,omitempty"`
 	Probes  []ProbeTarget `json:"probes,omitempty"`
 }
