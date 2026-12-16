@@ -60,9 +60,7 @@ export function SetupView({ onCompleted }: Props) {
 
       <div className="w-full max-w-sm">
         <div className="flex flex-col items-center text-center mb-7">
-          <div className="w-11 h-11 rounded-[var(--ok-r-2)] ph-brand-mark flex items-center justify-center mb-4">
-            <Logo className="w-6 h-6" />
-          </div>
+          <Logo className="w-12 h-12 rounded-[var(--ok-r-2)] mb-4 shadow-sm" />
           <h1 className="text-xl font-medium tracking-tight ph-text">初始化 Pharos</h1>
           <p className="text-xs ph-text-2 mt-1.5">
             首次运行安装模式，请创建管理员账号以开始使用

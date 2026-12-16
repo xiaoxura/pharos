@@ -502,9 +502,7 @@ export function App() {
               onClick={() => navigate({ page: 'dashboard' })}
               className="flex items-center gap-2.5 text-left cursor-pointer"
             >
-              <div className="w-7 h-7 rounded-[var(--ok-r-1)] ph-brand-mark flex items-center justify-center shrink-0">
-                <Logo className="w-4 h-4" />
-              </div>
+              <Logo className="w-7 h-7 rounded-[var(--ok-r-1)]" />
               <span className="font-medium text-sm tracking-tight ph-text truncate">
                 {boot.site_name}
               </span>

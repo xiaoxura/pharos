@@ -321,9 +321,7 @@ export function AdminView({
         {/* Brand */}
         <div className="h-14 px-4 border-b ph-border flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-[var(--ok-r-1)] ph-brand-mark flex items-center justify-center shrink-0">
-              <Logo className="w-4 h-4" />
-            </div>
+            <Logo className="w-7 h-7 rounded-[var(--ok-r-1)]" />
             <span className="font-medium text-sm ph-text truncate">{settings.site_name}</span>
           </div>
           <Badge tone="neutral">控制台</Badge>

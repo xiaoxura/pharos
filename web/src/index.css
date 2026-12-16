@@ -106,11 +106,6 @@
   background-color: var(--ok-hover);
 }
 
-.ph-brand-mark {
-  background-color: var(--ok-inverse);
-  color: var(--ok-on-inverse);
-}
-
 .ph-table th {
   color: var(--ok-text-3);
   font-weight: 500;

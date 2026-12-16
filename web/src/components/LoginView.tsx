@@ -73,9 +73,7 @@ export function LoginView({ siteName, fullPage = false, onSuccess, onClose }: Pr
         </div>
         <div className="w-full max-w-sm ph-card p-6">
           <div className="flex items-center gap-2.5 mb-5">
-            <div className="w-8 h-8 rounded-[var(--ok-r-1)] ph-brand-mark flex items-center justify-center">
-              <Logo className="w-4 h-4" />
-            </div>
+            <Logo className="w-9 h-9 rounded-[var(--ok-r-1)]" />
             <div>
               <h2 className="text-base font-medium ph-text leading-tight">{siteName}</h2>
               <p className="text-xs ph-text-3">管理员登录</p>
@@ -95,7 +93,7 @@ export function LoginView({ siteName, fullPage = false, onSuccess, onClose }: Pr
       }}
       title={siteName}
       description="管理员登录"
-      icon={<Logo className="w-4 h-4" />}
+      icon={<Logo className="w-10 h-10 rounded-[inherit]" />}
       tone="neutral"
       size={380}
       closable

@@ -1,4 +1,8 @@
-# Pharos
+<p align="center">
+  <img src="web/public/logo.png" alt="Pharos Logo" width="88" height="88" style="border-radius: 20px;" />
+</p>
+
+<h1 align="center">Pharos</h1>
 
 轻量级 Go 服务器探针与 VPS 监控面板：单仓库零 CGO 双二进制（`pharos` 主控 + 轻量 `pharos-agent`）、实时硬件与网络监控、月流量配额统计、网络延迟/丢包探针、VPS 账单管理、内置 MCP Server（AI Agent 运维）以及基于 Oink UI 的极简前端内嵌（`go:embed`）。
 
