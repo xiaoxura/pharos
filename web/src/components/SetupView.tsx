@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react'
+import { Alert, Button, Input, toast } from 'oink-ui'
 import { api } from '../api'
 import type { BootstrapStatus } from '../types'
 import { Logo } from './Logo'
+import { ThemeToggle } from './ThemeToggle'
 
 interface Props {
   onCompleted: (status: BootstrapStatus) => void
@@ -9,6 +11,7 @@ interface Props {
 
 export function SetupView({ onCompleted }: Props) {
   const [siteName, setSiteName] = useState('Pharos')
+  const [publicUrl, setPublicUrl] = useState(() => window.location.origin)
   const [username, setUsername] = useState('admin')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -36,9 +39,11 @@ export function SetupView({ onCompleted }: Props) {
     try {
       const status = await api.setup({
         site_name: siteName.trim() || 'Pharos',
+        public_url: publicUrl.trim(),
         username: username.trim(),
         password,
       })
+      toast.success('初始化完成，欢迎使用 Pharos')
       onCompleted(status)
     } catch (err) {
       setError(err instanceof Error ? err.message : '初始化失败')
@@ -48,84 +53,83 @@ export function SetupView({ onCompleted }: Props) {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-zinc-50 px-4 py-12">
+    <div className="min-h-screen flex items-center justify-center ph-canvas px-4 py-12 relative">
+      <div className="absolute top-4 right-4">
+        <ThemeToggle />
+      </div>
+
       <div className="w-full max-w-sm">
-        <div className="flex flex-col items-center text-center mb-8">
-          <div className="w-11 h-11 rounded-xl bg-zinc-900 text-white flex items-center justify-center mb-4">
+        <div className="flex flex-col items-center text-center mb-7">
+          <div className="w-11 h-11 rounded-[var(--ok-r-2)] ph-brand-mark flex items-center justify-center mb-4">
             <Logo className="w-6 h-6" />
           </div>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">初始化 Pharos</h1>
-          <p className="text-sm text-zinc-500 mt-1.5">
+          <h1 className="text-xl font-medium tracking-tight ph-text">初始化 Pharos</h1>
+          <p className="text-xs ph-text-2 mt-1.5">
             首次运行安装模式，请创建管理员账号以开始使用
           </p>
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="bg-white border border-zinc-200 rounded-xl p-6 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
-        >
+        <form onSubmit={handleSubmit} className="ph-card p-6 space-y-4">
           <div>
-            <label className="block text-xs font-medium text-zinc-600 mb-1.5">站点名称</label>
-            <input
-              type="text"
-              value={siteName}
-              onChange={(e) => setSiteName(e.target.value)}
-              placeholder="Pharos"
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
-            />
+            <label className="block text-xs ph-text-2 mb-1.5">站点名称</label>
+            <Input size="sm" value={siteName} onChange={setSiteName} placeholder="Pharos" />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-600 mb-1.5">管理员账号</label>
-            <input
-              type="text"
+            <label className="block text-xs ph-text-2 mb-1.5">访问地址（域名 / IP）</label>
+            <Input
+              size="sm"
+              value={publicUrl}
+              onChange={setPublicUrl}
+              placeholder="https://probe.example.com 或 http://1.2.3.4:28080"
+            />
+            <p className="text-[11px] ph-text-3 mt-1.5 leading-relaxed">
+              用于拼接节点一键安装命令与 MCP 端点地址，初始化后可随时在系统设置中修改。
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs ph-text-2 mb-1.5">管理员账号</label>
+            <Input
+              size="sm"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={setUsername}
               autoComplete="username"
               required
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-600 mb-1.5">管理员密码</label>
-            <input
+            <label className="block text-xs ph-text-2 mb-1.5">管理员密码</label>
+            <Input
+              size="sm"
               type="password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={setPassword}
               autoComplete="new-password"
               placeholder="至少 6 位"
               required
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-600 mb-1.5">确认密码</label>
-            <input
+            <label className="block text-xs ph-text-2 mb-1.5">确认密码</label>
+            <Input
+              size="sm"
               type="password"
               value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
+              onChange={setConfirm}
               autoComplete="new-password"
               placeholder="再次输入密码"
               required
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
             />
           </div>
 
-          {error && (
-            <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200/80 rounded-lg px-3 py-2">
-              {error}
-            </div>
-          )}
+          {error && <Alert tone="danger">{error}</Alert>}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full h-9 rounded-lg bg-zinc-900 text-white text-sm font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            {submitting ? '正在完成初始化...' : '完成安装并进入面板'}
-          </button>
+          <Button type="submit" variant="primary" size="md" block loading={submitting}>
+            完成安装并进入面板
+          </Button>
         </form>
       </div>
     </div>

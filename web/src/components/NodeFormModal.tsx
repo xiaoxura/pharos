@@ -1,9 +1,23 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Globe, RotateCcw } from 'lucide-react'
+import {
+  Accordion,
+  Alert,
+  Button,
+  Chip,
+  DatePicker,
+  Input,
+  Segmented,
+  Select,
+  toast,
+  type SelectOptions,
+} from 'oink-ui'
 import { api } from '../api'
-import type { AdminNode, TrafficMode } from '../types'
+import type { AdminNode, BillingCycle, TrafficMode } from '../types'
 import { formatBytes, GIB, splitQuotaBytes, toQuotaBytes } from '../utils/format'
+import { normalizeRegionCode, REGION_OPTIONS, regionName } from '../utils/regions'
 import { Modal } from './Modal'
+import { FlagSvg } from './RegionBadge'
 
 const MODE_OPTIONS: { value: TrafficMode; label: string; hint: string }[] = [
   { value: 'both', label: '双向合计', hint: '入 + 出' },
@@ -20,62 +34,127 @@ const QUOTA_PRESETS: { label: string; value: string; unit: 'GB' | 'TB' }[] = [
   { label: '5 TB', value: '5', unit: 'TB' },
 ]
 
+const CYCLE_OPTIONS: SelectOptions = [
+  { value: '__none__', label: '不设置' },
+  { value: 'monthly', label: '月付' },
+  { value: 'quarterly', label: '季付' },
+  { value: 'semiannual', label: '半年付' },
+  { value: 'annual', label: '年付' },
+  { value: 'onetime', label: '一次性' },
+]
+
+const CURRENCY_OPTIONS: SelectOptions = [
+  { value: 'CNY', label: '¥ CNY' },
+  { value: 'USD', label: '$ USD' },
+  { value: 'EUR', label: '€ EUR' },
+  { value: 'HKD', label: 'HK$' },
+  { value: 'JPY', label: '¥ JPY' },
+]
+
+const UNIT_OPTIONS: SelectOptions = [
+  { value: 'GB', label: 'GB' },
+  { value: 'TB', label: 'TB' },
+]
+
 interface Props {
   open: boolean
-  node: AdminNode | null // null => create mode
+  node: AdminNode | null
   onClose: () => void
-  onSaved: (saved: AdminNode, isNew: boolean) => void
+  onSaved: (node: AdminNode, isNew: boolean) => void
   onRequestResetCycle?: (node: AdminNode) => void
 }
 
-export function NodeFormModal({
-  open,
-  node,
-  onClose,
-  onSaved,
-  onRequestResetCycle,
-}: Props) {
+export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycle }: Props) {
   const [name, setName] = useState('')
   const [groupName, setGroupName] = useState('')
-  const [region, setRegion] = useState('')
+  const [region, setRegion] = useState('__auto__')
   const [note, setNote] = useState('')
-  const [sortOrder, setSortOrder] = useState(0)
+  const [sortOrder, setSortOrder] = useState('0')
+
   const [limitVal, setLimitVal] = useState('')
   const [limitUnit, setLimitUnit] = useState<'GB' | 'TB'>('GB')
   const [mode, setMode] = useState<TrafficMode>('both')
-  const [resetDay, setResetDay] = useState(1)
+  const [resetDay, setResetDay] = useState('1')
   const [calibrateGB, setCalibrateGB] = useState('')
-  const [showAdvanced, setShowAdvanced] = useState(false)
+
+  const [billingPrice, setBillingPrice] = useState('')
+  const [billingCurrency, setBillingCurrency] = useState('CNY')
+  const [billingCycle, setBillingCycle] = useState<string>('__none__')
+  const [expiresDate, setExpiresDate] = useState<Date | null>(null)
+  const [advancedOpen, setAdvancedOpen] = useState<string[]>([])
+
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+
+  const regionSelectOptions = useMemo<SelectOptions>(() => {
+    const groups: SelectOptions = [
+      {
+        value: '__auto__',
+        label: '自动识别（按 IP）',
+        icon: <Globe className="w-3.5 h-3.5 ph-text-3" />,
+      },
+    ]
+    const areas = Array.from(new Set(REGION_OPTIONS.map((r) => r.area)))
+    for (const area of areas) {
+      groups.push({
+        label: area,
+        options: REGION_OPTIONS.filter((r) => r.area === area).map((r) => ({
+          value: r.code,
+          label: `${r.code} · ${r.name}`,
+          textValue: `${r.code} ${r.name}`,
+          icon: <FlagSvg code={r.code} />,
+        })),
+      })
+    }
+    const cur = region !== '__auto__' ? normalizeRegionCode(region) : ''
+    if (cur && !REGION_OPTIONS.some((r) => r.code === cur)) {
+      groups.push({
+        value: cur,
+        label: `${cur} · ${regionName(cur)}`,
+        icon: <FlagSvg code={cur} />,
+      })
+    }
+    return groups
+  }, [region])
 
   useEffect(() => {
     if (!open) return
     if (node) {
-      const q = splitQuotaBytes(node.traffic?.limit_bytes ?? 0)
+      const split = splitQuotaBytes(node.traffic?.limit_bytes ?? 0)
       setName(node.name)
       setGroupName(node.group_name)
-      setRegion(node.region)
+      setRegion(node.region ? normalizeRegionCode(node.region) : '__auto__')
       setNote(node.note)
-      setSortOrder(node.sort_order)
-      setLimitVal(q.value)
-      setLimitUnit(q.unit)
+      setSortOrder(String(node.sort_order ?? 0))
+      setLimitVal(split.value)
+      setLimitUnit(split.unit)
       setMode(node.traffic?.mode || 'both')
-      setResetDay(node.traffic?.reset_day || 1)
+      setResetDay(String(node.traffic?.reset_day || 1))
       setCalibrateGB('')
-      setShowAdvanced(Boolean(node.note || node.sort_order !== 0))
+      const b = node.billing
+      setBillingPrice(b?.price ? String(b.price) : '')
+      setBillingCurrency(b?.currency || 'CNY')
+      setBillingCycle(b?.cycle || '__none__')
+      setExpiresDate(b?.expires_at ? new Date(b.expires_at * 1000) : null)
+      setAdvancedOpen(
+        Boolean(node.note || node.sort_order || b?.price || b?.expires_at) ? ['advanced'] : [],
+      )
     } else {
       setName('')
       setGroupName('')
-      setRegion('')
+      setRegion('__auto__')
       setNote('')
-      setSortOrder(0)
+      setSortOrder('0')
       setLimitVal('')
       setLimitUnit('GB')
       setMode('both')
-      setResetDay(1)
+      setResetDay('1')
       setCalibrateGB('')
-      setShowAdvanced(false)
+      setBillingPrice('')
+      setBillingCurrency('CNY')
+      setBillingCycle('__none__')
+      setExpiresDate(null)
+      setAdvancedOpen([])
     }
     setError('')
   }, [open, node])
@@ -83,37 +162,67 @@ export function NodeFormModal({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (!name.trim()) {
-      setError('请输入节点名称')
+      setError('请填写节点名称')
       return
     }
     setSaving(true)
     setError('')
-
     try {
-      const calNum = Number(calibrateGB)
-      const calibrateUsedBytes =
-        calibrateGB.trim() !== '' && Number.isFinite(calNum) && calNum >= 0
-          ? Math.round(calNum * GIB)
-          : undefined
+      const numLimit = Number(limitVal)
+      const limitBytes =
+        limitVal.trim() !== '' && Number.isFinite(numLimit) && numLimit > 0
+          ? toQuotaBytes(limitVal, limitUnit)
+          : 0
+
+      let calibrateBytes: number | undefined
+      if (calibrateGB.trim() !== '') {
+        const cal = Number(calibrateGB)
+        if (!Number.isFinite(cal) || cal < 0) {
+          setError('校准流量必须为非负数字')
+          setSaving(false)
+          return
+        }
+        calibrateBytes = Math.round(cal * GIB)
+      }
+
+      const parsedPrice = billingPrice.trim() !== '' ? Number(billingPrice) : 0
+      const expiresUnix = expiresDate
+        ? Math.floor(
+            new Date(
+              expiresDate.getFullYear(),
+              expiresDate.getMonth(),
+              expiresDate.getDate(),
+              23,
+              59,
+              59,
+            ).getTime() / 1000,
+          )
+        : 0
 
       const payload = {
         name: name.trim(),
         group_name: groupName.trim(),
-        region: region.trim(),
+        region: region === '__auto__' ? '' : normalizeRegionCode(region),
         note: note.trim(),
         sort_order: Number(sortOrder) || 0,
-        traffic_limit_bytes: toQuotaBytes(limitVal, limitUnit),
+        traffic_limit_bytes: limitBytes,
         traffic_mode: mode,
         traffic_reset_day: Math.min(31, Math.max(1, Number(resetDay) || 1)),
-        calibrate_used_bytes: calibrateUsedBytes,
+        calibrate_used_bytes: calibrateBytes,
+        billing_price: Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0,
+        billing_currency: billingCurrency || 'CNY',
+        billing_cycle: (billingCycle === '__none__' ? '' : billingCycle) as BillingCycle,
+        expires_at: expiresUnix,
       }
 
       if (node) {
         const updated = await api.adminUpdateNode(node.id, payload)
-        onSaved({ ...updated, online: node.online }, false)
+        toast.success(`已保存节点「${updated.name}」`)
+        onSaved(updated, false)
       } else {
         const created = await api.adminCreateNode(payload)
-        onSaved({ ...created, online: false }, true)
+        toast.success(`已创建节点「${created.name}」`)
+        onSaved(created, true)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
@@ -131,69 +240,57 @@ export function NodeFormModal({
           ? '调整名称、月流量配额或校准当前计费周期已用流量'
           : '创建后自动生成一键 systemd 安装命令'
       }
-      maxWidth="lg"
+      maxWidth="xl"
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Section 1: Basic */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-zinc-700 mb-1.5">节点名称 *</label>
-            <input
-              type="text"
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div className="sm:col-span-4">
+            <label className="block text-xs ph-text-2 mb-1.5">节点名称 *</label>
+            <Input
+              size="sm"
               placeholder="如 HK-01"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={setName}
               required
               autoFocus
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm focus:outline-none focus:border-zinc-900 transition-colors"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-zinc-700 mb-1.5">分组</label>
-            <input
-              type="text"
-              placeholder="如 线路机"
-              value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm focus:outline-none focus:border-zinc-900 transition-colors"
-            />
+          <div className="sm:col-span-3">
+            <label className="block text-xs ph-text-2 mb-1.5">分组</label>
+            <Input size="sm" placeholder="如 线路机" value={groupName} onChange={setGroupName} />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-zinc-700 mb-1.5">地区</label>
-            <input
-              type="text"
-              placeholder="如 HK / JP"
+          <div className="sm:col-span-5">
+            <label className="block text-xs ph-text-2 mb-1.5">国家 / 地区</label>
+            <Select
+              size="sm"
+              block
               value={region}
-              onChange={(e) => setRegion(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm focus:outline-none focus:border-zinc-900 transition-colors"
+              onChange={(v) => setRegion(v)}
+              options={regionSelectOptions}
             />
           </div>
         </div>
 
         {/* Section 2: Monthly traffic quota */}
-        <div className="space-y-3.5 pt-4 border-t border-zinc-100">
+        <div className="space-y-3.5 pt-4 border-t ph-border">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-zinc-700">月流量配额</span>
-            <div className="flex items-center gap-1 flex-wrap">
+            <span className="text-xs font-medium ph-text">月流量配额</span>
+            <div className="flex items-center gap-1.5 flex-wrap">
               {QUOTA_PRESETS.map((p) => {
                 const active = limitVal === p.value && (p.value === '' || limitUnit === p.unit)
                 return (
-                  <button
+                  <Chip
                     key={p.label}
-                    type="button"
+                    selected={active}
                     onClick={() => {
                       setLimitVal(p.value)
                       setLimitUnit(p.unit)
                     }}
-                    className={`px-2 py-0.5 rounded-md text-[11px] border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-zinc-900 text-white border-zinc-900'
-                        : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:border-zinc-400'
-                    }`}
                   >
                     {p.label}
-                  </button>
+                  </Chip>
                 )
               })}
             </div>
@@ -201,178 +298,207 @@ export function NodeFormModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">
+              <label className="block text-[11px] ph-text-3 mb-1.5">
                 总配额（留空或 0 表示不限）
               </label>
-              <div className="flex">
-                <input
+              <div className="flex items-center gap-2">
+                <Input
+                  size="sm"
                   type="number"
                   min={0}
                   step="any"
                   placeholder="不限"
                   value={limitVal}
-                  onChange={(e) => setLimitVal(e.target.value)}
-                  className="w-full h-9 px-3 rounded-l-lg border border-zinc-200 text-sm tabular focus:outline-none focus:border-zinc-900"
+                  onChange={setLimitVal}
+                  className="flex-1 min-w-0"
                 />
-                <select
-                  value={limitUnit}
-                  onChange={(e) => setLimitUnit(e.target.value as 'GB' | 'TB')}
-                  className="h-9 px-2.5 rounded-r-lg border border-l-0 border-zinc-200 bg-zinc-50 text-xs text-zinc-700 focus:outline-none"
-                >
-                  <option value="GB">GB</option>
-                  <option value="TB">TB</option>
-                </select>
+                <div className="w-20 shrink-0">
+                  <Select
+                    size="sm"
+                    block
+                    value={limitUnit}
+                    onChange={(v) => setLimitUnit(v as 'GB' | 'TB')}
+                    options={UNIT_OPTIONS}
+                  />
+                </div>
               </div>
             </div>
 
             <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">每月重置日</label>
-              <div className="relative flex items-center">
-                <span className="absolute left-3 text-xs text-zinc-400 pointer-events-none">
-                  每月
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={resetDay}
-                  onChange={(e) => setResetDay(Number(e.target.value))}
-                  className="w-full h-9 pl-11 pr-9 rounded-lg border border-zinc-200 text-sm tabular focus:outline-none focus:border-zinc-900"
-                />
-                <span className="absolute right-3 text-xs text-zinc-400 pointer-events-none">
-                  日
-                </span>
-              </div>
+              <label className="block text-[11px] ph-text-3 mb-1.5">每月重置日</label>
+              <Input
+                size="sm"
+                type="number"
+                min={1}
+                max={31}
+                value={resetDay}
+                onChange={setResetDay}
+                prefix={<span className="text-xs ph-text-3">每月</span>}
+                suffix={<span className="text-xs ph-text-3">日</span>}
+              />
             </div>
           </div>
 
           <div>
-            <label className="block text-[11px] text-zinc-500 mb-1.5">计费统计口径</label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {MODE_OPTIONS.map((o) => {
-                const selected = mode === o.value
-                return (
-                  <button
-                    key={o.value}
-                    type="button"
-                    onClick={() => setMode(o.value)}
-                    className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-zinc-900 bg-zinc-900 text-white'
-                        : 'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400'
-                    }`}
-                  >
-                    <div className="text-xs font-medium leading-tight">{o.label}</div>
-                    <div
-                      className={`text-[10px] mt-0.5 ${
-                        selected ? 'text-zinc-300' : 'text-zinc-400'
-                      }`}
-                    >
-                      {o.hint}
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
+            <label className="block text-[11px] ph-text-3 mb-1.5">计费统计口径</label>
+            <Segmented
+              size="sm"
+              block
+              value={mode}
+              onChange={(v) => setMode(v)}
+              options={MODE_OPTIONS.map((o) => ({
+                value: o.value,
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <span>{o.label}</span>
+                    <span className="text-[10px] opacity-60 hidden sm:inline">({o.hint})</span>
+                  </span>
+                ),
+              }))}
+            />
           </div>
 
           <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">
+            <label className="block text-[11px] ph-text-3 mb-1.5">
               {node
                 ? `校准当前周期已用流量（当前 ${formatBytes(node.traffic?.used_total)}，留空不改动）`
                 : '初始已用流量（选填，适合月中接入已有流量的机器）'}
             </label>
-            <div className="relative flex items-center">
-              <input
-                type="number"
-                min={0}
-                step="any"
-                placeholder={node ? '留空保持当前累计' : '0'}
-                value={calibrateGB}
-                onChange={(e) => setCalibrateGB(e.target.value)}
-                className="w-full h-9 pl-3 pr-10 rounded-lg border border-zinc-200 text-sm tabular focus:outline-none focus:border-zinc-900"
-              />
-              <span className="absolute right-3 text-xs text-zinc-400 pointer-events-none">GB</span>
-            </div>
+            <Input
+              size="sm"
+              type="number"
+              min={0}
+              step="any"
+              placeholder={node ? '留空保持当前累计' : '0'}
+              value={calibrateGB}
+              onChange={setCalibrateGB}
+              suffix={<span className="text-xs ph-text-3">GB</span>}
+            />
           </div>
         </div>
 
-        {/* Collapsible advanced fields */}
-        <div className="pt-2 border-t border-zinc-100">
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer"
-          >
-            {showAdvanced ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-            高级选项（备注、排序）
-          </button>
+        {/* Section 3: Collapsible advanced billing & note */}
+        <div className="pt-2 border-t ph-border">
+          <Accordion
+            variant="plain"
+            value={advancedOpen}
+            onChange={setAdvancedOpen}
+            items={[
+              {
+                value: 'advanced',
+                title: (
+                  <span className="text-xs ph-text-2">
+                    高级选项（到期日期、费用、备注、排序 — 仅管理员可见）
+                  </span>
+                ),
+                content: (
+                  <div className="space-y-3.5 pt-2 pb-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                          到期日期
+                        </label>
+                        <DatePicker
+                          size="sm"
+                          value={expiresDate}
+                          onChange={setExpiresDate}
+                          placeholder="选择日期"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                          续费周期
+                        </label>
+                        <Select
+                          size="sm"
+                          block
+                          value={billingCycle}
+                          onChange={(v) => setBillingCycle(v)}
+                          options={CYCLE_OPTIONS}
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] ph-text-3 mb-1.5 whitespace-nowrap">
+                          周期价格
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <div className="w-24 shrink-0">
+                            <Select
+                              size="sm"
+                              block
+                              value={billingCurrency}
+                              onChange={(v) => setBillingCurrency(v)}
+                              options={CURRENCY_OPTIONS}
+                            />
+                          </div>
+                          <Input
+                            size="sm"
+                            type="number"
+                            min={0}
+                            step="any"
+                            placeholder="0"
+                            value={billingPrice}
+                            onChange={setBillingPrice}
+                            className="flex-1 min-w-0"
+                          />
+                        </div>
+                      </div>
+                    </div>
 
-          {showAdvanced && (
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] text-zinc-500 mb-1">备注</label>
-                <input
-                  type="text"
-                  placeholder="选填，如套餐或到期说明"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm focus:outline-none focus:border-zinc-900"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-500 mb-1">排序权重（小靠前）</label>
-                <input
-                  type="number"
-                  value={sortOrder}
-                  onChange={(e) => setSortOrder(Number(e.target.value))}
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 text-sm tabular focus:outline-none focus:border-zinc-900"
-                />
-              </div>
-            </div>
-          )}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-8">
+                        <label className="block text-[11px] ph-text-3 mb-1.5">备注</label>
+                        <Input
+                          size="sm"
+                          placeholder="选填，如商家 / 套餐说明"
+                          value={note}
+                          onChange={setNote}
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] ph-text-3 mb-1.5">
+                          排序权重（小靠前）
+                        </label>
+                        <Input
+                          size="sm"
+                          type="number"
+                          value={sortOrder}
+                          onChange={setSortOrder}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ),
+              },
+            ]}
+          />
         </div>
 
-        {error && (
-          <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200/80 rounded-lg px-3 py-2">
-            {error}
-          </div>
-        )}
+        {error && <Alert tone="danger">{error}</Alert>}
 
         {/* Footer actions */}
         <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
           <div>
             {node && onRequestResetCycle && (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => onRequestResetCycle(node)}
-                className="h-8 px-3 rounded-lg border border-zinc-200 text-xs text-zinc-600 hover:text-zinc-900 hover:bg-zinc-50 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 清零本周期
-              </button>
+              </Button>
             )}
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8 px-3.5 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-600 hover:bg-zinc-50 cursor-pointer"
-            >
+            <Button type="button" variant="soft" size="sm" onClick={onClose}>
               取消
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="h-8 px-4 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? '保存中...' : node ? '保存修改' : '创建节点'}
-            </button>
+            </Button>
+            <Button type="submit" variant="primary" size="sm" loading={saving}>
+              {node ? '保存修改' : '创建节点'}
+            </Button>
           </div>
         </div>
       </form>

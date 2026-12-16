@@ -1,34 +1,67 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  Activity,
   ArrowLeft,
-  Check,
+  Bot,
+  Copy,
   KeyRound,
   LogOut,
   MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
-  Search,
   Server,
   Settings,
   Terminal,
   Trash2,
 } from 'lucide-react'
+import {
+  Alert,
+  Badge,
+  Button,
+  DropdownMenu,
+  EmptyState,
+  MenuItem,
+  MenuSeparator,
+  Progress,
+  SearchInput,
+  Segmented,
+  toast,
+} from 'oink-ui'
 import { api } from '../api'
-import type { AdminNode, SiteSettings } from '../types'
-import { barTone, formatBytes, trafficModeLabel } from '../utils/format'
+import type { AdminNode, MCPToken, ProbeTarget, SiteSettings } from '../types'
+import {
+  billingCycleLabel,
+  currencySymbol,
+  expiryDaysLeft,
+  formatBytes,
+  formatFullDate,
+  monthlyEquivalent,
+  trafficModeLabel,
+} from '../utils/format'
+import type { AdminTab, SettingsSection } from '../utils/route'
 import { DeployModal } from './DeployModal'
 import { Logo } from './Logo'
+import { MCPPanel, MCPTokenCreateModal } from './MCPPanel'
 import { ConfirmModal } from './Modal'
 import { NodeFormModal } from './NodeFormModal'
+import { ProbeFormModal } from './ProbeFormModal'
+import { RegionBadge } from './RegionBadge'
+import { SettingsPanel } from './SettingsPanel'
+import { ThemeToggle } from './ThemeToggle'
 
 interface Props {
   settings: SiteSettings
   username?: string
   version: string
+  tab: AdminTab
+  settingsSection: SettingsSection
+  onTabChange: (tab: AdminTab) => void
+  onSettingsSectionChange: (section: SettingsSection) => void
   onBack: () => void
   onLogout: () => void
   onSettingsUpdated: (s: SiteSettings) => void
+  onUsernameUpdated: (username: string) => void
   onNodesChanged: () => void
 }
 
@@ -40,17 +73,32 @@ interface ConfirmState {
   action: () => Promise<void>
 }
 
+function progressTone(pct: number): 'accent' | 'warning' | 'danger' {
+  if (pct >= 90) return 'danger'
+  if (pct >= 75) return 'warning'
+  return 'accent'
+}
+
 export function AdminView({
   settings,
   username,
   version,
+  tab,
+  settingsSection,
+  onTabChange,
+  onSettingsSectionChange,
   onBack,
   onLogout,
   onSettingsUpdated,
+  onUsernameUpdated,
   onNodesChanged,
 }: Props) {
-  const [tab, setTab] = useState<'nodes' | 'settings'>('nodes')
+  const setTab = onTabChange
   const [nodes, setNodes] = useState<AdminNode[]>([])
+  const [probes, setProbes] = useState<ProbeTarget[]>([])
+  const [mcpTokens, setMcpTokens] = useState<MCPToken[]>([])
+  const [mcpEnabled, setMcpEnabled] = useState<boolean>(settings.mcp_enabled ?? true)
+  const [mcpModalOpen, setMcpModalOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
@@ -58,53 +106,73 @@ export function AdminView({
   // Modals
   const [formOpen, setFormOpen] = useState(false)
   const [editingNode, setEditingNode] = useState<AdminNode | null>(null)
+  const [probeModalOpen, setProbeModalOpen] = useState(false)
+  const [editingProbe, setEditingProbe] = useState<ProbeTarget | null>(null)
   const [inspectNode, setInspectNode] = useState<AdminNode | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
   const [confirmLoading, setConfirmLoading] = useState(false)
 
-  // Per-row "more" dropdown menu
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-
-  // Settings form
-  const [siteName, setSiteName] = useState(settings.site_name)
-  const [publicView, setPublicView] = useState(settings.public_view)
-  const [retentionDays, setRetentionDays] = useState(settings.retention_days)
-  const [savingSettings, setSavingSettings] = useState(false)
-  const [settingsSaved, setSettingsSaved] = useState(false)
-
-  useEffect(() => {
-    setSiteName(settings.site_name)
-    setPublicView(settings.public_view)
-    setRetentionDays(settings.retention_days)
-  }, [settings])
-
-  useEffect(() => {
-    if (!openMenuId) return
-    function onDocClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpenMenuId(null)
-      }
-    }
-    document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
-  }, [openMenuId])
+  function copyIP(ip: string) {
+    void navigator.clipboard.writeText(ip)
+    toast.success(`已复制 IP：${ip}`)
+  }
 
   const loadNodes = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await api.adminListNodes()
-      setNodes(res.nodes ?? [])
+      const [nRes, pRes, mRes] = await Promise.all([
+        api.adminListNodes(),
+        api.adminListProbes().catch(() => ({ probes: [] as ProbeTarget[] })),
+        api
+          .adminListMCPTokens()
+          .catch(() => ({ mcp_enabled: settings.mcp_enabled ?? true, tokens: [] as MCPToken[] })),
+      ])
+      setNodes(nRes.nodes ?? [])
+      setProbes(pRes.probes ?? [])
+      setMcpTokens(mRes.tokens ?? [])
+      setMcpEnabled(mRes.mcp_enabled)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载节点失败')
+      setError(err instanceof Error ? err.message : '加载数据失败')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [settings.mcp_enabled])
 
   useEffect(() => {
     void loadNodes()
   }, [loadNodes])
+
+  const billingSummary = useMemo(() => {
+    const monthlyByCur = new Map<string, number>()
+    let expiringSoon = 0
+    let expired = 0
+    let hasBilling = false
+
+    for (const n of nodes) {
+      const b = n.billing
+      if (!b) continue
+      if (b.price && b.price > 0) {
+        hasBilling = true
+        const m = monthlyEquivalent(b.price, b.cycle)
+        if (m > 0) {
+          const cur = (b.currency || 'CNY').toUpperCase()
+          monthlyByCur.set(cur, (monthlyByCur.get(cur) ?? 0) + m)
+        }
+      }
+      const d = expiryDaysLeft(b.expires_at)
+      if (d !== null) {
+        hasBilling = true
+        if (d <= 0) expired++
+        else if (d <= 7) expiringSoon++
+      }
+    }
+    return {
+      hasBilling,
+      monthlyList: Array.from(monthlyByCur.entries()),
+      expiringSoon,
+      expired,
+    }
+  }, [nodes])
 
   const filteredNodes = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -126,18 +194,29 @@ export function AdminView({
   }
 
   function openEdit(n: AdminNode) {
-    setOpenMenuId(null)
     setEditingNode(n)
     setFormOpen(true)
   }
 
+  function requestRotateToken(n: AdminNode) {
+    setConfirmState({
+      title: '重置节点 Token',
+      description: `重置后「${n.name}」的旧 Agent 会立即断线，需使用新 Token 重新接入。确定继续吗？`,
+      confirmText: '确认重置',
+      action: async () => {
+        const res = await api.adminRotateToken(n.id)
+        await loadNodes()
+        setInspectNode({ ...n, token: res.token })
+        toast.success('节点 Token 已重置')
+      },
+    })
+  }
+
   function requestResetCycleUsage(n: AdminNode) {
-    setOpenMenuId(null)
     setConfirmState({
       title: '清零本周期流量',
-      description: `确定将「${n.name}」当前计费周期的已用流量统计归零吗？历史曲线和配额规则不受影响。`,
+      description: `确定将「${n.name}」当前计费周期的已用流量和校准偏移归零吗？后续将从当前网卡读数重新累计。`,
       confirmText: '确认清零',
-      danger: true,
       action: async () => {
         await api.adminUpdateNode(n.id, {
           name: n.name,
@@ -153,30 +232,15 @@ export function AdminView({
         setFormOpen(false)
         await loadNodes()
         onNodesChanged()
-      },
-    })
-  }
-
-  function requestRotateToken(n: AdminNode) {
-    setOpenMenuId(null)
-    setConfirmState({
-      title: '重置节点 Token',
-      description: `重置「${n.name}」的 Token 后，当前在线的 Agent 会立即断开，需要使用新 Token 重新接入。`,
-      confirmText: '重置 Token',
-      danger: true,
-      action: async () => {
-        const res = await api.adminRotateToken(n.id)
-        await loadNodes()
-        setInspectNode({ ...n, token: res.token })
+        toast.success(`已清零「${n.name}」本周期流量`)
       },
     })
   }
 
   function requestDeleteNode(n: AdminNode) {
-    setOpenMenuId(null)
     setConfirmState({
       title: '删除节点',
-      description: `确定永久删除节点「${n.name}」及其所有历史监控记录吗？此操作无法撤销。`,
+      description: `确定永久删除节点「${n.name}」及其所有历史监控指标吗？此操作无法撤销。`,
       confirmText: '确认删除',
       danger: true,
       action: async () => {
@@ -184,8 +248,48 @@ export function AdminView({
         if (inspectNode?.id === n.id) setInspectNode(null)
         await loadNodes()
         onNodesChanged()
+        toast.success(`已删除节点「${n.name}」`)
       },
     })
+  }
+
+  function requestDeleteProbe(p: ProbeTarget) {
+    setConfirmState({
+      title: '删除拨测任务',
+      description: `确定删除拨测任务「${p.name}」及其所有延迟历史记录吗？在线 Agent 将自动停止探测该目标。`,
+      confirmText: '确认删除',
+      danger: true,
+      action: async () => {
+        await api.adminDeleteProbe(p.id)
+        await loadNodes()
+        toast.success(`已删除拨测任务「${p.name}」`)
+      },
+    })
+  }
+
+  function requestDeleteMCPToken(t: MCPToken) {
+    setConfirmState({
+      title: '吊销 MCP 令牌',
+      description: `确定吊销令牌「${t.name}」(${t.prefix}) 吗？吊销后使用该令牌的 AI Agent 将立即失去访问权限。`,
+      confirmText: '确认吊销',
+      danger: true,
+      action: async () => {
+        await api.adminDeleteMCPToken(t.id)
+        await loadNodes()
+        toast.success(`已吊销令牌「${t.name}」`)
+      },
+    })
+  }
+
+  async function handleToggleMCP(next: boolean) {
+    setError('')
+    try {
+      const res = await api.adminSetMCPEnabled(next)
+      setMcpEnabled(res.mcp_enabled)
+      onSettingsUpdated({ ...settings, mcp_enabled: res.mcp_enabled })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '更新 MCP 状态失败')
+    }
   }
 
   async function runConfirmAction() {
@@ -203,478 +307,622 @@ export function AdminView({
     }
   }
 
-  async function handleSaveSettings(e: FormEvent) {
-    e.preventDefault()
-    setSavingSettings(true)
-    setSettingsSaved(false)
-    setError('')
-    try {
-      const updated = await api.adminUpdateSettings({
-        site_name: siteName.trim() || 'Pharos',
-        public_view: publicView,
-        retention_days: Number(retentionDays) || 7,
-      })
-      onSettingsUpdated(updated)
-      setSettingsSaved(true)
-      window.setTimeout(() => setSettingsSaved(false), 2000)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '保存设置失败')
-    } finally {
-      setSavingSettings(false)
-    }
-  }
+  const navItems: { id: AdminTab; label: string; icon: typeof Server; count?: number }[] = [
+    { id: 'nodes', label: '节点管理', icon: Server, count: nodes.length },
+    { id: 'probes', label: '网络拨测', icon: Activity, count: probes.length },
+    { id: 'mcp', label: 'MCP 接入', icon: Bot, count: mcpTokens.length },
+    { id: 'settings', label: '系统设置', icon: Settings },
+  ]
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-zinc-50 text-zinc-900">
+    <div className="min-h-screen flex flex-col md:flex-row ph-canvas">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden md:flex md:w-60 shrink-0 bg-white border-r border-zinc-200 flex-col sticky top-0 h-screen">
+      <aside className="hidden md:flex md:w-60 xl:w-64 shrink-0 ph-surface border-r ph-border flex-col sticky top-0 h-screen">
         {/* Brand */}
-        <div className="h-14 px-4 border-b border-zinc-100 flex items-center justify-between gap-2">
+        <div className="h-14 px-4 border-b ph-border flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+            <div className="w-7 h-7 rounded-[var(--ok-r-1)] ph-brand-mark flex items-center justify-center shrink-0">
               <Logo className="w-4 h-4" />
             </div>
-            <span className="font-semibold text-sm text-zinc-900 truncate">
-              {settings.site_name}
-            </span>
+            <span className="font-medium text-sm ph-text truncate">{settings.site_name}</span>
           </div>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500 shrink-0">
-            控制台
-          </span>
+          <Badge tone="neutral">控制台</Badge>
         </div>
 
         {/* Navigation */}
         <nav className="p-3 space-y-1 flex-1">
-          <div className="px-2.5 pt-1 pb-1.5 text-[11px] text-zinc-400">管理菜单</div>
-
-          <button
-            type="button"
-            onClick={() => setTab('nodes')}
-            className={`w-full flex items-center justify-between gap-2 px-2.5 h-9 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'nodes'
-                ? 'bg-zinc-900 text-white'
-                : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <Server className="w-4 h-4" />
-              节点管理
-            </span>
-            <span
-              className={`text-[11px] px-1.5 py-0.2 rounded tabular ${
-                tab === 'nodes' ? 'bg-white/15 text-zinc-100' : 'bg-zinc-100 text-zinc-500'
-              }`}
-            >
-              {nodes.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`w-full flex items-center gap-2 px-2.5 h-9 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'settings'
-                ? 'bg-zinc-900 text-white'
-                : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-            系统设置
-          </button>
+          <div className="px-2.5 pt-1 pb-1.5 text-[11px] ph-text-3">管理菜单</div>
+          {navItems.map((item) => {
+            const Icon = item.icon
+            const active = tab === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`w-full flex items-center justify-between gap-2 px-3 h-9 rounded-[var(--ok-r-2)] text-xs transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--ok-inverse)] text-[var(--ok-on-inverse)] font-medium'
+                    : 'ph-text-2 hover:bg-[var(--ok-hover)] hover:text-[var(--ok-text)]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Icon className="w-4 h-4" />
+                  {item.label}
+                </span>
+                {item.count !== undefined && (
+                  <span
+                    className={`text-[11px] px-1.5 py-0.2 rounded-full tabular ${
+                      active
+                        ? 'bg-white/15 text-current'
+                        : 'bg-[var(--ok-fill)] ph-text-3'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </nav>
 
         {/* Bottom footer */}
-        <div className="p-3 border-t border-zinc-100 space-y-2">
-          <button
-            type="button"
-            onClick={onBack}
-            className="w-full flex items-center gap-2 px-2.5 h-9 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer"
-          >
+        <div className="p-3 border-t ph-border space-y-2.5">
+          <Button type="button" variant="outline" size="sm" block onClick={onBack}>
             <ArrowLeft className="w-3.5 h-3.5" />
             返回监控面板
-          </button>
+          </Button>
 
-          <div className="px-2 pt-1 flex items-center justify-between gap-2 text-xs">
+          <div className="px-1.5 pt-0.5 flex items-center justify-between gap-2 text-xs">
             <div className="min-w-0">
-              <div className="font-medium text-zinc-800 truncate">{username || 'admin'}</div>
-              <div className="text-[10px] text-zinc-400">Pharos v{version}</div>
+              <div className="font-medium ph-text truncate">{username || 'admin'}</div>
+              <div className="text-[10px] ph-text-3">Pharos v{version}</div>
             </div>
-            <button
-              type="button"
-              onClick={onLogout}
-              title="退出登录"
-              className="h-7 w-7 rounded-md text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 inline-flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-0.5">
+              <ThemeToggle />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                iconOnly
+                onClick={onLogout}
+                title="退出登录"
+                aria-label="退出登录"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </Button>
+            </div>
           </div>
         </div>
       </aside>
 
       {/* Mobile Top Nav */}
-      <div className="md:hidden sticky top-0 z-30 bg-white border-b border-zinc-200 px-4 h-13 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 cursor-pointer"
-        >
+      <div className="md:hidden sticky top-0 z-30 ph-surface border-b ph-border px-3 h-14 flex items-center justify-between gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           <ArrowLeft className="w-3.5 h-3.5" />
           监控
-        </button>
+        </Button>
 
-        <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-0.5">
-          <button
+        <Segmented
+          size="sm"
+          value={tab}
+          onChange={(v) => setTab(v)}
+          options={[
+            { value: 'nodes', label: '节点' },
+            { value: 'probes', label: '拨测' },
+            { value: 'mcp', label: 'MCP' },
+            { value: 'settings', label: '设置' },
+          ]}
+        />
+
+        <div className="flex items-center">
+          <ThemeToggle />
+          <Button
             type="button"
-            onClick={() => setTab('nodes')}
-            className={`px-2.5 py-1 text-xs rounded-md cursor-pointer ${
-              tab === 'nodes' ? 'bg-white text-zinc-900 font-medium shadow-xs' : 'text-zinc-500'
-            }`}
+            variant="ghost"
+            size="sm"
+            iconOnly
+            onClick={onLogout}
+            aria-label="退出登录"
           >
-            节点
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`px-2.5 py-1 text-xs rounded-md cursor-pointer ${
-              tab === 'settings' ? 'bg-white text-zinc-900 font-medium shadow-xs' : 'text-zinc-500'
-            }`}
-          >
-            设置
-          </button>
+            <LogOut className="w-4 h-4" />
+          </Button>
         </div>
-
-        <button
-          type="button"
-          onClick={onLogout}
-          className="text-zinc-500 hover:text-zinc-900 p-1 cursor-pointer"
-          aria-label="退出登录"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
       </div>
 
       {/* Right Main Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Single clean page header */}
-        <header className="sticky top-0 z-20 h-14 px-4 sm:px-6 bg-white/90 backdrop-blur border-b border-zinc-200/80 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-sm font-semibold text-zinc-900 truncate">
-              {tab === 'nodes' ? '节点管理' : '系统设置'}
-            </h1>
-            {tab === 'nodes' && (
-              <span className="hidden sm:inline-block text-xs text-zinc-400 tabular">
-                {onlineCount} 在线 / 共 {nodes.length} 台
-              </span>
-            )}
-          </div>
+        {/* Clean Page Header aligned with centered workspace */}
+        <header className="sticky top-0 z-20 h-14 ph-surface border-b ph-border">
+          <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <h1 className="text-sm font-medium ph-text truncate">
+                {tab === 'nodes'
+                  ? '节点管理'
+                  : tab === 'probes'
+                    ? '网络拨测'
+                    : tab === 'mcp'
+                      ? 'MCP 接入'
+                      : '系统设置'}
+              </h1>
+              {tab === 'nodes' && (
+                <span className="hidden sm:inline-block text-xs ph-text-3 tabular">
+                  {onlineCount} 在线 / 共 {nodes.length} 台
+                </span>
+              )}
+            </div>
 
-          {tab === 'nodes' && (
-            <div className="flex items-center gap-2.5">
-              <div className="relative hidden sm:block">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索节点 / 分组 / 地区"
-                  className="h-8 w-48 lg:w-60 pl-8 pr-3 rounded-lg border border-zinc-200 bg-zinc-50/70 text-xs focus:bg-white focus:outline-none focus:border-zinc-900 transition-colors"
-                />
+            {tab === 'nodes' && (
+              <div className="flex items-center gap-2.5">
+                <div className="hidden sm:block w-56 lg:w-64">
+                  <SearchInput
+                    size="sm"
+                    value={query}
+                    onChange={setQuery}
+                    placeholder="搜索节点 / 分组 / 地区"
+                  />
+                </div>
+                <Button type="button" variant="primary" size="sm" onClick={openCreate}>
+                  <Plus className="w-3.5 h-3.5" />
+                  添加节点
+                </Button>
               </div>
-              <button
+            )}
+
+            {tab === 'probes' && (
+              <Button
                 type="button"
-                onClick={openCreate}
-                className="h-8 px-3.5 rounded-lg bg-zinc-900 text-white text-xs font-medium inline-flex items-center gap-1.5 hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setEditingProbe(null)
+                  setProbeModalOpen(true)
+                }}
               >
                 <Plus className="w-3.5 h-3.5" />
-                添加节点
-              </button>
-            </div>
-          )}
+                添加拨测
+              </Button>
+            )}
+
+            {tab === 'mcp' && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => setMcpModalOpen(true)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                创建令牌
+              </Button>
+            )}
+          </div>
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-4 sm:p-6 max-w-5xl w-full">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
           {error && (
-            <div className="mb-4 text-xs text-rose-600 bg-rose-50 border border-rose-200/80 rounded-lg px-3.5 py-2.5">
-              {error}
+            <div className="mb-4">
+              <Alert tone="danger" closable onClose={() => setError('')}>
+                {error}
+              </Alert>
             </div>
           )}
 
           {tab === 'nodes' ? (
-            <div className="bg-white border border-zinc-200 rounded-xl overflow-visible">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-zinc-100 text-xs text-zinc-500">
-                      <th className="py-3 px-4 font-medium">节点</th>
-                      <th className="py-3 px-4 font-medium">分组 / 地区</th>
-                      <th className="py-3 px-4 font-medium">月流量配额</th>
-                      <th className="py-3 px-4 font-medium text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100">
-                    {loading ? (
-                      <tr>
-                        <td colSpan={4} className="py-12 text-center text-xs text-zinc-400">
-                          加载中...
-                        </td>
-                      </tr>
-                    ) : filteredNodes.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-14 text-center">
-                          <p className="text-sm text-zinc-600">
-                            {query ? '没有匹配的节点' : '暂无监控节点'}
-                          </p>
-                          {!query && (
-                            <>
-                              <p className="text-xs text-zinc-400 mt-1">
-                                添加节点后会生成一键 systemd 安装命令
-                              </p>
-                              <button
-                                type="button"
-                                onClick={openCreate}
-                                className="mt-4 inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                添加第一个节点
-                              </button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
+            <div className="space-y-5">
+              {/* Balanced KPI Overview Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="ph-card px-4 py-3.5">
+                  <div className="text-[11px] ph-text-3">在线节点</div>
+                  <div className="mt-1 flex items-baseline gap-1.5 tabular">
+                    <span className="text-lg font-medium ph-text">{onlineCount}</span>
+                    <span className="text-xs ph-text-3">/ {nodes.length} 台</span>
+                  </div>
+                  <div className="mt-1 text-[11px]">
+                    {nodes.length - onlineCount > 0 ? (
+                      <span className="text-[var(--ok-danger-text)]">
+                        {nodes.length - onlineCount} 台离线
+                      </span>
                     ) : (
-                      filteredNodes.map((n) => (
-                        <tr key={n.id} className="hover:bg-zinc-50/70 transition-colors">
-                          <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  n.online ? 'bg-emerald-500' : 'bg-zinc-300'
-                                }`}
-                                title={n.online ? '在线' : '离线'}
-                              />
-                              <span className="font-medium text-zinc-900">{n.name}</span>
-                              {!n.online && (
-                                <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-400">
-                                  离线
-                                </span>
+                      <span className="text-[var(--ok-success-text)]">全部运行正常</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="ph-card px-4 py-3.5">
+                  <div className="text-[11px] ph-text-3">月均支出</div>
+                  <div className="mt-1 text-base font-medium ph-text tabular truncate">
+                    {billingSummary.monthlyList.length > 0
+                      ? billingSummary.monthlyList
+                          .map(([c, v]) => `${currencySymbol(c)}${v.toFixed(2)}`)
+                          .join(' + ')
+                      : '—'}
+                  </div>
+                  <div className="mt-1 text-[11px] ph-text-3 tabular truncate">
+                    {billingSummary.monthlyList.length > 0
+                      ? `折合年 ${billingSummary.monthlyList
+                          .map(([c, v]) => `${currencySymbol(c)}${(v * 12).toFixed(0)} ${c}`)
+                          .join(' + ')}`
+                      : '可在节点编辑中记录费用'}
+                  </div>
+                </div>
+
+                <div className="ph-card px-4 py-3.5">
+                  <div className="text-[11px] ph-text-3">续费与到期</div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular">
+                    {billingSummary.expired > 0 ? (
+                      <span className="text-base font-medium text-[var(--ok-danger-text)]">
+                        {billingSummary.expired} 台已到期
+                      </span>
+                    ) : billingSummary.expiringSoon > 0 ? (
+                      <span className="text-base font-medium text-[var(--ok-warning-text)]">
+                        {billingSummary.expiringSoon} 台临期
+                      </span>
+                    ) : (
+                      <span className="text-base font-medium ph-text">状态正常</span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-[11px] ph-text-3">
+                    {billingSummary.expiringSoon > 0
+                      ? `${billingSummary.expiringSoon} 台将在 7 天内到期`
+                      : '7 天内无即将到期节点'}
+                  </div>
+                </div>
+
+                <div className="ph-card px-4 py-3.5">
+                  <div className="text-[11px] ph-text-3">拨测与 AI 接入</div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular">
+                    <span className="text-lg font-medium ph-text">{probes.length}</span>
+                    <span className="text-xs ph-text-3">拨测</span>
+                    <span className="ph-text-3">·</span>
+                    <span className="text-lg font-medium ph-text">{mcpTokens.length}</span>
+                    <span className="text-xs ph-text-3">MCP</span>
+                  </div>
+                  <div className="mt-1 text-[11px] ph-text-3 truncate">
+                    {settings.public_url ? (
+                      <span>地址 {settings.public_url}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setTab('settings')}
+                        className="ph-text-2 hover:text-[var(--ok-text)] underline underline-offset-2 cursor-pointer"
+                      >
+                        去配置公开访问域名 / IP
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Nodes Table Card */}
+              <div className="ph-card overflow-hidden">
+                <div className="overflow-x-auto">
+                  {loading ? (
+                    <div className="py-12 text-center text-xs ph-text-3">加载中...</div>
+                  ) : filteredNodes.length === 0 ? (
+                    <div className="py-10">
+                      <EmptyState
+                        size="sm"
+                        icon={<Server className="w-5 h-5" />}
+                        title={query ? '没有匹配的节点' : '暂无监控节点'}
+                        description={
+                          query ? '尝试调整搜索关键词' : '添加节点后会生成一键 systemd 安装命令'
+                        }
+                        actions={
+                          !query ? (
+                            <Button type="button" variant="primary" size="sm" onClick={openCreate}>
+                              <Plus className="w-3.5 h-3.5" />
+                              添加第一个节点
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-sm ph-table">
+                      <thead>
+                        <tr className="text-xs">
+                          <th className="py-3 px-5">节点</th>
+                          <th className="py-3 px-4">分组 / 地区</th>
+                          <th className="py-3 px-4">月流量配额</th>
+                          <th className="py-3 px-5 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredNodes.map((n) => (
+                          <tr key={n.id} className="ph-row-hover transition-colors">
+                            <td className="py-3.5 px-5">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: n.online
+                                      ? 'var(--ok-success)'
+                                      : 'var(--ok-text-3)',
+                                  }}
+                                  title={n.online ? '在线' : '离线'}
+                                />
+                                <span className="font-medium ph-text">{n.name}</span>
+                                {!n.online && <Badge tone="neutral">离线</Badge>}
+                              </div>
+                              <div className="text-[11px] ph-text-3 pl-4 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span>{n.id}</span>
+                                {(n.host_info?.public_ipv4 || n.host_info?.public_ipv6) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyIP(n.host_info!.public_ipv4 || n.host_info!.public_ipv6!)
+                                    }
+                                    title="点击复制公网 IP（仅管理员可见）"
+                                    className="inline-flex items-center gap-1 ph-text-2 hover:text-[var(--ok-text)] tabular cursor-pointer"
+                                  >
+                                    <span>
+                                      · {n.host_info.public_ipv4 || n.host_info.public_ipv6}
+                                    </span>
+                                    <Copy className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                                {n.note && <span className="truncate max-w-44">· {n.note}</span>}
+                              </div>
+                            </td>
+
+                            <td className="py-3.5 px-4 text-xs ph-text-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <RegionBadge code={n.region || n.host_info?.geo_country_code} />
+                                {n.group_name && <span>{n.group_name}</span>}
+                                {!(n.region || n.host_info?.geo_country_code) && !n.group_name && (
+                                  <span className="ph-text-3">-</span>
+                                )}
+                              </div>
+                              {(n.billing?.expires_at || (n.billing?.price ?? 0) > 0) && (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] tabular">
+                                  {n.billing?.price ? (
+                                    <span className="ph-text-2">
+                                      {currencySymbol(n.billing.currency)}
+                                      {n.billing.price}
+                                      {n.billing.cycle
+                                        ? `/${billingCycleLabel(n.billing.cycle)}`
+                                        : ''}
+                                    </span>
+                                  ) : null}
+                                  {(() => {
+                                    const d = expiryDaysLeft(n.billing?.expires_at)
+                                    if (d === null) return null
+                                    return (
+                                      <span
+                                        title={formatFullDate(n.billing?.expires_at)}
+                                        style={{
+                                          color:
+                                            d <= 0
+                                              ? 'var(--ok-danger-text)'
+                                              : d <= 7
+                                                ? 'var(--ok-warning-text)'
+                                                : 'var(--ok-text-3)',
+                                        }}
+                                      >
+                                        {d <= 0 ? '已到期' : `${d}天后到期`}
+                                      </span>
+                                    )
+                                  })()}
+                                </div>
                               )}
-                            </div>
-                            <div className="text-[11px] text-zinc-400 pl-4 mt-0.5 flex items-center gap-2">
-                              <span>{n.id}</span>
-                              {n.note && <span className="truncate max-w-44">· {n.note}</span>}
-                            </div>
-                          </td>
+                            </td>
 
-                          <td className="py-3.5 px-4 text-xs text-zinc-600">
-                            {[n.group_name, n.region].filter(Boolean).join(' · ') || (
-                              <span className="text-zinc-300">-</span>
-                            )}
-                          </td>
-
-                          <td className="py-3.5 px-4 text-xs tabular min-w-52">
-                            {n.traffic && n.traffic.limit_bytes > 0 ? (
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-zinc-900 font-medium">
-                                    {formatBytes(n.traffic.used_total)} /{' '}
-                                    {formatBytes(n.traffic.limit_bytes)}
-                                  </span>
-                                  <span className="text-zinc-400">
-                                    {n.traffic.used_percent.toFixed(1)}%
-                                  </span>
-                                </div>
-                                <div className="h-1.5 rounded-full bg-zinc-100 overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full ${barTone(
-                                      n.traffic.used_percent,
-                                    )}`}
-                                    style={{
-                                      width: `${Math.min(
-                                        100,
-                                        Math.max(0, n.traffic.used_percent),
-                                      )}%`,
-                                    }}
+                            <td className="py-3.5 px-4 text-xs tabular min-w-52">
+                              {n.traffic && n.traffic.limit_bytes > 0 ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="ph-text font-medium">
+                                      {formatBytes(n.traffic.used_total)} /{' '}
+                                      {formatBytes(n.traffic.limit_bytes)}
+                                    </span>
+                                    <span className="ph-text-3">
+                                      {n.traffic.used_percent.toFixed(1)}%
+                                    </span>
+                                  </div>
+                                  <Progress
+                                    size="sm"
+                                    value={Math.min(100, Math.max(0, n.traffic.used_percent))}
+                                    tone={progressTone(n.traffic.used_percent)}
+                                    noDoneState
+                                    label={`${n.name} 月流量使用率`}
                                   />
+                                  <div className="text-[11px] ph-text-3">
+                                    {trafficModeLabel(n.traffic.mode)} · 每月 {n.traffic.reset_day}{' '}
+                                    日重置
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-zinc-400">
-                                  {trafficModeLabel(n.traffic.mode)} · 每月 {n.traffic.reset_day}{' '}
-                                  日重置
+                              ) : (
+                                <div>
+                                  <div className="ph-text">
+                                    {formatBytes(n.traffic?.used_total)}
+                                    <span className="ph-text-3 ml-1">/ 不限</span>
+                                  </div>
+                                  <div className="text-[11px] ph-text-3 mt-0.5">
+                                    每月 {n.traffic?.reset_day || 1} 日重置
+                                  </div>
                                 </div>
-                              </div>
-                            ) : (
-                              <div>
-                                <div className="text-zinc-700">
-                                  {formatBytes(n.traffic?.used_total)}
-                                  <span className="text-zinc-400 ml-1">/ 不限</span>
-                                </div>
-                                <div className="text-[11px] text-zinc-400">
-                                  每月 {n.traffic?.reset_day || 1} 日重置
-                                </div>
-                              </div>
-                            )}
-                          </td>
+                              )}
+                            </td>
 
-                          <td className="py-3.5 px-4 text-right">
-                            <div className="inline-flex items-center gap-1.5 relative">
-                              <button
+                            <td className="py-3.5 px-5 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setInspectNode(n)}
+                                >
+                                  <Terminal className="w-3 h-3" />
+                                  接入
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => openEdit(n)}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  编辑
+                                </Button>
+                                <DropdownMenu
+                                  placement="bottom-end"
+                                  matchTriggerWidth={false}
+                                  trigger={
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      iconOnly
+                                      aria-label="更多操作"
+                                    >
+                                      <MoreHorizontal className="w-3.5 h-3.5" />
+                                    </Button>
+                                  }
+                                >
+                                  <MenuItem
+                                    icon={<RotateCcw className="w-3.5 h-3.5" />}
+                                    onSelect={() => requestResetCycleUsage(n)}
+                                  >
+                                    清零本周期流量
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={<KeyRound className="w-3.5 h-3.5" />}
+                                    onSelect={() => requestRotateToken(n)}
+                                  >
+                                    重置 Token
+                                  </MenuItem>
+                                  <MenuSeparator />
+                                  <MenuItem
+                                    tone="danger"
+                                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                                    onSelect={() => requestDeleteNode(n)}
+                                  >
+                                    删除节点
+                                  </MenuItem>
+                                </DropdownMenu>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : tab === 'probes' ? (
+            <div className="ph-card overflow-hidden">
+              <div className="overflow-x-auto">
+                {loading ? (
+                  <div className="py-12 text-center text-xs ph-text-3">加载中...</div>
+                ) : probes.length === 0 ? (
+                  <div className="py-10">
+                    <EmptyState
+                      size="sm"
+                      icon={<Activity className="w-5 h-5" />}
+                      title="还没有配置网络拨测任务"
+                      description="添加三网或海外 TCPing / HTTP 目标后，所有在线 Agent 会自动定时测速并绘制延迟曲线"
+                      actions={
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            setEditingProbe(null)
+                            setProbeModalOpen(true)
+                          }}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          添加第一个拨测任务
+                        </Button>
+                      }
+                    />
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-sm ph-table">
+                    <thead>
+                      <tr className="text-xs">
+                        <th className="py-3 px-5">任务名称</th>
+                        <th className="py-3 px-4">协议</th>
+                        <th className="py-3 px-4">探测目标</th>
+                        <th className="py-3 px-4">间隔</th>
+                        <th className="py-3 px-4">状态</th>
+                        <th className="py-3 px-5 text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {probes.map((p) => (
+                        <tr key={p.id} className="ph-row-hover transition-colors">
+                          <td className="py-3 px-5 font-medium ph-text">{p.name}</td>
+                          <td className="py-3 px-4">
+                            <Badge tone="neutral">{p.type.toUpperCase()}</Badge>
+                          </td>
+                          <td className="py-3 px-4 text-xs ph-text-2">{p.target}</td>
+                          <td className="py-3 px-4 text-xs ph-text-3 tabular">{p.interval_sec}s</td>
+                          <td className="py-3 px-4">
+                            <Badge tone={p.enabled ? 'success' : 'neutral'} dot>
+                              {p.enabled ? '启用' : '停用'}
+                            </Badge>
+                          </td>
+                          <td className="py-3 px-5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
                                 type="button"
-                                onClick={() => setInspectNode(n)}
-                                className="h-7 px-2.5 rounded-md border border-zinc-200 bg-white text-xs text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Terminal className="w-3 h-3" />
-                                接入
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openEdit(n)}
-                                className="h-7 px-2.5 rounded-md border border-zinc-200 bg-white text-xs text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1 cursor-pointer"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setEditingProbe(p)
+                                  setProbeModalOpen(true)
+                                }}
                               >
                                 <Pencil className="w-3 h-3" />
                                 编辑
-                              </button>
-
-                              {/* Safe More Dropdown */}
-                              <div
-                                className="relative"
-                                ref={openMenuId === n.id ? menuRef : undefined}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                iconOnly
+                                onClick={() => requestDeleteProbe(p)}
+                                aria-label="删除拨测"
                               >
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setOpenMenuId((cur) => (cur === n.id ? null : n.id))
-                                  }
-                                  aria-label="更多操作"
-                                  className="h-7 w-7 rounded-md border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-50 inline-flex items-center justify-center cursor-pointer"
-                                >
-                                  <MoreHorizontal className="w-3.5 h-3.5" />
-                                </button>
-
-                                {openMenuId === n.id && (
-                                  <div className="absolute right-0 mt-1.5 w-40 bg-white border border-zinc-200 rounded-lg shadow-lg py-1 z-40 text-left">
-                                    <button
-                                      type="button"
-                                      onClick={() => requestResetCycleUsage(n)}
-                                      className="w-full px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-50 flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
-                                      清零本周期流量
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => requestRotateToken(n)}
-                                      className="w-full px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-50 flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <KeyRound className="w-3.5 h-3.5 text-zinc-400" />
-                                      重置 Token
-                                    </button>
-                                    <div className="my-1 border-t border-zinc-100" />
-                                    <button
-                                      type="button"
-                                      onClick={() => requestDeleteNode(n)}
-                                      className="w-full px-3 py-1.5 text-xs text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      删除节点
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
+                                <Trash2 className="w-3.5 h-3.5 text-[var(--ok-danger)]" />
+                              </Button>
                             </div>
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </div>
+          ) : tab === 'mcp' ? (
+            <MCPPanel
+              enabled={mcpEnabled}
+              publicUrl={settings.public_url}
+              tokens={mcpTokens}
+              loading={loading}
+              onToggleEnabled={handleToggleMCP}
+              onOpenCreate={() => setMcpModalOpen(true)}
+              onRequestDelete={requestDeleteMCPToken}
+            />
           ) : (
-            <form
-              onSubmit={handleSaveSettings}
-              className="bg-white border border-zinc-200 rounded-xl divide-y divide-zinc-100 max-w-2xl"
-            >
-              <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-medium text-zinc-900">站点名称</div>
-                  <div className="text-xs text-zinc-500 mt-0.5">显示在浏览器标题与导航栏左上角</div>
-                </div>
-                <input
-                  type="text"
-                  value={siteName}
-                  onChange={(e) => setSiteName(e.target.value)}
-                  className="sm:w-64 h-9 px-3 rounded-lg border border-zinc-200 text-sm focus:outline-none focus:border-zinc-900"
-                />
-              </div>
-
-              <div className="p-5 flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-medium text-zinc-900">公开只读访问</div>
-                  <div className="text-xs text-zinc-500 mt-0.5">
-                    关闭后，访问监控总览和节点详情都需要先登录管理员账号
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={publicView}
-                  onClick={() => setPublicView((v) => !v)}
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    publicView ? 'bg-zinc-900' : 'bg-zinc-200'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      publicView ? 'translate-x-4.5' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-medium text-zinc-900">历史数据保留天数</div>
-                  <div className="text-xs text-zinc-500 mt-0.5">
-                    超出保留期的时序采样点会自动清理（1–365 天）
-                  </div>
-                </div>
-                <div className="relative flex items-center sm:w-32">
-                  <input
-                    type="number"
-                    min={1}
-                    max={365}
-                    value={retentionDays}
-                    onChange={(e) => setRetentionDays(Number(e.target.value))}
-                    className="w-full h-9 pl-3 pr-9 rounded-lg border border-zinc-200 text-sm tabular focus:outline-none focus:border-zinc-900"
-                  />
-                  <span className="absolute right-3 text-xs text-zinc-400 pointer-events-none">
-                    天
-                  </span>
-                </div>
-              </div>
-
-              <div className="px-5 py-4 bg-zinc-50/60 rounded-b-xl flex items-center justify-between gap-3">
-                <div className="text-xs text-emerald-600">
-                  {settingsSaved && (
-                    <span className="inline-flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5" /> 设置已保存
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  disabled={savingSettings}
-                  className="h-8 px-4 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  {savingSettings ? '保存中...' : '保存更改'}
-                </button>
-              </div>
-            </form>
+            <SettingsPanel
+              settings={settings}
+              username={username}
+              section={settingsSection}
+              onSectionChange={onSettingsSectionChange}
+              onSettingsUpdated={onSettingsUpdated}
+              onUsernameUpdated={onUsernameUpdated}
+              onError={setError}
+            />
           )}
         </main>
       </div>
 
-      {/* Streamlined Create / Edit Node Modal */}
+      {/* Create / Edit Node Modal */}
       <NodeFormModal
         open={formOpen}
         node={editingNode}
@@ -689,7 +937,30 @@ export function AdminView({
       />
 
       {/* Deploy Command Modal */}
-      <DeployModal node={inspectNode} onClose={() => setInspectNode(null)} />
+      <DeployModal
+        node={inspectNode}
+        publicUrl={settings.public_url}
+        onClose={() => setInspectNode(null)}
+      />
+
+      {/* Probe Create / Edit Modal */}
+      <ProbeFormModal
+        open={probeModalOpen}
+        probe={editingProbe}
+        onClose={() => setProbeModalOpen(false)}
+        onSaved={() => {
+          setProbeModalOpen(false)
+          void loadNodes()
+        }}
+      />
+
+      {/* MCP Token Create Modal */}
+      <MCPTokenCreateModal
+        open={mcpModalOpen}
+        publicUrl={settings.public_url}
+        onClose={() => setMcpModalOpen(false)}
+        onCreated={() => void loadNodes()}
+      />
 
       {/* Confirm Modal */}
       <ConfirmModal

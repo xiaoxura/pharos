@@ -110,3 +110,64 @@ export function toQuotaBytes(value: string, unit: 'GB' | 'TB'): number {
   if (!Number.isFinite(n) || n <= 0) return 0
   return Math.round(n * (unit === 'TB' ? TIB : GIB))
 }
+
+export function currencySymbol(code?: string): string {
+  switch ((code || 'CNY').toUpperCase()) {
+    case 'USD':
+      return '$'
+    case 'EUR':
+      return '€'
+    case 'HKD':
+      return 'HK$'
+    case 'JPY':
+      return '¥'
+    default:
+      return '¥'
+  }
+}
+
+export function billingCycleLabel(cycle?: string): string {
+  switch (cycle) {
+    case 'monthly':
+      return '月付'
+    case 'quarterly':
+      return '季付'
+    case 'semiannual':
+      return '半年付'
+    case 'annual':
+      return '年付'
+    case 'onetime':
+      return '一次性'
+    default:
+      return ''
+  }
+}
+
+export function monthlyEquivalent(price?: number, cycle?: string): number {
+  if (!price || price <= 0) return 0
+  switch (cycle) {
+    case 'monthly':
+      return price
+    case 'quarterly':
+      return price / 3
+    case 'semiannual':
+      return price / 6
+    case 'annual':
+      return price / 12
+    default:
+      return 0
+  }
+}
+
+export function formatFullDate(tsSec?: number): string {
+  if (!tsSec || tsSec <= 0) return ''
+  const d = new Date(tsSec * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+export function expiryDaysLeft(tsSec?: number): number | null {
+  if (!tsSec || tsSec <= 0) return null
+  return Math.ceil((tsSec * 1000 - Date.now()) / 86400000)
+}
+

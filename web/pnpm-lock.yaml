@@ -14,6 +14,9 @@ importers:
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)
+      oink-ui:
+        specifier: ^1.0.11
+        version: 1.0.11(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react:
         specifier: ^19.1.0
         version: 19.3.1
@@ -754,6 +757,12 @@ packages:
     resolution: {integrity: sha512-d5F42lBs2joQkGNrIMVwWvM9wfSqvU/a3Lg+1GJMbNhflgOE6riYjwjkfCyNzNpvblWPeLIUn5Z78Rx6mAGXBg==}
     engines: {node: '>=18'}
 
+  oink-ui@1.0.11:
+    resolution: {integrity: sha512-xv9x+SQkazo5zYLI6J4F8iws6XMYHIO9fVGAHTY5g+vg+vqM7RnkM44JYdqWrfppfhZ1OtTGHgfF+K/JHhydEg==}
+    peerDependencies:
+      react: '>=18'
+      react-dom: '>=18'
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -1417,6 +1426,11 @@ snapshots:
   nanoid@3.3.20: {}
 
   node-releases@2.0.69: {}
+
+  oink-ui@1.0.11(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   picocolors@1.1.1: {}
 

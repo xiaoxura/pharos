@@ -22,22 +22,101 @@
   font-display: swap;
 }
 
+:root {
+  --ph-font: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "PingFang SC", "Microsoft YaHei", monospace;
+  --ok-font: var(--ph-font);
+  --ok-font-display: var(--ph-font);
+  --ok-font-mono: var(--ph-font);
+}
+
 @layer base {
   html,
   body {
-    font-family: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
-    background-color: #fafafa;
-    color: #18181b;
+    font-family: var(--ok-font);
+    background-color: var(--ok-bg);
+    color: var(--ok-text);
+    -webkit-font-smoothing: antialiased;
   }
 
   code,
   pre,
   kbd,
   samp {
-    font-family: "Maple Mono NF CN", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: var(--ok-font-mono);
   }
 }
 
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Semantic Oink-aligned surface primitives (light & warm dark automatic) */
+.ph-canvas {
+  background-color: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.ph-surface {
+  background-color: var(--ok-surface);
+}
+
+.ph-card {
+  background-color: var(--ok-card);
+  border: 1px solid var(--ok-line);
+  border-radius: var(--ok-r-3);
+}
+
+.ph-card-interactive {
+  background-color: var(--ok-card);
+  border: 1px solid var(--ok-line);
+  border-radius: var(--ok-r-3);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ph-card-interactive:hover {
+  border-color: var(--ok-line-2);
+}
+
+.ph-well {
+  background-color: var(--ok-well);
+}
+
+.ph-border {
+  border-color: var(--ok-line);
+}
+
+.ph-border-2 {
+  border-color: var(--ok-line-2);
+}
+
+.ph-text {
+  color: var(--ok-text);
+}
+
+.ph-text-2 {
+  color: var(--ok-text-2);
+}
+
+.ph-text-3 {
+  color: var(--ok-text-3);
+}
+
+.ph-row-hover:hover {
+  background-color: var(--ok-hover);
+}
+
+.ph-brand-mark {
+  background-color: var(--ok-inverse);
+  color: var(--ok-on-inverse);
+}
+
+.ph-table th {
+  color: var(--ok-text-3);
+  font-weight: 500;
+  border-bottom: 1px solid var(--ok-line);
+}
+
+.ph-table tbody tr + tr td {
+  border-top: 1px solid var(--ok-line);
 }

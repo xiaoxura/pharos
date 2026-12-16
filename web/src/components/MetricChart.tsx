@@ -8,6 +8,7 @@ import {
   type TooltipComponentOption,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { useOink } from 'oink-ui'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 
@@ -15,9 +16,23 @@ type ECOption = echarts.ComposeOption<
   LineSeriesOption | GridComponentOption | TooltipComponentOption
 >
 
+function escapeHTML(raw: unknown): string {
+  return String(raw ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function safeColor(raw: unknown): string {
+  const s = String(raw ?? '').trim()
+  return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : '#4B6B8A'
+}
+
 export interface ChartSeries {
   name: string
-  data: number[]
+  data: (number | null)[]
   color: string
   area?: boolean
 }
@@ -45,6 +60,8 @@ export function MetricChart({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const { resolvedTheme } = useOink()
+  const isDark = resolvedTheme === 'dark'
 
   useEffect(() => {
     const el = containerRef.current
@@ -68,6 +85,11 @@ export function MetricChart({
     const chart = chartRef.current
     if (!chart) return
 
+    const axisLineColor = isDark ? 'rgba(244,244,246,0.12)' : 'rgba(27,28,34,0.09)'
+    const splitLineColor = isDark ? 'rgba(244,244,246,0.07)' : 'rgba(27,28,34,0.055)'
+    const labelColor = isDark ? '#989AA4' : '#5F606A'
+    const tooltipBg = isDark ? '#2A2926' : '#1B1C22'
+
     const option: ECOption = {
       animation: false,
       textStyle: {
@@ -81,27 +103,31 @@ export function MetricChart({
       },
       tooltip: {
         trigger: 'axis',
-        backgroundColor: '#18181b',
-        borderWidth: 0,
+        backgroundColor: tooltipBg,
+        borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'transparent',
+        borderWidth: isDark ? 1 : 0,
         textStyle: {
-          color: '#fafafa',
+          color: '#F4F4F6',
           fontSize: 12,
         },
         formatter: (params: unknown) => {
           const items = Array.isArray(params) ? params : []
           if (items.length === 0) return ''
-          const header = `<div style="color:#a1a1aa;margin-bottom:4px;font-size:11px">${items[0].axisValue}</div>`
+          const header = `<div style="color:#989AA4;margin-bottom:4px;font-size:11px">${escapeHTML(items[0].axisValue)}</div>`
           const lines = items
-            .map((p: { color: string; seriesName: string; value: number }) => {
-              const formatted = tooltipFormatter
-                ? tooltipFormatter(p.value)
-                : String(p.value)
+            .map((p: { color: string; seriesName: string; value: number | null }) => {
+              const formatted =
+                p.value === null || p.value === undefined || Number.isNaN(p.value)
+                  ? '丢包'
+                  : tooltipFormatter
+                    ? tooltipFormatter(p.value)
+                    : String(p.value)
               return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px">
                 <span style="display:inline-flex;align-items:center;gap:6px">
-                  <span style="width:7px;height:7px;border-radius:99px;background:${p.color};display:inline-block"></span>
-                  <span>${p.seriesName}</span>
+                  <span style="width:7px;height:7px;border-radius:99px;background:${safeColor(p.color)};display:inline-block"></span>
+                  <span>${escapeHTML(p.seriesName)}</span>
                 </span>
-                <strong style="font-variant-numeric:tabular-nums">${formatted}</strong>
+                <strong style="font-variant-numeric:tabular-nums">${escapeHTML(formatted)}</strong>
               </div>`
             })
             .join('')
@@ -112,9 +138,9 @@ export function MetricChart({
         type: 'category',
         data: labels,
         boundaryGap: false,
-        axisLine: { lineStyle: { color: '#e4e4e7' } },
+        axisLine: { lineStyle: { color: axisLineColor } },
         axisTick: { show: false },
-        axisLabel: { color: '#71717a', fontSize: 11 },
+        axisLabel: { color: labelColor, fontSize: 11 },
       },
       yAxis: {
         type: 'value',
@@ -123,9 +149,9 @@ export function MetricChart({
         splitNumber: 4,
         axisLine: { show: false },
         axisTick: { show: false },
-        splitLine: { lineStyle: { color: '#f4f4f5' } },
+        splitLine: { lineStyle: { color: splitLineColor } },
         axisLabel: {
-          color: '#71717a',
+          color: labelColor,
           fontSize: 11,
           formatter: (val: number) => (yFormatter ? yFormatter(val) : String(val)),
         },
@@ -141,7 +167,7 @@ export function MetricChart({
         areaStyle: s.area
           ? {
               color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                { offset: 0, color: `${s.color}22` },
+                { offset: 0, color: `${s.color}${isDark ? '33' : '22'}` },
                 { offset: 1, color: `${s.color}02` },
               ]),
             }
@@ -150,22 +176,19 @@ export function MetricChart({
     }
 
     chart.setOption(option, true)
-  }, [labels, series, yMax, yFormatter, tooltipFormatter])
+  }, [labels, series, yMax, yFormatter, tooltipFormatter, isDark])
 
   return (
-    <div className="bg-white border border-zinc-200 rounded-xl p-5">
-      <div className="flex items-center justify-between gap-4 mb-3">
+    <div className="ph-card p-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
         <div>
-          <h3 className="text-sm font-medium text-zinc-900">{title}</h3>
-          {subtitle && <p className="text-xs text-zinc-500 mt-0.5">{subtitle}</p>}
+          <h3 className="text-sm font-medium ph-text">{title}</h3>
+          {subtitle && <p className="text-xs ph-text-3 mt-0.5">{subtitle}</p>}
         </div>
-        <div className="flex items-center gap-3 text-xs text-zinc-500">
+        <div className="flex flex-wrap items-center gap-3 text-xs ph-text-2">
           {series.map((s) => (
             <span key={s.name} className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: s.color }}
-              />
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: s.color }} />
               {s.name}
             </span>
           ))}
@@ -179,7 +202,7 @@ export function MetricChart({
           className={`w-full ${labels.length === 0 ? 'invisible' : ''}`}
         />
         {labels.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-400">
+          <div className="absolute inset-0 flex items-center justify-center text-xs ph-text-3">
             暂无历史数据，等待探针上报...
           </div>
         )}

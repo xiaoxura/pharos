@@ -1,5 +1,5 @@
-import { useEffect, type ReactNode } from 'react'
-import { X } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Button, Dialog } from 'oink-ui'
 
 interface ModalProps {
   open: boolean
@@ -10,11 +10,11 @@ interface ModalProps {
   children: ReactNode
 }
 
-const WIDTH_CLASS: Record<NonNullable<ModalProps['maxWidth']>, string> = {
-  sm: 'max-w-sm',
-  md: 'max-w-md',
-  lg: 'max-w-lg',
-  xl: 'max-w-2xl',
+const SIZE_MAP: Record<NonNullable<ModalProps['maxWidth']>, number> = {
+  sm: 380,
+  md: 460,
+  lg: 560,
+  xl: 680,
 }
 
 export function Modal({
@@ -25,47 +25,19 @@ export function Modal({
   onClose,
   children,
 }: ModalProps) {
-  useEffect(() => {
-    if (!open) return
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
-
-  if (!open) return null
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/30 backdrop-blur-[1px] p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
       }}
+      title={title}
+      description={subtitle}
+      size={SIZE_MAP[maxWidth]}
+      closable
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        className={`w-full ${WIDTH_CLASS[maxWidth]} bg-white border border-zinc-200 rounded-xl shadow-lg overflow-hidden max-h-[90vh] flex flex-col`}
-      >
-        <div className="px-5 py-4 border-b border-zinc-100 flex items-start justify-between gap-4 shrink-0">
-          <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-zinc-900 truncate">{title}</h3>
-            {subtitle && <p className="text-xs text-zinc-500 mt-0.5">{subtitle}</p>}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="text-zinc-400 hover:text-zinc-700 transition-colors cursor-pointer p-0.5"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-5 overflow-y-auto">{children}</div>
-      </div>
-    </div>
+      <div className="pt-1">{children}</div>
+    </Dialog>
   )
 }
 
@@ -84,35 +56,45 @@ export function ConfirmModal({
   open,
   title,
   description,
-  confirmText = '确定',
+  confirmText = '确认',
   danger = false,
   loading = false,
   onConfirm,
   onClose,
 }: ConfirmModalProps) {
   return (
-    <Modal open={open} title={title} maxWidth="sm" onClose={onClose}>
-      <p className="text-sm text-zinc-600 leading-relaxed">{description}</p>
-      <div className="mt-5 flex items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={loading}
-          className="h-8 px-3.5 rounded-lg border border-zinc-200 text-xs font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          onClick={onConfirm}
-          disabled={loading}
-          className={`h-8 px-3.5 rounded-lg text-xs font-medium text-white disabled:opacity-50 transition-colors cursor-pointer ${
-            danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-zinc-900 hover:bg-zinc-800'
-          }`}
-        >
-          {loading ? '处理中...' : confirmText}
-        </button>
-      </div>
-    </Modal>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !loading) onClose()
+      }}
+      role="alertdialog"
+      title={title}
+      description={description}
+      size={420}
+      closable={!loading}
+      actions={
+        <>
+          <Button
+            type="button"
+            variant="soft"
+            size="sm"
+            onClick={onClose}
+            disabled={loading}
+          >
+            取消
+          </Button>
+          <Button
+            type="button"
+            variant={danger ? 'danger' : 'primary'}
+            size="sm"
+            loading={loading}
+            onClick={onConfirm}
+          >
+            {confirmText}
+          </Button>
+        </>
+      }
+    />
   )
 }

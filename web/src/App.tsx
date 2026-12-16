@@ -1,26 +1,51 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
+  Bot,
   LayoutDashboard,
+  LayoutGrid,
+  List,
   LogIn,
   LogOut,
+  Moon,
   Pencil,
   Plus,
+  Search,
+  Server,
+  Settings,
+  Sun,
   Terminal,
 } from 'lucide-react'
+import {
+  Badge,
+  Button,
+  Chip,
+  CommandPalette,
+  EmptyState,
+  Kbd,
+  Progress,
+  Segmented,
+  Select,
+  toast,
+  useOink,
+  type CommandItem,
+  type SelectOptions,
+} from 'oink-ui'
 import { api } from './api'
 import { AdminView } from './components/AdminView'
 import { DeployModal } from './components/DeployModal'
 import { LoginView } from './components/LoginView'
-import { Logo } from './components/Logo'
+import { GithubIcon, Logo } from './components/Logo'
 import { ConfirmModal } from './components/Modal'
 import { NodeDetailView } from './components/NodeDetailView'
 import { NodeFormModal } from './components/NodeFormModal'
+import { RegionBadge } from './components/RegionBadge'
 import { SetupView } from './components/SetupView'
+import { ThemeToggle } from './components/ThemeToggle'
 import type { AdminNode, BootstrapStatus, NodeOverview } from './types'
 import {
-  barTone,
   daysUntil,
   formatBytes,
   formatPercent,
@@ -28,19 +53,82 @@ import {
   formatUptime,
   trafficModeShort,
 } from './utils/format'
+import {
+  parseRoute,
+  pushRoute,
+  type AdminTab,
+  type AppRoute,
+  type SettingsSection,
+} from './utils/route'
 
-type Page = 'dashboard' | 'detail' | 'admin'
+const GITHUB_URL = 'https://github.com/xiaoxura/pharos'
+
+type ViewMode = 'card' | 'table'
+type SortKey = 'default' | 'cpu' | 'mem' | 'net_in' | 'net_out' | 'traffic'
+
+const SORT_OPTIONS: SelectOptions = [
+  { value: 'default', label: '默认排序' },
+  { value: 'cpu', label: 'CPU 降序' },
+  { value: 'mem', label: '内存降序' },
+  { value: 'net_in', label: '下行速率' },
+  { value: 'net_out', label: '上行速率' },
+  { value: 'traffic', label: '月流量占比' },
+]
+
+function metricTone(pct: number): 'accent' | 'warning' | 'danger' {
+  if (pct >= 90) return 'danger'
+  if (pct >= 75) return 'warning'
+  return 'accent'
+}
 
 export function App() {
+  const { resolvedTheme, setTheme } = useOink()
   const [boot, setBoot] = useState<BootstrapStatus | null>(null)
   const [bootError, setBootError] = useState('')
   const [nodes, setNodes] = useState<NodeOverview[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
 
-  const [page, setPage] = useState<Page>('dashboard')
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [route, setRoute] = useState<AppRoute>(() => parseRoute())
+  const page = route.page
+  const selectedNodeId = route.page === 'detail' ? route.nodeId : null
   const [activeGroup, setActiveGroup] = useState<string>('ALL')
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    const saved = window.localStorage.getItem('pharos_view_mode')
+    return saved === 'table' ? 'table' : 'card'
+  })
+  const [sortBy, setSortBy] = useState<SortKey>('default')
   const [showLoginModal, setShowLoginModal] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+
+  const navigate = useCallback((next: AppRoute, replace = false) => {
+    pushRoute(next, replace)
+    setRoute(next)
+  }, [])
+
+  useEffect(() => {
+    function onPopState() {
+      setRoute(parseRoute())
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  // Global Ctrl+K / Cmd+K shortcut for CommandPalette
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  function changeViewMode(m: ViewMode) {
+    setViewMode(m)
+    window.localStorage.setItem('pharos_view_mode', m)
+  }
 
   // In-place quick modals for Monitoring Dashboard & Node Detail
   const [quickFormOpen, setQuickFormOpen] = useState(false)
@@ -54,6 +142,9 @@ export function App() {
       const status = await api.bootstrap()
       setBoot(status)
       document.title = status.site_name || 'Pharos'
+      if (!window.localStorage.getItem('pharos_view_mode') && status.default_view_mode) {
+        setViewMode(status.default_view_mode === 'table' ? 'table' : 'card')
+      }
     } catch (err) {
       setBootError(err instanceof Error ? err.message : '无法连接主控服务')
     }
@@ -63,29 +154,30 @@ export function App() {
     void loadBootstrap()
   }, [loadBootstrap])
 
-  const canView = Boolean(boot?.initialized && (boot.public_view || boot.authenticated))
+  const canWatchNodes = Boolean(boot?.initialized && (boot.public_view || boot.authenticated))
 
   const refreshNodes = useCallback(async () => {
-    if (!canView) return
+    if (!canWatchNodes) return
     try {
       const res = await api.listNodes()
       setNodes(res.nodes ?? [])
     } catch {
-      // Ignore transient errors
+      // Handled by SSE retry
     }
-  }, [canView])
+  }, [canWatchNodes])
 
-  // Subscribe to SSE live updates
   useEffect(() => {
-    if (!canView) return
+    if (!canWatchNodes) return
+    let es: EventSource | null = null
+    let closed = false
+
     void refreshNodes()
 
-    const es = new EventSource('/api/stream')
-    es.addEventListener('nodes', (evt) => {
+    es = new EventSource('/api/stream')
+    es.addEventListener('nodes', (e) => {
+      if (closed) return
       try {
-        const parsed = JSON.parse((evt as MessageEvent).data) as {
-          nodes: NodeOverview[]
-        }
+        const parsed = JSON.parse((e as MessageEvent).data) as { nodes: NodeOverview[] }
         setNodes(parsed.nodes ?? [])
         setLiveConnected(true)
       } catch {
@@ -93,14 +185,14 @@ export function App() {
       }
     })
     es.onerror = () => {
-      setLiveConnected(false)
+      if (!closed) setLiveConnected(false)
     }
 
     return () => {
-      es.close()
-      setLiveConnected(false)
+      closed = true
+      es?.close()
     }
-  }, [canView, refreshNodes])
+  }, [canWatchNodes, refreshNodes])
 
   const groups = useMemo(() => {
     const set = new Set<string>()
@@ -111,29 +203,57 @@ export function App() {
   }, [nodes])
 
   const filteredNodes = useMemo(() => {
-    if (activeGroup === 'ALL') return nodes
-    return nodes.filter((n) => n.group_name === activeGroup)
-  }, [nodes, activeGroup])
+    const base =
+      activeGroup === 'ALL' ? nodes : nodes.filter((n) => n.group_name === activeGroup)
+    if (sortBy === 'default') return base
+    const copy = [...base]
+    copy.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1
+      switch (sortBy) {
+        case 'cpu':
+          return (b.latest?.cpu_percent ?? -1) - (a.latest?.cpu_percent ?? -1)
+        case 'mem':
+          return (b.latest?.mem_percent ?? -1) - (a.latest?.mem_percent ?? -1)
+        case 'net_in':
+          return (b.latest?.net_in_speed ?? 0) - (a.latest?.net_in_speed ?? 0)
+        case 'net_out':
+          return (b.latest?.net_out_speed ?? 0) - (a.latest?.net_out_speed ?? 0)
+        case 'traffic':
+          return (b.traffic?.used_percent ?? -1) - (a.traffic?.used_percent ?? -1)
+        default:
+          return 0
+      }
+    })
+    return copy
+  }, [nodes, activeGroup, sortBy])
 
   const summary = useMemo(() => {
-    const onlineNodes = nodes.filter((n) => n.online)
-    const totalIn = onlineNodes.reduce((s, n) => s + (n.latest?.net_in_speed ?? 0), 0)
-    const totalOut = onlineNodes.reduce((s, n) => s + (n.latest?.net_out_speed ?? 0), 0)
-    const avgCpu =
-      onlineNodes.length > 0
-        ? onlineNodes.reduce((s, n) => s + (n.latest?.cpu_percent ?? 0), 0) / onlineNodes.length
-        : 0
-    const avgMem =
-      onlineNodes.length > 0
-        ? onlineNodes.reduce((s, n) => s + (n.latest?.mem_percent ?? 0), 0) / onlineNodes.length
-        : 0
+    let online = 0
+    let cpuSum = 0
+    let memSum = 0
+    let metricCount = 0
+    let totalIn = 0
+    let totalOut = 0
+
+    for (const n of nodes) {
+      if (n.online) {
+        online++
+        if (n.latest) {
+          cpuSum += n.latest.cpu_percent
+          memSum += n.latest.mem_percent
+          totalIn += n.latest.net_in_speed
+          totalOut += n.latest.net_out_speed
+          metricCount++
+        }
+      }
+    }
     return {
       total: nodes.length,
-      online: onlineNodes.length,
+      online,
+      avgCpu: metricCount > 0 ? cpuSum / metricCount : 0,
+      avgMem: metricCount > 0 ? memSum / metricCount : 0,
       totalIn,
       totalOut,
-      avgCpu,
-      avgMem,
     }
   }, [nodes])
 
@@ -145,7 +265,9 @@ export function App() {
   async function handleLogout() {
     await api.logout()
     setBoot((prev) => (prev ? { ...prev, authenticated: false, username: undefined } : prev))
-    if (page === 'admin') setPage('dashboard')
+    if (page === 'admin') navigate({ page: 'dashboard' }, true)
+    toast('已退出管理员登录')
+    void refreshNodes()
   }
 
   async function fetchAdminNode(nodeId: string): Promise<AdminNode | null> {
@@ -187,6 +309,7 @@ export function App() {
         traffic_reset_day: resetConfirmNode.traffic?.reset_day || 1,
         reset_cycle_usage: true,
       })
+      toast.success(`已清零「${resetConfirmNode.name}」本周期流量`)
       setResetConfirmNode(null)
       setQuickFormOpen(false)
       await refreshNodes()
@@ -195,10 +318,78 @@ export function App() {
     }
   }
 
+  // Global CommandPalette items
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const items: CommandItem[] = []
+    for (const n of nodes) {
+      items.push({
+        id: `node-${n.id}`,
+        group: '服务器节点',
+        label: n.name,
+        description: `${n.online ? '在线' : '离线'}${n.region ? ` · ${n.region}` : ''}${n.group_name ? ` · ${n.group_name}` : ''}`,
+        icon: <Server className="w-4 h-4" />,
+        keywords: [n.id, n.region, n.group_name],
+        onSelect: () => navigate({ page: 'detail', nodeId: n.id }),
+      })
+    }
+    items.push({
+      id: 'nav-dashboard',
+      group: '导航',
+      label: '监控首页',
+      description: '查看全部服务器实时状态',
+      icon: <LayoutGrid className="w-4 h-4" />,
+      onSelect: () => navigate({ page: 'dashboard' }),
+    })
+    if (boot?.authenticated) {
+      items.push(
+        {
+          id: 'admin-nodes',
+          group: '管理后台',
+          label: '节点管理',
+          icon: <Server className="w-4 h-4" />,
+          onSelect: () =>
+            navigate({ page: 'admin', adminTab: 'nodes', settingsSection: 'general' }),
+        },
+        {
+          id: 'admin-probes',
+          group: '管理后台',
+          label: '网络拨测',
+          icon: <Activity className="w-4 h-4" />,
+          onSelect: () =>
+            navigate({ page: 'admin', adminTab: 'probes', settingsSection: 'general' }),
+        },
+        {
+          id: 'admin-mcp',
+          group: '管理后台',
+          label: 'MCP 接入',
+          icon: <Bot className="w-4 h-4" />,
+          onSelect: () =>
+            navigate({ page: 'admin', adminTab: 'mcp', settingsSection: 'general' }),
+        },
+        {
+          id: 'admin-settings',
+          group: '管理后台',
+          label: '系统设置',
+          icon: <Settings className="w-4 h-4" />,
+          onSelect: () =>
+            navigate({ page: 'admin', adminTab: 'settings', settingsSection: 'general' }),
+        },
+      )
+    }
+    items.push({
+      id: 'toggle-theme',
+      group: '外观',
+      label: resolvedTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式',
+      icon: resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
+      onSelect: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
+    })
+    return items
+  }, [nodes, boot?.authenticated, navigate, resolvedTheme, setTheme])
+
   // Loading state
   if (!boot) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-zinc-50 text-sm text-zinc-500">
+      <div className="min-h-screen flex items-center justify-center ph-canvas text-sm ph-text-3">
         {bootError ? bootError : '加载中...'}
       </div>
     )
@@ -222,94 +413,167 @@ export function App() {
       <LoginView
         siteName={boot.site_name}
         fullPage
-        onSuccess={(username) =>
-          setBoot((prev) => (prev ? { ...prev, authenticated: true, username } : prev))
-        }
+        onSuccess={() => {
+          void loadBootstrap()
+        }}
       />
     )
   }
 
-  // Full-height Classic Left-Sidebar Admin Console (no double topbar!)
-  if (page === 'admin' && boot.authenticated) {
+  // Unauthenticated visitor landing directly on /admin/* -> prompt full-page login
+  if (page === 'admin' && !boot.authenticated) {
     return (
-      <AdminView
-        settings={{
-          site_name: boot.site_name,
-          public_view: boot.public_view,
-          retention_days: boot.retention_days,
+      <LoginView
+        siteName={boot.site_name}
+        fullPage
+        onSuccess={() => {
+          void loadBootstrap()
         }}
-        username={boot.username}
-        version={boot.version}
-        onBack={() => setPage('dashboard')}
-        onLogout={() => void handleLogout()}
-        onSettingsUpdated={(s) => {
-          setBoot((prev) => (prev ? { ...prev, ...s } : prev))
-          document.title = s.site_name || 'Pharos'
-        }}
-        onNodesChanged={() => void refreshNodes()}
       />
+    )
+  }
+
+  const palette = (
+    <CommandPalette
+      open={paletteOpen}
+      onOpenChange={setPaletteOpen}
+      items={commandItems}
+      placeholder="搜索节点、跳转控制台或切换主题..."
+      emptyText="没有匹配的结果"
+    />
+  )
+
+  // Full-height Classic Left-Sidebar Admin Console
+  if (route.page === 'admin' && boot.authenticated) {
+    return (
+      <>
+        <AdminView
+          settings={{
+            site_name: boot.site_name,
+            site_subtitle: boot.site_subtitle,
+            public_url: boot.public_url,
+            public_view: boot.public_view,
+            default_view_mode: boot.default_view_mode,
+            offline_threshold_sec: boot.offline_threshold_sec,
+            retention_days: boot.retention_days,
+            mcp_enabled: boot.mcp_enabled,
+          }}
+          username={boot.username}
+          version={boot.version}
+          tab={route.adminTab}
+          settingsSection={route.settingsSection}
+          onTabChange={(nextTab: AdminTab) =>
+            navigate({
+              page: 'admin',
+              adminTab: nextTab,
+              settingsSection: nextTab === 'settings' ? route.settingsSection : 'general',
+            })
+          }
+          onSettingsSectionChange={(nextSec: SettingsSection) =>
+            navigate({ page: 'admin', adminTab: 'settings', settingsSection: nextSec }, true)
+          }
+          onBack={() => navigate({ page: 'dashboard' })}
+          onLogout={() => void handleLogout()}
+          onSettingsUpdated={(s) => {
+            setBoot((prev) => (prev ? { ...prev, ...s } : prev))
+            document.title = s.site_name || 'Pharos'
+            if (!window.localStorage.getItem('pharos_view_mode') && s.default_view_mode) {
+              setViewMode(s.default_view_mode === 'table' ? 'table' : 'card')
+            }
+          }}
+          onUsernameUpdated={(nextUser) => {
+            setBoot((prev) => (prev ? { ...prev, username: nextUser } : prev))
+          }}
+          onNodesChanged={() => void refreshNodes()}
+        />
+        {palette}
+      </>
     )
   }
 
   // Public Monitoring Shell
   return (
-    <div className="min-h-screen bg-zinc-50 text-zinc-900 flex flex-col">
-      <header className="sticky top-0 z-30 bg-white/90 backdrop-blur border-b border-zinc-200/80">
+    <div className="min-h-screen ph-canvas flex flex-col">
+      <header className="sticky top-0 z-30 ph-surface border-b ph-border">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <button
-            type="button"
-            onClick={() => {
-              setPage('dashboard')
-              setSelectedNodeId(null)
-            }}
-            className="flex items-center gap-2.5 text-left cursor-pointer"
-          >
-            <div className="w-7 h-7 rounded-lg bg-zinc-900 text-white flex items-center justify-center">
-              <Logo className="w-4 h-4" />
-            </div>
-            <span className="font-semibold text-sm tracking-tight text-zinc-900">
-              {boot.site_name}
-            </span>
-          </button>
-
-          <div className="flex items-center gap-2.5">
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-zinc-500 px-2.5 py-1 rounded-full bg-zinc-100/80">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  liveConnected ? 'bg-emerald-500' : 'bg-zinc-400'
-                }`}
-              />
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate({ page: 'dashboard' })}
+              className="flex items-center gap-2.5 text-left cursor-pointer"
+            >
+              <div className="w-7 h-7 rounded-[var(--ok-r-1)] ph-brand-mark flex items-center justify-center shrink-0">
+                <Logo className="w-4 h-4" />
+              </div>
+              <span className="font-medium text-sm tracking-tight ph-text truncate">
+                {boot.site_name}
+              </span>
+            </button>
+            <Badge tone={liveConnected ? 'success' : 'neutral'} dot ping={liveConnected}>
               {liveConnected ? '实时同步' : '连接中'}
-            </span>
+            </Badge>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] text-xs ph-text-2 transition-colors cursor-pointer"
+              title="快速搜索 (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5 ph-text-3" />
+              <span>搜索</span>
+              <Kbd>Ctrl K</Kbd>
+            </button>
+
+            <ThemeToggle />
+
+            <a
+              href={GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="GitHub 仓库"
+              aria-label="GitHub 仓库"
+              className="inline-flex items-center justify-center h-8 w-8 rounded-[var(--ok-r-1)] ph-text-2 hover:bg-[var(--ok-hover)] hover:text-[var(--ok-text)] transition-colors"
+            >
+              <GithubIcon className="w-4 h-4" />
+            </a>
 
             {boot.authenticated ? (
               <>
-                <button
+                <Button
                   type="button"
-                  onClick={() => setPage('admin')}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50 transition-colors cursor-pointer"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    navigate({ page: 'admin', adminTab: 'nodes', settingsSection: 'general' })
+                  }
                 >
                   <LayoutDashboard className="w-3.5 h-3.5" />
                   控制台
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
                   onClick={() => void handleLogout()}
                   title={`退出登录 (${boot.username})`}
-                  className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-50 transition-colors cursor-pointer"
+                  aria-label={`退出登录 (${boot.username})`}
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                </button>
+                </Button>
               </>
             ) : (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => setShowLoginModal(true)}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />
                 登录
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -320,124 +584,312 @@ export function App() {
           <NodeDetailView
             node={selectedNode}
             isAdmin={boot.authenticated}
-            onBack={() => {
-              setPage('dashboard')
-              setSelectedNodeId(null)
-            }}
+            onBack={() => navigate({ page: 'dashboard' })}
             onQuickEdit={(id) => void handleQuickEdit(id)}
             onQuickDeploy={(id) => void handleQuickDeploy(id)}
           />
         ) : (
           <div className="space-y-6">
-            {/* Summary strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="bg-white border border-zinc-200 rounded-xl p-4">
-                <div className="text-xs text-zinc-500">在线节点</div>
-                <div className="text-xl font-semibold text-zinc-900 tabular mt-1">
+            {boot.site_subtitle && (
+              <div className="ph-card px-4 py-2.5 text-xs ph-text-2 flex items-center gap-2.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: 'var(--ok-accent)' }}
+                />
+                <span>{boot.site_subtitle}</span>
+              </div>
+            )}
+
+            {/* Summary KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="ph-card p-4">
+                <div className="text-xs ph-text-3">在线节点</div>
+                <div className="text-xl font-medium ph-text tabular mt-1">
                   {summary.online}
-                  <span className="text-sm font-normal text-zinc-400"> / {summary.total}</span>
+                  <span className="text-sm font-normal ph-text-3"> / {summary.total}</span>
                 </div>
               </div>
 
-              <div className="bg-white border border-zinc-200 rounded-xl p-4">
-                <div className="text-xs text-zinc-500">平均 CPU / 内存</div>
-                <div className="text-xl font-semibold text-zinc-900 tabular mt-1">
+              <div className="ph-card p-4">
+                <div className="text-xs ph-text-3">平均 CPU / 内存</div>
+                <div className="text-xl font-medium ph-text tabular mt-1">
                   {summary.avgCpu.toFixed(1)}%
-                  <span className="text-sm font-normal text-zinc-400">
+                  <span className="text-sm font-normal ph-text-3">
                     {' '}
                     · {summary.avgMem.toFixed(1)}%
                   </span>
                 </div>
               </div>
 
-              <div className="bg-white border border-zinc-200 rounded-xl p-4">
-                <div className="text-xs text-zinc-500">总实时下行</div>
-                <div className="text-xl font-semibold text-zinc-900 tabular mt-1 flex items-center gap-1.5">
-                  <ArrowDown className="w-4 h-4 text-emerald-600" />
+              <div className="ph-card p-4">
+                <div className="text-xs ph-text-3">总实时下行</div>
+                <div className="text-xl font-medium ph-text tabular mt-1 flex items-center gap-1.5">
+                  <ArrowDown className="w-4 h-4 text-[var(--ok-success)]" />
                   {formatSpeed(summary.totalIn)}
                 </div>
               </div>
 
-              <div className="bg-white border border-zinc-200 rounded-xl p-4">
-                <div className="text-xs text-zinc-500">总实时上行</div>
-                <div className="text-xl font-semibold text-zinc-900 tabular mt-1 flex items-center gap-1.5">
-                  <ArrowUp className="w-4 h-4 text-indigo-600" />
+              <div className="ph-card p-4">
+                <div className="text-xs ph-text-3">总实时上行</div>
+                <div className="text-xl font-medium ph-text tabular mt-1 flex items-center gap-1.5">
+                  <ArrowUp className="w-4 h-4 text-[var(--ok-accent)]" />
                   {formatSpeed(summary.totalOut)}
                 </div>
               </div>
             </div>
 
-            {/* Group filter tabs + in-place quick Add Node button */}
-            {(groups.length > 0 || boot.authenticated) && (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {groups.length > 0 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setActiveGroup('ALL')}
-                        className={`px-3 py-1 rounded-lg text-xs transition-colors cursor-pointer ${
-                          activeGroup === 'ALL'
-                            ? 'bg-zinc-900 text-white font-medium'
-                            : 'bg-white border border-zinc-200 text-zinc-600 hover:text-zinc-900'
-                        }`}
+            {/* Toolbar: group filter + sort + card/table switch + add node */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {groups.length > 0 && (
+                  <>
+                    <Chip
+                      selected={activeGroup === 'ALL'}
+                      onClick={() => setActiveGroup('ALL')}
+                    >
+                      全部 ({nodes.length})
+                    </Chip>
+                    {groups.map((g) => (
+                      <Chip
+                        key={g}
+                        selected={activeGroup === g}
+                        onClick={() => setActiveGroup(g)}
                       >
-                        全部 ({nodes.length})
-                      </button>
-                      {groups.map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setActiveGroup(g)}
-                          className={`px-3 py-1 rounded-lg text-xs transition-colors cursor-pointer ${
-                            activeGroup === g
-                              ? 'bg-zinc-900 text-white font-medium'
-                              : 'bg-white border border-zinc-200 text-zinc-600 hover:text-zinc-900'
-                          }`}
-                        >
-                          {g}
-                        </button>
-                      ))}
-                    </>
-                  )}
-                </div>
+                        {g}
+                      </Chip>
+                    ))}
+                  </>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {nodes.length > 0 && (
+                  <>
+                    <Select
+                      size="sm"
+                      value={sortBy}
+                      onChange={(v) => setSortBy(v as SortKey)}
+                      options={SORT_OPTIONS}
+                      aria-label="排序方式"
+                    />
+
+                    <Segmented
+                      size="sm"
+                      value={viewMode}
+                      onChange={(v) => changeViewMode(v)}
+                      options={[
+                        {
+                          value: 'card',
+                          label: <LayoutGrid className="w-3.5 h-3.5" />,
+                          'aria-label': '卡片视图',
+                        },
+                        {
+                          value: 'table',
+                          label: <List className="w-3.5 h-3.5" />,
+                          'aria-label': '紧凑表格',
+                        },
+                      ]}
+                    />
+                  </>
+                )}
 
                 {boot.authenticated && (
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="sm"
                     onClick={() => {
                       setQuickEditNode(null)
                       setQuickFormOpen(true)
                     }}
-                    className="h-8 px-3 rounded-lg bg-zinc-900 text-white text-xs font-medium inline-flex items-center gap-1.5 hover:bg-zinc-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     添加节点
-                  </button>
+                  </Button>
                 )}
               </div>
-            )}
+            </div>
 
-            {/* Nodes grid */}
+            {/* Nodes: Empty / Table / Card */}
             {filteredNodes.length === 0 ? (
-              <div className="bg-white border border-zinc-200 rounded-xl py-16 px-6 text-center">
-                <p className="text-sm text-zinc-600">还没有接入任何服务器节点</p>
-                <p className="text-xs text-zinc-400 mt-1">
-                  添加节点后复制一键命令在目标服务器上执行即可实时上报
-                </p>
-                {boot.authenticated && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuickEditNode(null)
-                      setQuickFormOpen(true)
-                    }}
-                    className="mt-4 inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    添加第一个节点
-                  </button>
-                )}
+              <div className="ph-card py-12 px-6">
+                <EmptyState
+                  icon={<Server className="w-5 h-5" />}
+                  title="还没有接入任何服务器节点"
+                  description="添加节点后复制一键命令在目标服务器上执行即可实时上报"
+                  actions={
+                    boot.authenticated ? (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          setQuickEditNode(null)
+                          setQuickFormOpen(true)
+                        }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        添加第一个节点
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            ) : viewMode === 'table' ? (
+              <div className="ph-card overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs ph-table">
+                    <thead>
+                      <tr>
+                        <th className="py-3 px-4">节点</th>
+                        <th className="py-3 px-3">CPU</th>
+                        <th className="py-3 px-3">内存</th>
+                        <th className="py-3 px-3">磁盘</th>
+                        <th className="py-3 px-3">月流量</th>
+                        <th className="py-3 px-3">实时网速</th>
+                        <th className="py-3 px-3">负载 / 在线</th>
+                        {boot.authenticated && <th className="py-3 px-4 text-right">快捷</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredNodes.map((n) => {
+                        const m = n.latest
+                        const hi = n.host_info
+                        return (
+                          <tr
+                            key={n.id}
+                            onClick={() => navigate({ page: 'detail', nodeId: n.id })}
+                            className="ph-row-hover transition-colors cursor-pointer"
+                          >
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: n.online
+                                      ? 'var(--ok-success)'
+                                      : 'var(--ok-text-3)',
+                                  }}
+                                />
+                                <RegionBadge code={n.region} />
+                                <span className="font-medium ph-text">{n.name}</span>
+                              </div>
+                              <div className="text-[11px] ph-text-3 pl-4 mt-0.5">
+                                {hi
+                                  ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
+                                  : '等待上报'}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 tabular">
+                              <div className="font-medium ph-text mb-1">
+                                {n.online || m ? formatPercent(m?.cpu_percent) : '-'}
+                              </div>
+                              <div className="w-16">
+                                <Progress
+                                  size="sm"
+                                  value={n.online ? Math.min(100, m?.cpu_percent ?? 0) : 0}
+                                  tone={metricTone(m?.cpu_percent ?? 0)}
+                                  noDoneState
+                                  label="CPU"
+                                />
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 tabular">
+                              <div className="font-medium ph-text mb-1">
+                                {n.online || m ? formatPercent(m?.mem_percent) : '-'}
+                              </div>
+                              <div className="w-16">
+                                <Progress
+                                  size="sm"
+                                  value={n.online ? Math.min(100, m?.mem_percent ?? 0) : 0}
+                                  tone={metricTone(m?.mem_percent ?? 0)}
+                                  noDoneState
+                                  label="内存"
+                                />
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 tabular">
+                              <div className="font-medium ph-text mb-1">
+                                {n.online || m ? formatPercent(m?.disk_percent) : '-'}
+                              </div>
+                              <div className="w-16">
+                                <Progress
+                                  size="sm"
+                                  value={n.online ? Math.min(100, m?.disk_percent ?? 0) : 0}
+                                  tone={metricTone(m?.disk_percent ?? 0)}
+                                  noDoneState
+                                  label="磁盘"
+                                />
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 tabular">
+                              {n.traffic && n.traffic.limit_bytes > 0 ? (
+                                <div className="min-w-28 space-y-1">
+                                  <div className="ph-text">
+                                    {formatBytes(n.traffic.used_total)} /{' '}
+                                    {formatBytes(n.traffic.limit_bytes)}
+                                  </div>
+                                  <Progress
+                                    size="sm"
+                                    value={Math.min(100, n.traffic.used_percent)}
+                                    tone={metricTone(n.traffic.used_percent)}
+                                    noDoneState
+                                    label="月流量"
+                                  />
+                                </div>
+                              ) : (
+                                <span className="ph-text-2">
+                                  {formatBytes(n.traffic?.used_total)} / 不限
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 tabular ph-text-2 whitespace-nowrap">
+                              <div>↓ {formatSpeed(m?.net_in_speed)}</div>
+                              <div className="ph-text-3">↑ {formatSpeed(m?.net_out_speed)}</div>
+                            </td>
+                            <td className="py-3 px-3 tabular ph-text-2 whitespace-nowrap">
+                              <div>Load {m ? m.load1.toFixed(2) : '-'}</div>
+                              <div className="ph-text-3">
+                                {n.online ? formatUptime(m?.uptime) : '离线'}
+                              </div>
+                            </td>
+                            {boot.authenticated && (
+                              <td
+                                className="py-3 px-4 text-right"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="inline-flex items-center gap-1">
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    iconOnly
+                                    title="接入命令"
+                                    aria-label="接入命令"
+                                    onClick={() => void handleQuickDeploy(n.id)}
+                                  >
+                                    <Terminal className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    iconOnly
+                                    title="编辑节点"
+                                    aria-label="编辑节点"
+                                    onClick={() => void handleQuickEdit(n.id)}
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </Button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -449,33 +901,30 @@ export function App() {
                       key={n.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => {
-                        setSelectedNodeId(n.id)
-                        setPage('detail')
-                      }}
+                      onClick={() => navigate({ page: 'detail', nodeId: n.id })}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setSelectedNodeId(n.id)
-                          setPage('detail')
+                          navigate({ page: 'detail', nodeId: n.id })
                         }
                       }}
-                      className="text-left bg-white border border-zinc-200 rounded-xl p-5 hover:border-zinc-400 transition-colors space-y-4 cursor-pointer group"
+                      className="text-left ph-card-interactive p-5 space-y-4 cursor-pointer group"
                     >
                       {/* Card header */}
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                n.online ? 'bg-emerald-500' : 'bg-zinc-300'
-                              }`}
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: n.online
+                                  ? 'var(--ok-success)'
+                                  : 'var(--ok-text-3)',
+                              }}
                             />
-                            <span className="font-medium text-sm text-zinc-900 truncate">
-                              {n.name}
-                            </span>
+                            <span className="font-medium text-sm ph-text truncate">{n.name}</span>
                           </div>
-                          <div className="text-[11px] text-zinc-400 mt-1 truncate">
+                          <div className="text-[11px] ph-text-3 mt-1 truncate">
                             {hi
                               ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
                               : '等待首次上报'}
@@ -485,33 +934,35 @@ export function App() {
                         <div className="flex items-center gap-1.5 shrink-0">
                           {boot.authenticated && (
                             <div
-                              className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                              className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <button
+                              <Button
                                 type="button"
+                                variant="ghost"
+                                size="sm"
+                                iconOnly
                                 title="接入命令"
+                                aria-label="接入命令"
                                 onClick={() => void handleQuickDeploy(n.id)}
-                                className="h-6 w-6 rounded-md border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-50 inline-flex items-center justify-center cursor-pointer"
                               >
-                                <Terminal className="w-3 h-3" />
-                              </button>
-                              <button
+                                <Terminal className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
                                 type="button"
+                                variant="ghost"
+                                size="sm"
+                                iconOnly
                                 title="编辑节点与流量配额"
+                                aria-label="编辑节点与流量配额"
                                 onClick={() => void handleQuickEdit(n.id)}
-                                className="h-6 w-6 rounded-md border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-50 inline-flex items-center justify-center cursor-pointer"
                               >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                                <Pencil className="w-3.5 h-3.5" />
+                              </Button>
                             </div>
                           )}
-                          {n.region && (
-                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600">
-                              {n.region}
-                            </span>
-                          )}
-                          <span className="text-[11px] text-zinc-400 tabular">
+                          <RegionBadge code={n.region} />
+                          <span className="text-[11px] ph-text-3 tabular">
                             {n.online ? formatUptime(m?.uptime) : '离线'}
                           </span>
                         </div>
@@ -524,72 +975,65 @@ export function App() {
                           { label: '内存', val: m?.mem_percent ?? 0 },
                           { label: '磁盘', val: m?.disk_percent ?? 0 },
                         ].map((item) => (
-                          <div key={item.label} className="space-y-1">
+                          <div key={item.label} className="space-y-1.5">
                             <div className="flex items-center justify-between text-xs">
-                              <span className="text-zinc-500">{item.label}</span>
-                              <span className="text-zinc-900 font-medium tabular">
+                              <span className="ph-text-2">{item.label}</span>
+                              <span className="ph-text font-medium tabular">
                                 {n.online || m ? formatPercent(item.val) : '-'}
                               </span>
                             </div>
-                            <div className="h-1.5 rounded-full bg-zinc-100 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${
-                                  n.online ? barTone(item.val) : 'bg-zinc-300'
-                                }`}
-                                style={{ width: `${Math.min(100, Math.max(0, item.val))}%` }}
-                              />
-                            </div>
+                            <Progress
+                              size="sm"
+                              value={n.online ? Math.min(100, Math.max(0, item.val)) : 0}
+                              tone={metricTone(item.val)}
+                              noDoneState
+                              label={item.label}
+                            />
                           </div>
                         ))}
 
                         {n.traffic && n.traffic.limit_bytes > 0 ? (
-                          <div className="space-y-1 pt-0.5">
+                          <div className="space-y-1.5 pt-0.5">
                             <div className="flex items-center justify-between text-xs gap-2">
-                              <span className="text-zinc-500 inline-flex items-center gap-1">
+                              <span className="ph-text-2 inline-flex items-center gap-1">
                                 月流量
-                                <span className="text-[10px] text-zinc-400">
+                                <span className="text-[10px] ph-text-3">
                                   ({trafficModeShort(n.traffic.mode)})
                                 </span>
                               </span>
-                              <span className="text-zinc-900 font-medium tabular truncate">
+                              <span className="ph-text font-medium tabular truncate">
                                 {formatBytes(n.traffic.used_total)} /{' '}
                                 {formatBytes(n.traffic.limit_bytes)}
-                                <span className="text-zinc-400 font-normal ml-1">
+                                <span className="ph-text-3 font-normal ml-1">
                                   {n.traffic.used_percent.toFixed(1)}%
                                 </span>
                               </span>
                             </div>
-                            <div className="h-1.5 rounded-full bg-zinc-100 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-300 ${barTone(
-                                  n.traffic.used_percent,
-                                )}`}
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.max(0, n.traffic.used_percent),
-                                  )}%`,
-                                }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between text-[11px] text-zinc-400 tabular">
+                            <Progress
+                              size="sm"
+                              value={Math.min(100, Math.max(0, n.traffic.used_percent))}
+                              tone={metricTone(n.traffic.used_percent)}
+                              noDoneState
+                              label="月流量"
+                            />
+                            <div className="flex items-center justify-between text-[11px] ph-text-3 tabular">
                               <span>剩余 {formatBytes(n.traffic.remaining_bytes)}</span>
                               <span>{daysUntil(n.traffic.next_reset_at)} 天后重置</span>
                             </div>
                           </div>
                         ) : (
-                          <div className="flex items-center justify-between text-xs pt-0.5 text-zinc-500">
+                          <div className="flex items-center justify-between text-xs pt-0.5 ph-text-2">
                             <span>周期流量</span>
-                            <span className="tabular text-zinc-700">
+                            <span className="tabular ph-text">
                               {formatBytes(n.traffic?.used_total)}
-                              <span className="text-zinc-400 ml-1">/ 不限</span>
+                              <span className="ph-text-3 ml-1">/ 不限</span>
                             </span>
                           </div>
                         )}
                       </div>
 
                       {/* Footer: speed & load */}
-                      <div className="pt-2.5 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500 tabular">
+                      <div className="pt-2.5 border-t ph-border flex items-center justify-between text-xs ph-text-2 tabular">
                         <div className="flex items-center gap-3">
                           <span>↓ {formatSpeed(m?.net_in_speed)}</span>
                           <span>↑ {formatSpeed(m?.net_out_speed)}</span>
@@ -605,9 +1049,17 @@ export function App() {
         )}
       </main>
 
-      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 text-xs text-zinc-400 flex items-center justify-between">
+      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 text-xs ph-text-3 flex items-center justify-between">
         <span>Pharos v{boot.version}</span>
-        <span>单二进制服务器探针</span>
+        <a
+          href={GITHUB_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 ph-text-3 hover:text-[var(--ok-text)] transition-colors"
+        >
+          <GithubIcon className="w-3.5 h-3.5" />
+          <span>xiaoxura/pharos</span>
+        </a>
       </footer>
 
       {/* Shared in-place modals */}
@@ -623,7 +1075,11 @@ export function App() {
         }}
       />
 
-      <DeployModal node={quickDeployNode} onClose={() => setQuickDeployNode(null)} />
+      <DeployModal
+        node={quickDeployNode}
+        publicUrl={boot.public_url}
+        onClose={() => setQuickDeployNode(null)}
+      />
 
       <ConfirmModal
         open={Boolean(resetConfirmNode)}
@@ -646,12 +1102,14 @@ export function App() {
         <LoginView
           siteName={boot.site_name}
           onClose={() => setShowLoginModal(false)}
-          onSuccess={(username) => {
-            setBoot((prev) => (prev ? { ...prev, authenticated: true, username } : prev))
+          onSuccess={() => {
             setShowLoginModal(false)
+            void loadBootstrap()
           }}
         />
       )}
+
+      {palette}
     </div>
   )
 }
