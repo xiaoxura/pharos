@@ -46,6 +46,7 @@ type Server struct {
 	exeDir         string
 	backupDir      string
 	trustedProxies []netip.Prefix
+	clientIPHeader string
 	setupToken     string
 	backupMu       sync.Mutex
 	alertMu        sync.Mutex
@@ -92,6 +93,10 @@ func (s *Server) SetTrustedProxies(entries []string) {
 			continue
 		}
 		if p, err := netip.ParsePrefix(v); err == nil {
+			p = p.Masked()
+			if p.Bits() == 0 && s.logger != nil {
+				s.logger.Warn("trusted_proxies entry trusts every address; forwarded client IP headers can be spoofed by anyone", "entry", v)
+			}
 			prefixes = append(prefixes, p)
 			continue
 		}
@@ -105,21 +110,25 @@ func (s *Server) SetTrustedProxies(entries []string) {
 	s.trustedProxies = prefixes
 }
 
+// SetClientIPHeader optionally names a single-value header (e.g. "CF-Connecting-IP"
+// or "X-Real-IP") that trusted proxies always overwrite with the real client IP.
+// When empty (the default) only X-Forwarded-For is used, walked right-to-left.
+func (s *Server) SetClientIPHeader(name string) {
+	s.clientIPHeader = http.CanonicalHeaderKey(strings.TrimSpace(name))
+}
+
 // SetSetupToken configures a one-time bootstrap token required for POST /api/setup.
 func (s *Server) SetSetupToken(token string) {
 	s.setupToken = strings.TrimSpace(token)
 }
 
 func (s *Server) isTrustedProxy(remoteAddr string) bool {
+	addr, ok := parseHostIP(remoteAddr)
+	return ok && s.isTrustedAddr(addr)
+}
+
+func (s *Server) isTrustedAddr(addr netip.Addr) bool {
 	if len(s.trustedProxies) == 0 {
-		return false
-	}
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	if err != nil {
 		return false
 	}
 	addr = addr.Unmap()
@@ -129,6 +138,24 @@ func (s *Server) isTrustedProxy(remoteAddr string) bool {
 		}
 	}
 	return false
+}
+
+// parseHostIP parses an IP that may carry a port and/or IPv6 brackets
+// ("1.2.3.4", "1.2.3.4:80", "[::1]:80", "[::1]", "::1").
+func parseHostIP(raw string) (netip.Addr, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return netip.Addr{}, false
+	}
+	if addr, err := netip.ParseAddr(strings.Trim(v, "[]")); err == nil {
+		return addr.Unmap(), true
+	}
+	if host, _, err := net.SplitHostPort(v); err == nil {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			return addr.Unmap(), true
+		}
+	}
+	return netip.Addr{}, false
 }
 
 func (s *Server) StartBackground(ctx context.Context) {
@@ -1323,35 +1350,63 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	s.hub.HandleAgent(r.Context(), agentID, conn, s.extractClientIP(r))
 }
 
+// extractClientIP returns the IP used for rate limiting and the agent peer-IP
+// fallback. Forwarding headers are only consulted when the TCP peer is a
+// configured trusted proxy, and even then client-supplied values are never
+// trusted: X-Forwarded-For is walked from the right (the hop our proxy appended)
+// skipping trusted proxies, and the first untrusted address wins. The leftmost
+// entries are attacker-controlled because proxies append rather than replace.
 func (s *Server) extractClientIP(r *http.Request) string {
 	remoteHost := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		remoteHost = host
 	}
-	if s.isTrustedProxy(r.RemoteAddr) {
-		for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
-			if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
-				if addr, err := netip.ParseAddr(strings.Trim(v, "[]")); err == nil {
-					return addr.Unmap().String()
-				}
-			}
-		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if first, _, _ := strings.Cut(xff, ","); strings.TrimSpace(first) != "" {
-				if addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(first), "[]")); err == nil {
-					return addr.Unmap().String()
-				}
-			}
+	remote, ok := parseHostIP(r.RemoteAddr)
+	if !ok {
+		return remoteHost
+	}
+	if !s.isTrustedAddr(remote) {
+		return remote.String()
+	}
+
+	// Explicitly configured single-value header (proxy must overwrite it).
+	if s.clientIPHeader != "" {
+		if addr, ok := parseHostIP(r.Header.Get(s.clientIPHeader)); ok {
+			return addr.String()
 		}
 	}
-	return remoteHost
+
+	var hops []string
+	for _, line := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(line, ",")...)
+	}
+	client := remote
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, ok := parseHostIP(hops[i])
+		if !ok {
+			// Anything left of a malformed entry cannot be trusted.
+			break
+		}
+		client = addr
+		if !s.isTrustedAddr(addr) {
+			break
+		}
+	}
+	return client.String()
 }
 
 func (s *Server) isSecureRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return s.isTrustedProxy(r.RemoteAddr) && strings.EqualFold(forwardedProto(r), "https")
+}
+
+// forwardedProto returns the first (client-facing) X-Forwarded-Proto value.
+// Callers must check isTrustedProxy first.
+func forwardedProto(r *http.Request) string {
+	first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.ToLower(strings.TrimSpace(first))
 }
 
 func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {

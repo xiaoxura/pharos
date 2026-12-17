@@ -253,4 +253,24 @@ Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）�
 - **防爆破与同源防护**：登录与密码修改接口内置按 IP 的滑动窗口限流（5 分钟内连续失败 10 次触发 `429`）；管理接口强制校验同源 `Origin` / `Sec-Fetch-Site`，会话 Cookie 启用 `HttpOnly`、`SameSite=Lax` 与 HTTPS 下自动 `Secure`。
 - **更新与安装校验**：Agent 自动更新仅允许 HTTPS（或本地回环）来源与受信 GitHub 域名，并在覆盖前校验 SHA-256 与 ELF 魔数；`install-agent.sh` 对全部参数执行严格正则校验，生成的 systemd unit 默认开启 `NoNewPrivileges=true` 与 `PrivateTmp=true`。
 - **巡检隐私与恢复安全**：进程、端口、容器、服务等巡检详情仅随管理员会话返回，公开访客拿到的节点快照不含此类数据；`/metrics` 按公开只读 / 管理员会话 / MCP Token 鉴权；数据库恢复前校验 SQLite 魔数、完整性与必需数据表，失败自动回滚。
-- **生产部署建议**：公网部署时建议在 Nginx / Caddy 等反向代理前启用 HTTPS，并在后台填写对应的 `https://` 对外访问地址。
+- **生产部署建议**：公网部署时建议在 Nginx / Caddy 等反向代理前启用 HTTPS，并在后台填写对应的 `https://` 对外访问地址。反代部署务必配置 `trusted_proxies`（见下节）。
+
+### 反向代理配置
+
+主控只信任 `server.trusted_proxies` 中列出的代理发来的转发头。未配置时所有访客在主控看来都是代理的 IP：任何人连续输错 10 次密码就会把所有人（包括管理员）锁在外面 5 分钟，HTTPS 下的会话 Cookie 也拿不到 `Secure` 标志。
+
+```yaml
+server:
+  host: 127.0.0.1          # 只通过反代访问
+  port: 28080
+  trusted_proxies:
+    - 127.0.0.1
+    - ::1
+  # 可选：仅当代理总是用真实客户端 IP 覆盖该头时才填写
+  # client_ip_header: X-Real-IP          # Nginx: proxy_set_header X-Real-IP $remote_addr;
+  # client_ip_header: CF-Connecting-IP   # 前面是 Cloudflare，且 trusted_proxies 含 Cloudflare 网段
+```
+
+- 客户端 IP 默认取自 `X-Forwarded-For`，**从右往左**跳过受信代理，取第一个不受信的地址。最左侧的值可能是客户端伪造的，不会被采信。Nginx 需要 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`，Caddy 默认已设置。
+- `X-Real-IP` / `CF-Connecting-IP` 默认**不采信**，只在配置 `client_ip_header` 后使用；如果代理不覆盖这个头，客户端就能随意伪造。
+- 还需转发 `X-Forwarded-Proto` 和 `Host`（或 `X-Forwarded-Host`），否则 `Secure` Cookie 与同源校验会判断错误。WebSocket 路径 `/api/agent/ws` 和 SSE 路径 `/api/stream` 需要开启 Upgrade 并关闭缓冲。

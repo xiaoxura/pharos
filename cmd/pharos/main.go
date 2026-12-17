@@ -119,6 +119,7 @@ func runServer(args []string) error {
 	srv.SetAgentAssetDirs(paths.Agents, exeDir)
 	srv.SetBackupDir(paths.Backups)
 	srv.SetTrustedProxies(cfg.Server.TrustedProxies)
+	srv.SetClientIPHeader(cfg.Server.ClientIPHeader)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

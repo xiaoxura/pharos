@@ -152,11 +152,12 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 	h.ensureTrafficLoaded(ctx, nodeID)
 
 	h.mu.Lock()
-	if prev, ok := h.agents[nodeID]; ok && prev.conn != nil {
-		_ = prev.conn.Close(websocket.StatusNormalClosure, "replaced by new connection")
-	}
+	prev := h.agents[nodeID]
 	h.agents[nodeID] = la
 	h.mu.Unlock()
+	if prev != nil {
+		closeAgentConnAsync(prev.conn, websocket.StatusNormalClosure, "replaced by new connection")
+	}
 
 	h.logger.Info("agent connected", "node_id", nodeID)
 
@@ -216,6 +217,11 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 				hi := *msg.HostInfo
 				// Preserve previously detected public IPs/country if this hello didn't carry them yet.
 				h.mu.Lock()
+				if h.agents[nodeID] != la {
+					// Replaced, disconnected (token rotated / node deleted) or runtime reset.
+					h.mu.Unlock()
+					return
+				}
 				if la.hostInfo != nil {
 					if hi.PublicIPv4 == "" {
 						hi.PublicIPv4 = la.hostInfo.PublicIPv4
@@ -243,6 +249,10 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 				var trafficToSave *store.TrafficState
 
 				h.mu.Lock()
+				if h.agents[nodeID] != la {
+					h.mu.Unlock()
+					return
+				}
 				la.latest = &snap
 				la.lastSeen = now
 				h.latest[nodeID] = &snap
@@ -289,6 +299,10 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 			}
 		case "ping":
 			h.mu.Lock()
+			if h.agents[nodeID] != la {
+				h.mu.Unlock()
+				return
+			}
 			la.lastSeen = now
 			h.mu.Unlock()
 			_ = la.writeMsg(ctx, model.ServerMessage{Type: "pong"})
@@ -407,21 +421,32 @@ func (h *Hub) ResetRuntime(ctx context.Context) {
 		h.SetOfflineThreshold(cfg.OfflineThresholdSec)
 	}
 	for _, la := range conns {
-		if la.conn != nil {
-			_ = la.conn.Close(websocket.StatusPolicyViolation, "database restored")
-		}
+		closeAgentConnAsync(la.conn, websocket.StatusPolicyViolation, "database restored")
 	}
 }
 
 func (h *Hub) DisconnectNode(nodeID string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if la, ok := h.agents[nodeID]; ok && la.conn != nil {
-		_ = la.conn.Close(websocket.StatusPolicyViolation, "token rotated or node deleted")
-		delete(h.agents, nodeID)
-	}
+	la := h.agents[nodeID]
+	delete(h.agents, nodeID)
 	delete(h.latest, nodeID)
 	delete(h.traffic, nodeID)
+	h.mu.Unlock()
+	if la != nil {
+		closeAgentConnAsync(la.conn, websocket.StatusPolicyViolation, "token rotated or node deleted")
+	}
+}
+
+// closeAgentConnAsync runs the WebSocket close handshake off the caller's
+// goroutine. Close waits for the peer's close frame (up to ~10s with
+// coder/websocket), so it must never run while h.mu is held: that would stall
+// every dashboard request and all agent ingestion, and a peer that never answers
+// close frames could keep the controller frozen by reconnecting repeatedly.
+func closeAgentConnAsync(c *websocket.Conn, code websocket.StatusCode, reason string) {
+	if c == nil {
+		return
+	}
+	go func() { _ = c.Close(code, reason) }()
 }
 
 func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.NodeOverview, error) {
@@ -514,12 +539,30 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 	}
 
 	now := time.Now()
+	// Copy everything mutable while holding the lock: HandleAgent updates
+	// lastSeen/latest/hostInfo under h.mu, so reading them after RUnlock races.
+	var (
+		live        bool
+		lastSeen    time.Time
+		liveHost    *model.HostInfo
+		liveLatest  *model.MetricSnapshot
+		cached      *model.MetricSnapshot
+		liveTraffic *model.TrafficStats
+	)
 	h.mu.RLock()
-	la := h.agents[n.ID]
-	cached := h.latest[n.ID]
-	ts := h.traffic[n.ID]
-	var liveTraffic *model.TrafficStats
-	if ts != nil {
+	if la := h.agents[n.ID]; la != nil {
+		live = true
+		lastSeen = la.lastSeen
+		liveHost = la.hostInfo
+		if la.latest != nil {
+			snap := *la.latest
+			liveLatest = &snap
+		}
+	} else if c := h.latest[n.ID]; c != nil {
+		snap := *c
+		cached = &snap
+	}
+	if ts := h.traffic[n.ID]; ts != nil {
 		st := ts.ToStats(now)
 		liveTraffic = &st
 	}
@@ -545,20 +588,16 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 	if liveTraffic != nil {
 		ov.Traffic = *liveTraffic
 	}
-	if la != nil {
-		ov.Online = now.Sub(la.lastSeen) <= h.OfflineThreshold()
-		t := la.lastSeen.UTC()
+	if live {
+		ov.Online = now.Sub(lastSeen) <= h.OfflineThreshold()
+		t := lastSeen.UTC()
 		ov.LastSeenAt = &t
-		if la.hostInfo != nil {
-			ov.HostInfo = la.hostInfo
+		if liveHost != nil {
+			ov.HostInfo = liveHost
 		}
-		if la.latest != nil {
-			snap := *la.latest
-			ov.Latest = &snap
-		}
+		ov.Latest = liveLatest
 	} else if cached != nil {
-		snap := *cached
-		ov.Latest = &snap
+		ov.Latest = cached
 	}
 	if ov.Latest == nil {
 		if m, err := h.store.LatestMetric(ctx, n.ID); err == nil && m != nil {

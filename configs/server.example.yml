@@ -2,10 +2,13 @@
 server:
   host: 0.0.0.0
   port: 28080
-  # 可选：仅对显式声明的反向代理 IP/CIDR 信任 X-Forwarded-For / X-Forwarded-Host 等头
+  # 可选：只信任这里列出的反向代理 IP/CIDR 发来的 X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host。
+  # 客户端 IP 从 X-Forwarded-For 右侧开始解析，跳过受信代理，客户端伪造的值不会被采信。
   # trusted_proxies:
   #   - 127.0.0.1
   #   - ::1
+  # 可选：代理总会用真实客户端 IP 覆盖的单值头（如 X-Real-IP、CF-Connecting-IP）。默认不采信这些头。
+  # client_ip_header: X-Real-IP
   # 可选：首次初始化口令。未设置时启动日志会自动生成一次性随机口令（无论监听地址）；
   # 也可用环境变量 PHAROS_SETUP_TOKEN 指定。设为 "disabled" 可关闭保护（仅限可信内网/本地调试）。
   # setup_token: ""

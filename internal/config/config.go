@@ -14,6 +14,7 @@ type ServerConfig struct {
 		Host           string   `yaml:"host"`
 		Port           int      `yaml:"port"`
 		TrustedProxies []string `yaml:"trusted_proxies"`
+		ClientIPHeader string   `yaml:"client_ip_header"`
 		SetupToken     string   `yaml:"setup_token"`
 	} `yaml:"server"`
 	TLS struct {

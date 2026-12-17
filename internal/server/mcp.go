@@ -190,7 +190,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 
 	baseURL := cfg.PublicURL
 	if baseURL == "" {
-		baseURL = requestBaseURL(r)
+		baseURL = s.requestBaseURL(r)
 	}
 	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
 
@@ -260,20 +260,23 @@ func extractMCPToken(r *http.Request) string {
 	return ""
 }
 
-func requestBaseURL(r *http.Request) string {
+// requestBaseURL derives the externally visible base URL when public_url is unset.
+// X-Forwarded-* headers are only honoured from configured trusted proxies, since
+// the result is embedded in root install commands that carry node tokens.
+func (s *Server) requestBaseURL(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if xfProto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); xfProto != "" {
-		if first, _, _ := strings.Cut(xfProto, ","); strings.TrimSpace(first) != "" {
-			scheme = strings.TrimSpace(first)
-		}
-	}
 	host := r.Host
-	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
-		if first, _, _ := strings.Cut(xfHost, ","); strings.TrimSpace(first) != "" {
-			host = strings.TrimSpace(first)
+	if s.isTrustedProxy(r.RemoteAddr) {
+		if p := forwardedProto(r); p == "http" || p == "https" {
+			scheme = p
+		}
+		if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+			if first, _, _ := strings.Cut(xfHost, ","); strings.TrimSpace(first) != "" {
+				host = strings.TrimSpace(first)
+			}
 		}
 	}
 	if host == "" {
