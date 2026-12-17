@@ -1,12 +1,14 @@
 import type {
   AdminNode,
   AgentBinaryUploadResult,
+  AgentSyncResult,
   AlertEvent,
   AlertSettings,
   BackupsResponse,
   BillingCycle,
   BootstrapStatus,
   CustomRange,
+  HostedAgentInfo,
   Incident,
   MCPScope,
   MCPToken,
@@ -364,6 +366,18 @@ export const api = {
     form.append('file', file)
     return uploadForm<AgentBinaryUploadResult>('/api/admin/system/agents/upload', form)
   },
+
+  adminSyncAgents: (payload: { targets?: string[]; mirror?: string; version?: string }) =>
+    request<AgentSyncResult>('/api/admin/system/agents/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminDeleteAgentBinary: (name: string) =>
+    request<{ ok: boolean; name: string; hosted_agents: HostedAgentInfo[] }>(
+      `/api/admin/system/agents/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
 }
 
 async function uploadForm<T>(url: string, form: FormData): Promise<T> {

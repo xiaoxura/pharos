@@ -782,6 +782,43 @@ export const EN: Record<string, string> = {
   '导入失败': 'Import failed',
   '可一键导入国内三网或海外常用预设，或手动添加 TCPing / ICMP / HTTP / DNS / TLS 拨测任务':
     'Import China 3-carrier or global presets in one click, or manually add TCPing / ICMP / HTTP / DNS / TLS probes',
+  '主控已托管：{0}': 'Hosted on controller: {0}',
+  '主控未托管该平台文件': 'Not hosted on controller',
+  '仅从当前主控下载 Agent 二进制（适合国内节点，主控已托管对应架构文件）。':
+    'Downloads agent binary strictly from this controller (ideal for China/intranet nodes; hosted binary detected).',
+  '从当前主控 pharos-data/agents/ 直接下载 macOS Agent 二进制。':
+    'Downloads macOS agent binary directly from this controller (pharos-data/agents/).',
+  '当前主控未托管 macOS 二进制，命令默认从 GitHub Releases 下载；如需走主控请在「系统设置 -> 存储维护」中拉取或上传。':
+    'macOS binary is not hosted on this controller, so it downloads from GitHub Releases; pull or upload it in Settings -> Storage to serve locally.',
+  '从当前主控 pharos-data/agents/ 直接下载 Windows Agent 二进制。':
+    'Downloads Windows agent binary directly from this controller (pharos-data/agents/).',
+  '当前主控未托管 Windows 二进制，命令默认从 GitHub Releases 下载；如需走主控请在「系统设置 -> 存储维护」中拉取或上传。':
+    'Windows binary is not hosted on this controller, so it downloads from GitHub Releases; pull or upload it in Settings -> Storage to serve locally.',
+  '已托管 {0} / {1}': 'Hosted {0} / {1}',
+  '{0} 项可更新': '{0} updates available',
+  '仅选 Linux': 'Linux Only',
+  '在线拉取子节点文件': 'Pull Agent Binaries Online',
+  '从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（目标版本 v{0}，自动复用上方镜像前缀）':
+    'Downloads SHA-256 verified agent binaries from GitHub Releases into pharos-data/agents/ (target v{0}, reuses mirror prefix above)',
+  '从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（自动复用上方镜像前缀）':
+    'Downloads SHA-256 verified agent binaries from GitHub Releases into pharos-data/agents/ (reuses mirror prefix above)',
+  '拉取所选 ({0})': 'Pull Selected ({0})',
+  '更新可更新项 ({0})': 'Update Outdated ({0})',
+  '拉取全部': 'Pull All',
+  '未托管': 'Not Hosted',
+  'v{0} → 可更新 v{1}': 'v{0} → Update v{1}',
+  'v{0} · 最新': 'v{0} · Latest',
+  '未托管于主控，该平台接入命令将默认从 GitHub Releases 下载':
+    'Not hosted on controller; deploy commands for this platform default to GitHub Releases',
+  '重拉': 'Re-pull',
+  '拉取': 'Pull',
+  '上传': 'Upload',
+  '删除托管文件': 'Delete hosted binary',
+  '已拉取 {0} 个子节点二进制并完成校验': 'Downloaded and verified {0} agent binaries',
+  '已拉取 {0} 个，失败 {1} 个（{2}）': 'Pulled {0}, failed {1} ({2})',
+  '拉取子节点二进制失败': 'Failed to pull agent binaries',
+  '已移除托管文件 {0}': 'Removed hosted binary {0}',
+  '删除托管文件失败': 'Failed to remove hosted binary',
 }
 
 interface I18nContextValue {

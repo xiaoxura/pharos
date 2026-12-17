@@ -78,7 +78,22 @@ make test
 
 ## 快速启动
 
-### 1. 启动主控端
+### 1. 一键安装主控端（Linux systemd）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xiaoxura/pharos/main/scripts/install.sh | sudo bash
+```
+
+运行脚本时会交互提示选择 **中文 / English** 以及是否顺带将 **全部 5 个平台的子节点二进制**（Linux / macOS / Windows）拉取到主控托管目录。常用参数：
+
+- `--lang zh|en`：非交互指定脚本语言。
+- `--port 28080` / `--host 0.0.0.0` / `--dir /opt/pharos`：自定义监听端口、地址与安装目录（升级时自动保留已有 `config.yml` 与数据）。
+- `--with-agents` / `--no-agents`：显式指定是否同步拉取全部 5 个平台子节点二进制到 `pharos-data/agents/`。
+- `--mirror https://<代理前缀>`：国内服务器可通过 GitHub 镜像前缀加速下载。
+- `--local /path/to/pharos-linux-amd64`：离线或手动上传主控二进制后一键安装/原地升级。
+- `--uninstall`（加 `--purge` 连同数据一并清理）：停止并卸载 `pharos` 服务。
+
+如需直接手动运行：
 
 ```bash
 ./bin/pharos server
@@ -88,8 +103,8 @@ make test
 
 打开 `http://<你的服务器>:28080`：
 
-1. 首次访问自动进入初始化引导，创建管理员账号密码，并可选填写**对外访问地址**（如 `https://probe.example.com` 或 `http://1.2.3.4:28080`，后续可在后台「系统设置」随时修改）。
-2. 初始化完成后登录后台，在「节点管理」点击「添加节点」即可获取一键接入命令。
+1. 首次访问自动进入初始化引导（脚本安装完成后会自动打印一次性 `setup_token`），创建管理员账号密码，并可选填写**对外访问地址**（如 `https://probe.example.com` 或 `http://1.2.3.4:28080`，后续可在后台「系统设置」随时修改）。
+2. 初始化完成后登录后台，在「节点管理」点击「添加节点」即可获取一键接入命令；如需在主控托管各平台子节点文件，可在「系统设置 -> 存储维护」中一键拉取全部或指定平台，也可手动上传。
 
 ### 2. 被监控节点一键安装（Linux systemd）
 

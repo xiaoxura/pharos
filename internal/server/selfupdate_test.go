@@ -2,7 +2,11 @@ package server
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -245,5 +249,91 @@ func TestParseVersionFromLDFlagsAndTargetPlatform(t *testing.T) {
 	osName, archName = parseAgentTargetPlatform("pharos-agent-linux-arm64")
 	if osName != "linux" || archName != "arm64" {
 		t.Fatalf("unexpected platform parsed: %s/%s", osName, archName)
+	}
+}
+
+func TestSyncAgentTargetsAndDelete(t *testing.T) {
+	// Validate version tag helper
+	if got, err := validateReleaseVersionTag(""); err != nil || got != "latest" {
+		t.Fatalf("empty tag = %q, err=%v", got, err)
+	}
+	if got, err := validateReleaseVersionTag("0.1.5"); err != nil || got != "v0.1.5" {
+		t.Fatalf("0.1.5 tag = %q, err=%v", got, err)
+	}
+	if _, err := validateReleaseVersionTag("bad/tag"); err == nil {
+		t.Fatalf("expected invalid tag to error")
+	}
+
+	// Mock release server serving checksums.txt + 2 valid platform binaries
+	linuxBin := append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{0x01}, 64)...)
+	winBin := append([]byte{'M', 'Z', 0x90, 0x00}, bytes.Repeat([]byte{0x02}, 64)...)
+	sumHex := func(b []byte) string {
+		h := sha256.Sum256(b)
+		return hex.EncodeToString(h[:])
+	}
+	checksumsBody := fmt.Sprintf("%s  pharos-agent-linux-amd64\n%s  pharos-agent-windows-amd64.exe\n",
+		sumHex(linuxBin), sumHex(winBin))
+
+	relSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/checksums.txt":
+			_, _ = w.Write([]byte(checksumsBody))
+		case "/pharos-agent-linux-amd64":
+			_, _ = w.Write(linuxBin)
+		case "/pharos-agent-windows-amd64.exe":
+			_, _ = w.Write(winBin)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer relSrv.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	srv.SetAgentAssetDirs(filepath.Join(dir, "agents"), dir)
+
+	synced, failed, err := srv.syncAgentTargetsFromBase(
+		context.Background(),
+		relSrv.Client(),
+		relSrv.URL,
+		"",
+		[]string{"pharos-agent-linux-amd64", "pharos-agent-windows-amd64.exe", "pharos-agent-darwin-arm64"},
+	)
+	if err != nil {
+		t.Fatalf("syncAgentTargetsFromBase: %v", err)
+	}
+	if len(synced) != 2 || len(failed) != 1 || failed[0].Name != "pharos-agent-darwin-arm64" {
+		t.Fatalf("unexpected sync result: synced=%v failed=%+v", synced, failed)
+	}
+	if hosted := srv.listHostedAgents(); len(hosted) != 2 {
+		t.Fatalf("expected 2 hosted agents, got %d", len(hosted))
+	}
+
+	// Verify DELETE endpoint removes one hosted agent
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	resp, err := client.Post(ts.URL+"/api/setup", "application/json", strings.NewReader(`{"username":"admin","password":"password123","site_name":"Pharos"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("setup: %v %v", resp.StatusCode, err)
+	}
+	resp.Body.Close()
+
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/admin/system/agents/pharos-agent-windows-amd64.exe", nil)
+	delResp, err := client.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete hosted agent: status=%v err=%v", delResp.StatusCode, err)
+	}
+	delResp.Body.Close()
+
+	hostedAfter := srv.listHostedAgents()
+	if len(hostedAfter) != 1 || hostedAfter[0].Name != "pharos-agent-linux-amd64" {
+		t.Fatalf("expected only linux-amd64 remaining, got %+v", hostedAfter)
 	}
 }

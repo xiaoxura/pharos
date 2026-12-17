@@ -29,6 +29,7 @@ jobs:
       - name: Build release binaries
         run: |
           make release VERSION="${GITHUB_REF_NAME#v}" COMMIT="${GITHUB_SHA::7}"
+          cp scripts/install.sh bin/install.sh
           cp scripts/install-agent.sh bin/install-agent.sh
           cd bin && sha256sum \
             pharos-linux-amd64 \
@@ -51,5 +52,6 @@ jobs:
             bin/pharos-agent-darwin-amd64
             bin/pharos-agent-darwin-arm64
             bin/pharos-agent-windows-amd64.exe
+            bin/install.sh
             bin/install-agent.sh
             bin/checksums.txt

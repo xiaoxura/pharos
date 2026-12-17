@@ -31,7 +31,27 @@ const (
 	maxAgentUploadSize      = 64 << 20  // 64 MiB
 )
 
-var selfUpdateInProgress atomic.Bool
+var (
+	selfUpdateInProgress atomic.Bool
+	agentSyncInProgress  atomic.Bool
+)
+
+var allAgentTargets = []string{
+	"pharos-agent-linux-amd64",
+	"pharos-agent-linux-arm64",
+	"pharos-agent-darwin-amd64",
+	"pharos-agent-darwin-arm64",
+	"pharos-agent-windows-amd64.exe",
+}
+
+func isAllowedAgentTarget(name string) bool {
+	for _, t := range allAgentTargets {
+		if t == name {
+			return true
+		}
+	}
+	return false
+}
 
 type hostedAgentInfo struct {
 	Name      string `json:"name"`
@@ -212,18 +232,11 @@ func (s *Server) inspectHostedAgent(path, assetName string) (sum string, agentVe
 }
 
 func (s *Server) listHostedAgents() []hostedAgentInfo {
-	order := []string{
-		"pharos-agent-linux-amd64",
-		"pharos-agent-linux-arm64",
-		"pharos-agent-darwin-amd64",
-		"pharos-agent-darwin-arm64",
-		"pharos-agent-windows-amd64.exe",
-	}
-	out := make([]hostedAgentInfo, 0, len(order))
+	out := make([]hostedAgentInfo, 0, len(allAgentTargets))
 	if s.agentsDir == "" {
 		return out
 	}
-	for _, name := range order {
+	for _, name := range allAgentTargets {
 		p := filepath.Join(s.agentsDir, name)
 		info, err := os.Stat(p)
 		if err != nil || info.IsDir() {
@@ -349,6 +362,7 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 	wantAsset := fmt.Sprintf("pharos-%s-%s", runtime.GOOS, runtime.GOARCH)
 	assetAvailable := false
 	checksumsAvailable := false
+	availableAgents := make([]string, 0, len(allAgentTargets))
 	for _, a := range rel.Assets {
 		if a.Name == wantAsset {
 			assetAvailable = true
@@ -356,18 +370,22 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 		if a.Name == "checksums.txt" {
 			checksumsAvailable = true
 		}
+		if isAllowedAgentTarget(a.Name) {
+			availableAgents = append(availableAgents, a.Name)
+		}
 	}
 	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"current_version": version.Version,
-		"latest_version":  latestVer,
-		"tag_name":        rel.TagName,
-		"has_update":      compareSemver(latestVer, version.Version),
-		"release_url":     rel.HTMLURL,
-		"published_at":    rel.PublishedAt,
-		"notes":           rel.Body,
-		"asset_name":      wantAsset,
-		"asset_available": assetAvailable && checksumsAvailable,
+		"current_version":  version.Version,
+		"latest_version":   latestVer,
+		"tag_name":         rel.TagName,
+		"has_update":       compareSemver(latestVer, version.Version),
+		"release_url":      rel.HTMLURL,
+		"published_at":     rel.PublishedAt,
+		"notes":            rel.Body,
+		"asset_name":       wantAsset,
+		"asset_available":  assetAvailable && checksumsAvailable,
+		"available_agents": availableAgents,
 	})
 }
 
@@ -770,14 +788,7 @@ func (s *Server) handleAdminUploadAgentBinary(w http.ResponseWriter, r *http.Req
 	if targetName == "" && header != nil {
 		targetName = filepath.Base(header.Filename)
 	}
-	allowed := map[string]bool{
-		"pharos-agent-linux-amd64":       true,
-		"pharos-agent-linux-arm64":       true,
-		"pharos-agent-darwin-amd64":      true,
-		"pharos-agent-darwin-arm64":      true,
-		"pharos-agent-windows-amd64.exe": true,
-	}
-	if !allowed[targetName] {
+	if !isAllowedAgentTarget(targetName) {
 		writeError(w, http.StatusBadRequest, "目标文件名不受支持，请选择对应平台与架构")
 		return
 	}
@@ -839,6 +850,224 @@ func (s *Server) handleAdminUploadAgentBinary(w http.ResponseWriter, r *http.Req
 		"version":       detectedVer,
 		"size_bytes":    n,
 		"sha256":        hex.EncodeToString(h.Sum(nil)),
+		"hosted_agents": s.listHostedAgents(),
+	})
+}
+
+type agentSyncFailure struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+func validateReleaseVersionTag(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.EqualFold(v, "latest") {
+		return "latest", nil
+	}
+	v = strings.TrimPrefix(v, "v")
+	parts := strings.Split(v, ".")
+	if len(parts) < 3 {
+		return "", errors.New("版本号格式不合法（例如 0.1.5 或 latest）")
+	}
+	for i := 0; i < 3; i++ {
+		seg := parts[i]
+		if i == 2 {
+			if idx := strings.IndexAny(seg, "-+"); idx >= 0 {
+				seg = seg[:idx]
+			}
+		}
+		if seg == "" {
+			return "", errors.New("版本号格式不合法")
+		}
+		if _, err := strconv.Atoi(seg); err != nil {
+			return "", errors.New("版本号格式不合法")
+		}
+	}
+	for _, r := range v {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' || r == '_') {
+			return "", errors.New("版本号包含非法字符")
+		}
+	}
+	return "v" + v, nil
+}
+
+func (s *Server) syncAgentTargetsFromBase(ctx context.Context, client *http.Client, relBase, mirrorPrefix string, targets []string) (synced []string, failed []agentSyncFailure, err error) {
+	if err := os.MkdirAll(s.agentsDir, 0o755); err != nil {
+		return nil, nil, fmt.Errorf("无法创建 agents 目录: %w", err)
+	}
+	csReq, err := http.NewRequestWithContext(ctx, http.MethodGet, applyMirror(mirrorPrefix, relBase+"/checksums.txt"), nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	csReq.Header.Set("User-Agent", "pharos/"+version.Version)
+	csResp, err := client.Do(csReq)
+	if err != nil {
+		return nil, nil, fmt.Errorf("下载 checksums.txt 失败: %w", err)
+	}
+	checksums := parseChecksumsMap(csResp.Body)
+	_ = csResp.Body.Close()
+	if csResp.StatusCode != http.StatusOK || len(checksums) == 0 {
+		return nil, nil, fmt.Errorf("无法获取有效的 Release checksums.txt（HTTP %d）", csResp.StatusCode)
+	}
+
+	synced = make([]string, 0, len(targets))
+	failed = make([]agentSyncFailure, 0)
+
+	for _, name := range targets {
+		wantSHA := checksums[name]
+		if wantSHA == "" {
+			failed = append(failed, agentSyncFailure{Name: name, Error: "checksums.txt 中未包含该架构"})
+			continue
+		}
+		tmpPath, _, derr := downloadVerifiedToTemp(
+			ctx,
+			client,
+			applyMirror(mirrorPrefix, relBase+"/"+name),
+			wantSHA,
+			s.agentsDir,
+			".agent-sync-*",
+			maxAgentUploadSize,
+		)
+		if derr != nil {
+			failed = append(failed, agentSyncFailure{Name: name, Error: derr.Error()})
+			continue
+		}
+
+		// Verify platform binary magic & Go buildinfo before atomically installing.
+		head := make([]byte, 8)
+		f, ferr := os.Open(tmpPath)
+		if ferr != nil {
+			_ = os.Remove(tmpPath)
+			failed = append(failed, agentSyncFailure{Name: name, Error: ferr.Error()})
+			continue
+		}
+		hn, _ := io.ReadFull(f, head)
+		_ = f.Close()
+		if merr := validateAgentMagic(name, head[:hn]); merr != nil {
+			_ = os.Remove(tmpPath)
+			failed = append(failed, agentSyncFailure{Name: name, Error: merr.Error()})
+			continue
+		}
+		if _, _, berr := inspectGoAgentBuildInfo(tmpPath, name); berr != nil {
+			_ = os.Remove(tmpPath)
+			failed = append(failed, agentSyncFailure{Name: name, Error: berr.Error()})
+			continue
+		}
+		if cerr := os.Chmod(tmpPath, 0o755); cerr != nil {
+			_ = os.Remove(tmpPath)
+			failed = append(failed, agentSyncFailure{Name: name, Error: cerr.Error()})
+			continue
+		}
+		dest := filepath.Join(s.agentsDir, name)
+		if rerr := os.Rename(tmpPath, dest); rerr != nil {
+			_ = os.Remove(tmpPath)
+			failed = append(failed, agentSyncFailure{Name: name, Error: rerr.Error()})
+			continue
+		}
+		s.agentMetaMu.Lock()
+		delete(s.agentMetaCache, dest)
+		s.agentMetaMu.Unlock()
+		synced = append(synced, name)
+	}
+	return synced, failed, nil
+}
+
+func (s *Server) handleAdminSyncAgents(w http.ResponseWriter, r *http.Request) {
+	if s.agentsDir == "" {
+		writeError(w, http.StatusBadRequest, "主控未配置 Agent 托管目录")
+		return
+	}
+	var req struct {
+		Targets []string `json:"targets"`
+		Mirror  string   `json:"mirror"`
+		Version string   `json:"version"`
+	}
+	_ = decodeJSON(r, &req)
+
+	mirrorPrefix, err := validateMirrorPrefix(req.Mirror)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	verTag, err := validateReleaseVersionTag(req.Version)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var targets []string
+	if len(req.Targets) == 0 {
+		targets = append([]string(nil), allAgentTargets...)
+	} else {
+		seen := make(map[string]bool, len(req.Targets))
+		for _, t := range req.Targets {
+			t = strings.TrimSpace(t)
+			if !isAllowedAgentTarget(t) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的子节点文件名：%s", t))
+				return
+			}
+			if !seen[t] {
+				seen[t] = true
+				targets = append(targets, t)
+			}
+		}
+	}
+
+	if !agentSyncInProgress.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "已有子节点二进制拉取任务正在进行，请稍候")
+		return
+	}
+	defer agentSyncInProgress.Store(false)
+
+	relBase := "https://github.com/" + defaultPharosGitHubRepo + "/releases/latest/download"
+	if verTag != "latest" {
+		relBase = "https://github.com/" + defaultPharosGitHubRepo + "/releases/download/" + verTag
+	}
+	client := &http.Client{Timeout: 240 * time.Second}
+
+	synced, failed, err := s.syncAgentTargetsFromBase(r.Context(), client, relBase, mirrorPrefix, targets)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if len(synced) == 0 && len(failed) > 0 {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("拉取失败：%s (%s)", failed[0].Name, failed[0].Error))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"synced":        synced,
+		"failed":        failed,
+		"hosted_agents": s.listHostedAgents(),
+	})
+}
+
+func (s *Server) handleAdminDeleteAgentBinary(w http.ResponseWriter, r *http.Request) {
+	if s.agentsDir == "" {
+		writeError(w, http.StatusBadRequest, "主控未配置 Agent 托管目录")
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	if !isAllowedAgentTarget(name) {
+		writeError(w, http.StatusBadRequest, "不支持的子节点文件名")
+		return
+	}
+	dest := filepath.Join(s.agentsDir, name)
+	if err := os.Remove(dest); errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusNotFound, "未找到该托管子节点文件")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "删除托管子节点文件失败")
+		return
+	}
+	s.agentMetaMu.Lock()
+	delete(s.agentMetaCache, dest)
+	s.agentMetaMu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"name":          name,
 		"hosted_agents": s.listHostedAgents(),
 	})
 }

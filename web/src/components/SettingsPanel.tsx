@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowUpCircle,
+  Check,
+  CloudDownload,
   Copy,
   Database,
   DatabaseBackup,
@@ -10,7 +12,6 @@ import {
   LayoutGrid,
   List,
   LogOut,
-  Package,
   RefreshCw,
   Trash2,
   Upload,
@@ -116,6 +117,10 @@ export function SettingsPanel({
   const [restartingNotice, setRestartingNotice] = useState('')
   const [agentUploadTarget, setAgentUploadTarget] = useState('pharos-agent-linux-amd64')
   const [uploadingAgent, setUploadingAgent] = useState(false)
+  const [selectedAgentTargets, setSelectedAgentTargets] = useState<string[]>([])
+  const [syncingAgents, setSyncingAgents] = useState(false)
+  const [syncingTargetName, setSyncingTargetName] = useState<string | null>(null)
+  const [deletingTargetName, setDeletingTargetName] = useState<string | null>(null)
   const controllerFileRef = useRef<HTMLInputElement | null>(null)
   const agentFileRef = useRef<HTMLInputElement | null>(null)
   const restoreFileRef = useRef<HTMLInputElement | null>(null)
@@ -388,13 +393,79 @@ export function SettingsPanel({
     }
   }
 
-  const allowedAgentTargets = [
-    'pharos-agent-linux-amd64',
-    'pharos-agent-linux-arm64',
-    'pharos-agent-darwin-amd64',
-    'pharos-agent-darwin-arm64',
-    'pharos-agent-windows-amd64.exe',
+  const agentCatalog: { name: string; label: string }[] = [
+    { name: 'pharos-agent-linux-amd64', label: 'Linux · amd64' },
+    { name: 'pharos-agent-linux-arm64', label: 'Linux · arm64' },
+    { name: 'pharos-agent-darwin-amd64', label: 'macOS · Intel (amd64)' },
+    { name: 'pharos-agent-darwin-arm64', label: 'macOS · Apple Silicon (arm64)' },
+    { name: 'pharos-agent-windows-amd64.exe', label: 'Windows · amd64' },
   ]
+  const allowedAgentTargets = agentCatalog.map((c) => c.name)
+
+  function isSemverNewer(candidate: string, current: string): boolean {
+    const parse = (v: string) =>
+      v
+        .trim()
+        .replace(/^v/, '')
+        .split(/[-+]/)[0]
+        .split('.')
+        .slice(0, 3)
+        .map((n) => Number.parseInt(n, 10) || 0)
+    const a = parse(candidate)
+    const b = parse(current)
+    for (let i = 0; i < 3; i++) {
+      if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+    }
+    return false
+  }
+
+  function toggleAgentSelection(name: string) {
+    setSelectedAgentTargets((prev) =>
+      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name],
+    )
+  }
+
+  async function handleSyncAgents(targets?: string[], singleLabel?: string) {
+    setSyncingAgents(true)
+    setSyncingTargetName(singleLabel ?? null)
+    try {
+      const res = await api.adminSyncAgents({
+        targets: targets && targets.length > 0 ? targets : undefined,
+        mirror: updateMirror.trim() || undefined,
+      })
+      setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
+      if (res.failed && res.failed.length > 0) {
+        toast.warning(
+          tf('已拉取 {0} 个，失败 {1} 个（{2}）', res.synced.length, res.failed.length, res.failed[0].name),
+        )
+      } else {
+        toast.success(tf('已拉取 {0} 个子节点二进制并完成校验', res.synced.length))
+      }
+      if (targets && targets.length > 0) {
+        setSelectedAgentTargets((prev) => prev.filter((x) => !res.synced.includes(x)))
+      } else {
+        setSelectedAgentTargets([])
+      }
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('拉取子节点二进制失败'))
+    } finally {
+      setSyncingAgents(false)
+      setSyncingTargetName(null)
+    }
+  }
+
+  async function handleDeleteAgentBinary(name: string) {
+    setDeletingTargetName(name)
+    try {
+      const res = await api.adminDeleteAgentBinary(name)
+      setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
+      toast.success(tf('已移除托管文件 {0}', name))
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('删除托管文件失败'))
+    } finally {
+      setDeletingTargetName(null)
+    }
+  }
 
   async function handleUploadAgentBinary(file: File) {
     const matchedTarget = allowedAgentTargets.includes(file.name) ? file.name : agentUploadTarget
@@ -416,6 +487,22 @@ export function SettingsPanel({
       setUploadingAgent(false)
     }
   }
+
+  const hostedAgentMap = new Map<string, HostedAgentInfo>(
+    (updateInfo?.hosted_agents ?? []).map((ag) => [ag.name, ag]),
+  )
+  const targetAgentVer = (checkResult?.latest_version || updateInfo?.current_version || '').replace(
+    /^v/,
+    '',
+  )
+  const outdatedAgentTargets = agentCatalog
+    .filter((item) => {
+      const ag = hostedAgentMap.get(item.name)
+      if (!ag) return false
+      const agVer = (ag.version ?? '').replace(/^v/, '')
+      return Boolean(agVer && targetAgentVer && isSemverNewer(targetAgentVer, agVer))
+    })
+    .map((item) => item.name)
 
   const expectedControllerAsset = updateInfo
     ? `pharos-${updateInfo.os}-${updateInfo.arch}`
@@ -838,90 +925,223 @@ export function SettingsPanel({
         </Group>
       </div>
 
-      <div className="space-y-2">
-        <div className="px-1 text-xs ph-text-3">{t('托管 Agent 二进制')}</div>
+      <div className="flex flex-col gap-2">
+        <div className="px-1 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs ph-text-3">{t('托管 Agent 二进制')}</span>
+            <Badge tone="neutral" variant="soft">
+              {tf('已托管 {0} / {1}', updateInfo?.hosted_agents.length ?? 0, agentCatalog.length)}
+            </Badge>
+            {outdatedAgentTargets.length > 0 && (
+              <Badge tone="warning" variant="soft">
+                {tf('{0} 项可更新', outdatedAgentTargets.length)}
+              </Badge>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setSelectedAgentTargets(allowedAgentTargets)}
+              className="text-[var(--ok-accent-deep)] hover:underline cursor-pointer"
+            >
+              {t('全选')}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setSelectedAgentTargets(['pharos-agent-linux-amd64', 'pharos-agent-linux-arm64'])
+              }
+              className="ph-text-3 hover:ph-text cursor-pointer"
+            >
+              {t('仅选 Linux')}
+            </button>
+            {selectedAgentTargets.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedAgentTargets([])}
+                className="ph-text-3 hover:ph-text cursor-pointer"
+              >
+                {t('清空')}
+              </button>
+            )}
+          </div>
+        </div>
+        <input
+          ref={agentFileRef}
+          type="file"
+          className="hidden"
+          disabled={uploadingAgent}
+          onChange={(e) => {
+            const f = e.target.files?.[0] ?? null
+            if (f) void handleUploadAgentBinary(f)
+            e.target.value = ''
+          }}
+        />
         <Group>
           <Row
-            label={t('上传 Agent 到主控')}
-            description={t('存入 pharos-data/agents/，供节点安装选择「仅主控」或一键更新 Agent 时直接下载（选择标准文件名会自动匹配架构）')}
-            controlWidth={380}
+            label={t('在线拉取子节点文件')}
+            description={
+              targetAgentVer
+                ? tf(
+                    '从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（目标版本 v{0}，自动复用上方镜像前缀）',
+                    targetAgentVer,
+                  )
+                : t('从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（自动复用上方镜像前缀）')
+            }
+            controlWidth={420}
             stack="auto"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-52 flex-1">
-                <Select
+              {selectedAgentTargets.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
                   size="sm"
-                  block
-                  value={agentUploadTarget}
-                  onChange={(v) => setAgentUploadTarget(String(v))}
-                  aria-label={t('Agent 目标架构')}
-                  options={allowedAgentTargets.map((name) => ({ value: name, label: name }))}
-                />
-              </div>
-              <input
-                ref={agentFileRef}
-                type="file"
-                className="hidden"
-                disabled={uploadingAgent}
-                onChange={(e) => {
-                  const f = e.target.files?.[0] ?? null
-                  if (f) void handleUploadAgentBinary(f)
-                  e.target.value = ''
-                }}
-              />
+                  loading={syncingAgents && syncingTargetName === null}
+                  disabled={syncingAgents}
+                  onClick={() => void handleSyncAgents(selectedAgentTargets)}
+                >
+                  <CloudDownload className="w-3.5 h-3.5" />
+                  {tf('拉取所选 ({0})', selectedAgentTargets.length)}
+                </Button>
+              )}
+              {outdatedAgentTargets.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={syncingAgents && syncingTargetName === null}
+                  disabled={syncingAgents}
+                  onClick={() => void handleSyncAgents(outdatedAgentTargets)}
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {tf('更新可更新项 ({0})', outdatedAgentTargets.length)}
+                </Button>
+              )}
               <Button
                 type="button"
-                variant="outline"
+                variant="primary"
                 size="sm"
-                loading={uploadingAgent}
-                onClick={() => agentFileRef.current?.click()}
+                loading={syncingAgents && syncingTargetName === null}
+                disabled={syncingAgents}
+                onClick={() => void handleSyncAgents()}
               >
-                <Upload className="w-3.5 h-3.5" />
-                {t('上传托管')}
+                <CloudDownload className="w-3.5 h-3.5" />
+                {t('拉取全部')}
               </Button>
             </div>
           </Row>
 
-          {!updateInfo || updateInfo.hosted_agents.length === 0 ? (
-            <Row
-              label={<span className="ph-text-3">{t('尚未托管 Agent 二进制')}</span>}
-              description={t('在线更新勾选「同步 Linux Agent」或手动上传后，国内节点即可直接从主控拉取安装与升级')}
-            >
-              <Package className="w-4 h-4 ph-text-3" />
-            </Row>
-          ) : (
-            updateInfo.hosted_agents.map((ag: HostedAgentInfo) => {
-              const curVer = updateInfo.current_version.replace(/^v/, '')
-              const agVer = (ag.version ?? '').replace(/^v/, '')
-              const isOutdated = Boolean(agVer && curVer && agVer !== curVer)
-              return (
-                <Row
-                  key={ag.name}
-                  label={
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="tabular font-mono text-xs">{ag.name}</span>
-                      {agVer ? (
-                        <Badge tone={isOutdated ? 'warning' : 'success'} variant="soft">
-                          {isOutdated ? tf('v{0} · 需更新', agVer) : `v${agVer}`}
+          {agentCatalog.map((item) => {
+            const ag = hostedAgentMap.get(item.name)
+            const agVer = (ag?.version ?? '').replace(/^v/, '')
+            const hasUpdate = Boolean(
+              ag && agVer && targetAgentVer && isSemverNewer(targetAgentVer, agVer),
+            )
+            const checked = selectedAgentTargets.includes(item.name)
+            const rowSyncing = syncingAgents && syncingTargetName === item.name
+            const rowDeleting = deletingTargetName === item.name
+
+            return (
+              <Row
+                key={item.name}
+                stack="auto"
+                controlWidth={280}
+                label={
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleAgentSelection(item.name)}
+                      aria-pressed={checked}
+                      aria-label={item.name}
+                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                        checked
+                          ? 'bg-[var(--ok-accent)] border-[var(--ok-accent)] text-[var(--ok-on-accent)]'
+                          : 'border-[var(--ok-line-2)] hover:border-[var(--ok-accent)]'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
+                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-medium ph-text">{item.label}</span>
+                      <span className="text-[11px] ph-text-3 font-mono truncate">{item.name}</span>
+                      {!ag ? (
+                        <Badge tone="neutral" variant="soft">
+                          {t('未托管')}
                         </Badge>
-                      ) : (
+                      ) : !agVer ? (
                         <Badge tone="neutral" variant="soft">
                           {t('版本未知')}
                         </Badge>
+                      ) : hasUpdate ? (
+                        <Badge tone="warning" variant="soft">
+                          {tf('v{0} → 可更新 v{1}', agVer, targetAgentVer)}
+                        </Badge>
+                      ) : (
+                        <Badge tone="success" variant="soft">
+                          {tf('v{0} · 最新', agVer)}
+                        </Badge>
                       )}
                     </div>
-                  }
-                  description={
-                    <span className="tabular">
-                      SHA-256: {ag.sha256.slice(0, 12)}… · {new Date(ag.updated_at * 1000).toLocaleString()}
+                  </div>
+                }
+                description={
+                  ag ? (
+                    <span className="tabular pl-6.5 block">
+                      {formatBytes(ag.size_bytes)} · SHA-256: {ag.sha256.slice(0, 12)}… ·{' '}
+                      {new Date(ag.updated_at * 1000).toLocaleString()}
                     </span>
-                  }
-                >
-                  <span className="text-xs ph-text-2 tabular">{formatBytes(ag.size_bytes)}</span>
-                </Row>
-              )
-            })
-          )}
+                  ) : (
+                    <span className="pl-6.5 block">
+                      {t('未托管于主控，该平台接入命令将默认从 GitHub Releases 下载')}
+                    </span>
+                  )
+                }
+              >
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant={hasUpdate ? 'primary' : 'outline'}
+                    size="sm"
+                    loading={rowSyncing}
+                    disabled={syncingAgents || uploadingAgent}
+                    onClick={() => void handleSyncAgents([item.name], item.name)}
+                  >
+                    <CloudDownload className="w-3.5 h-3.5" />
+                    {hasUpdate ? t('更新') : ag ? t('重拉') : t('拉取')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    loading={uploadingAgent && agentUploadTarget === item.name}
+                    disabled={uploadingAgent || syncingAgents}
+                    onClick={() => {
+                      setAgentUploadTarget(item.name)
+                      agentFileRef.current?.click()
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {t('上传')}
+                  </Button>
+                  {ag && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      loading={rowDeleting}
+                      disabled={syncingAgents || uploadingAgent}
+                      onClick={() => void handleDeleteAgentBinary(item.name)}
+                      aria-label={t('删除托管文件')}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-[var(--ok-danger)]" />
+                    </Button>
+                  )}
+                </div>
+              </Row>
+            )
+          })}
         </Group>
       </div>
 

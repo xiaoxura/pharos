@@ -383,6 +383,7 @@ export interface SystemUpdateCheckResult {
   notes: string
   asset_name: string
   asset_available: boolean
+  available_agents?: string[]
 }
 
 export interface SystemUpdateApplyResult {
@@ -399,5 +400,17 @@ export interface AgentBinaryUploadResult {
   version?: string
   size_bytes: number
   sha256: string
+  hosted_agents: HostedAgentInfo[]
+}
+
+export interface AgentSyncFailure {
+  name: string
+  error: string
+}
+
+export interface AgentSyncResult {
+  ok: boolean
+  synced: string[]
+  failed: AgentSyncFailure[]
   hosted_agents: HostedAgentInfo[]
 }

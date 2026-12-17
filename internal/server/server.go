@@ -202,6 +202,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/system/update/github", s.requireAdmin(s.handleAdminUpdateFromGitHub))
 	s.mux.HandleFunc("POST /api/admin/system/update/upload", s.requireAdmin(s.handleAdminUpdateUpload))
 	s.mux.HandleFunc("POST /api/admin/system/agents/upload", s.requireAdmin(s.handleAdminUploadAgentBinary))
+	s.mux.HandleFunc("POST /api/admin/system/agents/sync", s.requireAdmin(s.handleAdminSyncAgents))
+	s.mux.HandleFunc("DELETE /api/admin/system/agents/{name}", s.requireAdmin(s.handleAdminDeleteAgentBinary))
 	s.mux.HandleFunc("GET /api/admin/alerts/settings", s.requireAdmin(s.handleAdminGetAlertSettings))
 	s.mux.HandleFunc("PUT /api/admin/alerts/settings", s.requireAdmin(s.handleAdminUpdateAlertSettings))
 	s.mux.HandleFunc("GET /api/admin/alerts", s.requireAdmin(s.handleAdminListAlerts))
