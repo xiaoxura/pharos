@@ -424,8 +424,8 @@ export function SettingsPanel({
   const resolvedOrigin = resolveEndpoint(publicUrl).origin
 
   const generalContent = (
-    <form onSubmit={handleSaveSettings} className="space-y-5 pt-4">
-      <div className="space-y-2">
+    <form onSubmit={handleSaveSettings} className="flex flex-col gap-5 pt-4">
+      <div className="flex flex-col gap-2">
         <div className="px-1 text-xs ph-text-3">{t('站点与访问地址')}</div>
         <Group>
           <Row
@@ -507,7 +507,7 @@ export function SettingsPanel({
         </Group>
       </div>
 
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <div className="px-1 text-xs ph-text-3">{t('监控与数据策略')}</div>
         <Group>
           <Row
@@ -565,8 +565,8 @@ export function SettingsPanel({
   )
 
   const securityContent = (
-    <div className="space-y-5 pt-4">
-      <div className="space-y-2">
+    <div className="flex flex-col gap-5 pt-4">
+      <div className="flex flex-col gap-2">
         <div className="px-1 text-xs ph-text-3">{t('当前会话')}</div>
         <Group>
           <Row
@@ -593,8 +593,8 @@ export function SettingsPanel({
         </Group>
       </div>
 
-      <form onSubmit={handleUpdateAccount} className="space-y-4">
-        <div className="space-y-2">
+      <form onSubmit={handleUpdateAccount} className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2">
           <div className="px-1 text-xs ph-text-3">{t('修改登录凭证')}</div>
           <Group>
             <Row label={t('管理员用户名')} controlWidth={280} stack="auto">
@@ -663,7 +663,7 @@ export function SettingsPanel({
   )
 
   const storageContent = (
-    <div className="space-y-5 pt-4">
+    <div className="flex flex-col gap-5 pt-4">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
         <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
           <div className="text-[11px] ph-text-3 truncate">{t('SQLite 体积')}</div>
@@ -713,7 +713,7 @@ export function SettingsPanel({
         </div>
       </div>
 
-      <div className="space-y-2">
+      <div className="flex flex-col gap-2">
         <div className="px-1 text-xs ph-text-3">{t('主控在线更新')}</div>
         {restartingNotice && <Alert tone="info">{restartingNotice}</Alert>}
         {updateInfo && !updateInfo.can_self_update && updateInfo.reason && (

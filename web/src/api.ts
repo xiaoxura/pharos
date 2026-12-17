@@ -83,6 +83,7 @@ export interface NodeUpsertPayload {
   traffic_limit_bytes: number
   traffic_mode: TrafficMode
   traffic_reset_day: number
+  traffic_monthly_add_bytes?: number
   calibrate_used_bytes?: number
   reset_cycle_usage?: boolean
   billing_price?: number
@@ -90,6 +91,7 @@ export interface NodeUpsertPayload {
   billing_cycle?: BillingCycle
   billing_auto_renew?: boolean
   expires_at?: number
+  probe_ids?: string[]
 }
 
 export interface ProbeUpsertPayload {
@@ -98,6 +100,8 @@ export interface ProbeUpsertPayload {
   target: string
   interval_sec: number
   enabled: boolean
+  all_nodes?: boolean
+  node_ids?: string[]
   expect_status?: number
   keyword?: string
 }

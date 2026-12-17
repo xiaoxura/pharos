@@ -479,13 +479,25 @@ export function NodeDetailView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-medium ph-text">
-                {node.traffic.reset_day === 0 ? t('累计流量统计') : t('周期流量统计')}
+                {node.traffic.reset_day === 0 || (node.traffic.monthly_add_bytes ?? 0) > 0
+                  ? t('累计流量统计')
+                  : t('周期流量统计')}
               </h3>
               <Badge tone="neutral">{t(trafficModeLabel(node.traffic.mode))}</Badge>
             </div>
             <div className="text-xs ph-text-2 tabular">
               {node.traffic.reset_day === 0 ? (
                 t('跨月不清零 · 持续累加')
+              ) : (node.traffic.monthly_add_bytes ?? 0) > 0 ? (
+                <>
+                  {tf(
+                    '每月 {0} 日 +{1}',
+                    node.traffic.reset_day,
+                    formatBytes(node.traffic.monthly_add_bytes),
+                  )}{' '}
+                  · {t('下次')} {formatDateShort(node.traffic.next_reset_at)}
+                  （{t('剩余')} {daysUntil(node.traffic.next_reset_at)} {t('天')}）
+                </>
               ) : (
                 <>
                   {tf('每月 {0} 日重置', node.traffic.reset_day)} · {t('下次')}{' '}
@@ -534,12 +546,16 @@ export function NodeDetailView({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t ph-border text-xs ph-text-2 tabular">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
               <span>
-                {node.traffic.reset_day === 0 ? t('累计入站') : t('本周期入站')} ↓{' '}
-                {formatBytes(node.traffic.used_in)}
+                {node.traffic.reset_day === 0 || (node.traffic.monthly_add_bytes ?? 0) > 0
+                  ? t('累计入站')
+                  : t('本周期入站')}{' '}
+                ↓ {formatBytes(node.traffic.used_in)}
               </span>
               <span>
-                {node.traffic.reset_day === 0 ? t('累计出站') : t('本周期出站')} ↑{' '}
-                {formatBytes(node.traffic.used_out)}
+                {node.traffic.reset_day === 0 || (node.traffic.monthly_add_bytes ?? 0) > 0
+                  ? t('累计出站')
+                  : t('本周期出站')}{' '}
+                ↑ {formatBytes(node.traffic.used_out)}
               </span>
               {node.traffic.offset_bytes !== 0 && (
                 <span className="ph-text-3">

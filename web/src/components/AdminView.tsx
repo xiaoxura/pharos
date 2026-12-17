@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   ArrowLeft,
@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Server,
   Settings,
+  Sparkles,
   Terminal,
   Trash2,
 } from 'lucide-react'
@@ -57,6 +58,7 @@ import { MCPPanel, MCPTokenCreateModal } from './MCPPanel'
 import { ConfirmModal } from './Modal'
 import { NodeFormModal } from './NodeFormModal'
 import { ProbeFormModal } from './ProbeFormModal'
+import { ProbePresetModal } from './ProbePresetModal'
 import { RegionBadge } from './RegionBadge'
 import { SettingsPanel } from './SettingsPanel'
 import { ThemeToggle } from './ThemeToggle'
@@ -114,13 +116,16 @@ export function AdminView({
   const [incidentCount, setIncidentCount] = useState(0)
   const [mcpModalOpen, setMcpModalOpen] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [refreshingNodes, setRefreshingNodes] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const burstTimersRef = useRef<number[]>([])
 
   // Modals
   const [formOpen, setFormOpen] = useState(false)
   const [editingNode, setEditingNode] = useState<AdminNode | null>(null)
   const [probeModalOpen, setProbeModalOpen] = useState(false)
+  const [probePresetOpen, setProbePresetOpen] = useState(false)
   const [editingProbe, setEditingProbe] = useState<ProbeTarget | null>(null)
   const [incidentCreateSignal, setIncidentCreateSignal] = useState(0)
   const [inspectNode, setInspectNode] = useState<AdminNode | null>(null)
@@ -157,9 +162,66 @@ export function AdminView({
     }
   }, [settings.mcp_enabled, t])
 
+  const refreshLiveNodes = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setRefreshingNodes(true)
+    try {
+      const [nRes, aRes] = await Promise.all([
+        api.adminListNodes(),
+        api.adminListAlerts(1).catch(() => null),
+      ])
+      setNodes(nRes.nodes ?? [])
+      if (aRes) setAlertCount((aRes.active ?? []).length)
+    } catch {
+      // Non-fatal background refresh
+    } finally {
+      if (showSpinner) setRefreshingNodes(false)
+    }
+  }, [])
+
+  const scheduleUpdateBurstRefresh = useCallback(() => {
+    for (const id of burstTimersRef.current) window.clearTimeout(id)
+    burstTimersRef.current = [3000, 7000, 12000].map((delay) =>
+      window.setTimeout(() => {
+        if (document.visibilityState !== 'hidden') {
+          void refreshLiveNodes(false)
+        }
+      }, delay),
+    )
+  }, [refreshLiveNodes])
+
   useEffect(() => {
     void loadNodes()
   }, [loadNodes])
+
+  // Keep node online state, agent version, and live traffic fresh while viewing Nodes tab.
+  useEffect(() => {
+    if (tab !== 'nodes') return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void refreshLiveNodes(false)
+      }
+    }, 5000)
+    const onResume = () => {
+      if (document.visibilityState !== 'hidden') {
+        void refreshLiveNodes(false)
+      }
+    }
+    document.addEventListener('visibilitychange', onResume)
+    window.addEventListener('pageshow', onResume)
+    window.addEventListener('online', onResume)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onResume)
+      window.removeEventListener('pageshow', onResume)
+      window.removeEventListener('online', onResume)
+    }
+  }, [tab, refreshLiveNodes])
+
+  useEffect(() => {
+    return () => {
+      for (const id of burstTimersRef.current) window.clearTimeout(id)
+    }
+  }, [])
 
   const billingSummary = useMemo(() => {
     const monthlyByCur = new Map<string, number>()
@@ -224,6 +286,7 @@ export function AdminView({
     try {
       await api.adminTriggerNodeUpdate(n.id)
       toast.success(tf('已向「{0}」下发更新指令，节点将自动校验并热重启', n.name))
+      scheduleUpdateBurstRefresh()
     } catch (err) {
       toast.danger(err instanceof Error ? err.message : t('下发更新失败'))
     }
@@ -235,6 +298,7 @@ export function AdminView({
       const res = await api.adminTriggerUpdateAll(false)
       if (res.sent_count > 0) {
         toast.success(tf('已向 {0} 台在线节点下发更新指令', res.sent_count))
+        scheduleUpdateBurstRefresh()
       } else {
         toast(t('所有在线节点已是最新版本'))
       }
@@ -288,6 +352,7 @@ export function AdminView({
           traffic_limit_bytes: n.traffic?.limit_bytes ?? 0,
           traffic_mode: n.traffic?.mode || 'both',
           traffic_reset_day: n.traffic?.reset_day ?? 1,
+          traffic_monthly_add_bytes: n.traffic?.monthly_add_bytes ?? 0,
           billing_price: n.billing?.price ?? 0,
           billing_currency: n.billing?.currency || 'CNY',
           billing_cycle: n.billing?.cycle || '',
@@ -567,6 +632,17 @@ export function AdminView({
                     <span className="sm:hidden">{outdatedOnlineCount}</span>
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  onClick={() => void refreshLiveNodes(true)}
+                  title={t('刷新')}
+                  aria-label={t('刷新')}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingNodes ? 'animate-spin' : ''}`} />
+                </Button>
                 <Button type="button" variant="primary" size="sm" onClick={openCreate}>
                   <Plus className="w-3.5 h-3.5" />
                   {t('添加节点')}
@@ -575,18 +651,29 @@ export function AdminView({
             )}
 
             {tab === 'probes' && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  setEditingProbe(null)
-                  setProbeModalOpen(true)
-                }}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {t('添加拨测')}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setProbePresetOpen(true)}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {t('导入预设')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setEditingProbe(null)
+                    setProbeModalOpen(true)
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {t('添加拨测')}
+                </Button>
+              </div>
             )}
 
             {tab === 'incidents' && (
@@ -864,7 +951,13 @@ export function AdminView({
                                     {n.traffic.used_percent.toFixed(1)}% ·{' '}
                                     {n.traffic.reset_day === 0
                                       ? t('不清零')
-                                      : tf('每月 {0} 日重置', n.traffic.reset_day)}
+                                      : (n.traffic.monthly_add_bytes ?? 0) > 0
+                                        ? tf(
+                                            '每月 {0} 日 +{1}',
+                                            n.traffic.reset_day,
+                                            formatBytes(n.traffic.monthly_add_bytes),
+                                          )
+                                        : tf('每月 {0} 日重置', n.traffic.reset_day)}
                                   </span>
                                 </div>
                                 <Progress
@@ -1107,7 +1200,13 @@ export function AdminView({
                                     {t(trafficModeLabel(n.traffic.mode))} ·{' '}
                                     {n.traffic.reset_day === 0
                                       ? t('不清零')
-                                      : tf('每月 {0} 日重置', n.traffic.reset_day)}
+                                      : (n.traffic.monthly_add_bytes ?? 0) > 0
+                                        ? tf(
+                                            '每月 {0} 日 +{1}',
+                                            n.traffic.reset_day,
+                                            formatBytes(n.traffic.monthly_add_bytes),
+                                          )
+                                        : tf('每月 {0} 日重置', n.traffic.reset_day)}
                                   </div>
                                 </div>
                               ) : (
@@ -1208,21 +1307,32 @@ export function AdminView({
                   <EmptyState
                     size="sm"
                     icon={<Activity className="w-5 h-5" />}
-                    title="还没有配置网络拨测任务"
-                    description="添加三网或海外 TCPing / HTTP 目标后，所有在线 Agent 会自动定时测速并绘制延迟曲线"
+                    title={t('还没有配置网络拨测任务')}
+                    description={t('可一键导入国内三网或海外常用预设，或手动添加 TCPing / ICMP / HTTP / DNS / TLS 拨测任务')}
                     actions={
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        onClick={() => {
-                          setEditingProbe(null)
-                          setProbeModalOpen(true)
-                        }}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        {t('添加第一个拨测任务')}
-                      </Button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setProbePresetOpen(true)}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          {t('导入预设')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            setEditingProbe(null)
+                            setProbeModalOpen(true)
+                          }}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          {t('添加第一个拨测任务')}
+                        </Button>
+                      </div>
                     }
                   />
                 </div>
@@ -1240,8 +1350,24 @@ export function AdminView({
                               <Badge tone={p.enabled ? 'success' : 'neutral'} dot>
                                 {p.enabled ? t('启用') : t('停用')}
                               </Badge>
+                              {p.all_nodes !== false ? (
+                                <Badge tone="neutral">{t('全部节点')}</Badge>
+                              ) : (p.node_ids?.length ?? 0) === 0 ? (
+                                <Badge tone="warning">{t('未分配节点')}</Badge>
+                              ) : (
+                                <Badge tone="info">
+                                  {tf('指定 {0} 台', p.node_ids?.length ?? 0)}
+                                </Badge>
+                              )}
                             </div>
                             <div className="text-xs ph-text-2 mt-1 break-all">{p.target}</div>
+                            {p.all_nodes === false && (p.node_ids?.length ?? 0) > 0 && (
+                              <div className="text-[11px] ph-text-3 mt-1 truncate">
+                                {(p.node_ids ?? [])
+                                  .map((nid) => nodes.find((n) => n.id === nid)?.name ?? nid)
+                                  .join(' · ')}
+                              </div>
+                            )}
                           </div>
                           <span className="text-[11px] ph-text-3 tabular shrink-0">{p.interval_sec}s</span>
                         </div>
@@ -1282,6 +1408,7 @@ export function AdminView({
                           <th className="py-3 px-5">{t('任务名称')}</th>
                           <th className="py-3 px-4">{t('协议')}</th>
                           <th className="py-3 px-4">{t('探测目标')}</th>
+                          <th className="py-3 px-4">{t('适用节点')}</th>
                           <th className="py-3 px-4">{t('探测间隔')}</th>
                           <th className="py-3 px-4">{t('状态')}</th>
                           <th className="py-3 px-5 text-right">{t('操作')}</th>
@@ -1295,6 +1422,29 @@ export function AdminView({
                               <Badge tone="neutral">{p.type.toUpperCase()}</Badge>
                             </td>
                             <td className="py-3 px-4 text-xs ph-text-2">{p.target}</td>
+                            <td className="py-3 px-4 text-xs">
+                              {p.all_nodes !== false ? (
+                                <Badge tone="neutral">{t('全部节点')}</Badge>
+                              ) : (p.node_ids?.length ?? 0) === 0 ? (
+                                <Badge tone="warning">{t('未分配节点')}</Badge>
+                              ) : (
+                                <span
+                                  title={(p.node_ids ?? [])
+                                    .map((nid) => nodes.find((n) => n.id === nid)?.name ?? nid)
+                                    .join(', ')}
+                                  className="inline-flex items-center gap-1.5 max-w-[200px]"
+                                >
+                                  <Badge tone="info" className="shrink-0">
+                                    {tf('指定 {0} 台', p.node_ids?.length ?? 0)}
+                                  </Badge>
+                                  <span className="text-[11px] ph-text-3 truncate">
+                                    {(p.node_ids ?? [])
+                                      .map((nid) => nodes.find((n) => n.id === nid)?.name ?? nid)
+                                      .join(' · ')}
+                                  </span>
+                                </span>
+                              )}
+                            </td>
                             <td className="py-3 px-4 text-xs ph-text-3 tabular">{p.interval_sec}s</td>
                             <td className="py-3 px-4">
                               <Badge tone={p.enabled ? 'success' : 'neutral'} dot>
@@ -1370,6 +1520,7 @@ export function AdminView({
       <NodeFormModal
         open={formOpen}
         node={editingNode}
+        probes={probes}
         onClose={() => setFormOpen(false)}
         onRequestResetCycle={(n) => requestResetCycleUsage(n)}
         onSaved={(saved, isNew) => {
@@ -1391,9 +1542,22 @@ export function AdminView({
       <ProbeFormModal
         open={probeModalOpen}
         probe={editingProbe}
+        nodes={nodes}
         onClose={() => setProbeModalOpen(false)}
         onSaved={() => {
           setProbeModalOpen(false)
+          void loadNodes()
+        }}
+      />
+
+      {/* Probe Preset Batch Import Modal */}
+      <ProbePresetModal
+        open={probePresetOpen}
+        nodes={nodes}
+        existingProbes={probes}
+        onClose={() => setProbePresetOpen(false)}
+        onImported={() => {
+          setProbePresetOpen(false)
           void loadNodes()
         }}
       />

@@ -132,7 +132,7 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col gap-5">
       {error && (
         <Alert tone="danger" closable onClose={() => setError('')}>
           {error}
@@ -179,8 +179,8 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
         </div>
       )}
 
-      <form onSubmit={handleSave} className="space-y-5">
-        <div className="space-y-2">
+      <form onSubmit={handleSave} className="flex flex-col gap-5">
+        <div className="flex flex-col gap-2">
           <div className="px-1 flex items-center justify-between gap-2">
             <span className="text-xs ph-text-3">{t('告警开关')}</span>
             {active.length === 0 && (

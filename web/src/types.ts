@@ -7,6 +7,7 @@ export interface TrafficStats {
   limit_bytes: number
   mode: TrafficMode
   reset_day: number
+  monthly_add_bytes?: number
   cycle_start: number
   next_reset_at: number
   used_in: number
@@ -34,6 +35,8 @@ export interface ProbeTarget {
   target: string
   interval_sec: number
   enabled: boolean
+  all_nodes: boolean
+  node_ids?: string[]
   expect_status?: number
   keyword?: string
   created_at: string

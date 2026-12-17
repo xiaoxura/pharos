@@ -434,6 +434,7 @@ export function App() {
         traffic_limit_bytes: resetConfirmNode.traffic?.limit_bytes ?? 0,
         traffic_mode: resetConfirmNode.traffic?.mode || 'both',
         traffic_reset_day: resetConfirmNode.traffic?.reset_day ?? 1,
+        traffic_monthly_add_bytes: resetConfirmNode.traffic?.monthly_add_bytes ?? 0,
         billing_price: resetConfirmNode.billing?.price ?? 0,
         billing_currency: resetConfirmNode.billing?.currency || 'CNY',
         billing_cycle: resetConfirmNode.billing?.cycle || '',
@@ -1176,7 +1177,9 @@ export function App() {
                           <div className="space-y-1.5 pt-0.5">
                             <div className="flex items-center justify-between text-xs gap-2">
                               <span className="ph-text-2 inline-flex items-center gap-1">
-                                {n.traffic.reset_day === 0 ? t('累计流量') : t('月流量')}
+                                {n.traffic.reset_day === 0 || (n.traffic.monthly_add_bytes ?? 0) > 0
+                                  ? t('累计流量')
+                                  : t('月流量')}
                                 <span className="text-[10px] ph-text-3">
                                   ({trafficModeShort(n.traffic.mode)})
                                 </span>
@@ -1201,7 +1204,13 @@ export function App() {
                               <span>
                                 {n.traffic.reset_day === 0
                                   ? t('不清零')
-                                  : tf('{0} 天后重置', daysUntil(n.traffic.next_reset_at))}
+                                  : (n.traffic.monthly_add_bytes ?? 0) > 0
+                                    ? tf(
+                                        '{0} 天后 +{1}',
+                                        daysUntil(n.traffic.next_reset_at),
+                                        formatBytes(n.traffic.monthly_add_bytes),
+                                      )
+                                    : tf('{0} 天后重置', daysUntil(n.traffic.next_reset_at))}
                               </span>
                             </div>
                           </div>

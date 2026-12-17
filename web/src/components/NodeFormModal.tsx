@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ArrowUpDown, Check, EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   Alert,
+  Badge,
   Button,
-  Chip,
   DatePicker,
   Input,
   Segmented,
@@ -14,7 +14,7 @@ import {
 } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
-import type { AdminNode, BillingCycle, TrafficMode } from '../types'
+import type { AdminNode, BillingCycle, ProbeTarget, TrafficMode } from '../types'
 import { formatBytes, GIB, splitQuotaBytes, toQuotaBytes } from '../utils/format'
 import { normalizeRegionCode, REGION_OPTIONS, regionName } from '../utils/regions'
 import { Modal } from './Modal'
@@ -25,22 +25,6 @@ const MODE_OPTIONS: { value: TrafficMode; label: string; hint: string }[] = [
   { value: 'out', label: '仅出站', hint: '单向' },
   { value: 'in', label: '仅入站', hint: '单向' },
   { value: 'max', label: '单向最大', hint: '取大值' },
-]
-
-const QUOTA_PRESETS: { label: string; value: string; unit: 'GB' | 'TB' }[] = [
-  { label: '不限', value: '', unit: 'GB' },
-  { label: '500 GB', value: '500', unit: 'GB' },
-  { label: '1 TB', value: '1', unit: 'TB' },
-  { label: '2 TB', value: '2', unit: 'TB' },
-  { label: '5 TB', value: '5', unit: 'TB' },
-]
-
-const BANDWIDTH_PRESETS: { label: string; mbps: string }[] = [
-  { label: '不设置', mbps: '' },
-  { label: '100M', mbps: '100' },
-  { label: '200M', mbps: '200' },
-  { label: '500M', mbps: '500' },
-  { label: '1G', mbps: '1000' },
 ]
 
 const CYCLE_OPTIONS: SelectOptions = [
@@ -68,12 +52,13 @@ const UNIT_OPTIONS: SelectOptions = [
 interface Props {
   open: boolean
   node: AdminNode | null
+  probes?: ProbeTarget[]
   onClose: () => void
   onSaved: (node: AdminNode, isNew: boolean) => void
   onRequestResetCycle?: (node: AdminNode) => void
 }
 
-export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycle }: Props) {
+export function NodeFormModal({ open, node, probes, onClose, onSaved, onRequestResetCycle }: Props) {
   const { t, tf } = useI18n()
   const [name, setName] = useState('')
   const [groupName, setGroupName] = useState('')
@@ -91,8 +76,10 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   const [limitVal, setLimitVal] = useState('')
   const [limitUnit, setLimitUnit] = useState<'GB' | 'TB'>('GB')
   const [mode, setMode] = useState<TrafficMode>('both')
-  const [resetStrategy, setResetStrategy] = useState<'monthly' | 'never'>('monthly')
+  const [resetStrategy, setResetStrategy] = useState<'monthly' | 'rollover' | 'never'>('monthly')
   const [resetDay, setResetDay] = useState('1')
+  const [monthlyAddVal, setMonthlyAddVal] = useState('')
+  const [monthlyAddUnit, setMonthlyAddUnit] = useState<'GB' | 'TB'>('TB')
   const [calibrateGB, setCalibrateGB] = useState('')
 
   const [billingPrice, setBillingPrice] = useState('')
@@ -100,6 +87,10 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
   const [billingCycle, setBillingCycle] = useState<string>('__none__')
   const [billingAutoRenew, setBillingAutoRenew] = useState(false)
   const [expiresDate, setExpiresDate] = useState<Date | null>(null)
+
+  const [availableProbes, setAvailableProbes] = useState<ProbeTarget[]>([])
+  const [selectedProbeIds, setSelectedProbeIds] = useState<string[]>([])
+  const [probesDirty, setProbesDirty] = useState(false)
 
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -165,12 +156,23 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setLimitUnit(split.unit)
       setMode(node.traffic?.mode || 'both')
       const rd = node.traffic?.reset_day ?? 1
+      const addBytes = node.traffic?.monthly_add_bytes ?? 0
       if (rd === 0) {
         setResetStrategy('never')
         setResetDay('1')
+        setMonthlyAddVal('')
+        setMonthlyAddUnit('TB')
+      } else if (addBytes > 0) {
+        const splitAdd = splitQuotaBytes(addBytes)
+        setResetStrategy('rollover')
+        setResetDay(String(rd))
+        setMonthlyAddVal(splitAdd.value)
+        setMonthlyAddUnit(splitAdd.unit)
       } else {
         setResetStrategy('monthly')
         setResetDay(String(rd))
+        setMonthlyAddVal('')
+        setMonthlyAddUnit('TB')
       }
       setCalibrateGB('')
       const b = node.billing
@@ -196,6 +198,8 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
       setMode('both')
       setResetStrategy('monthly')
       setResetDay('1')
+      setMonthlyAddVal('')
+      setMonthlyAddUnit('TB')
       setCalibrateGB('')
       setBillingPrice('')
       setBillingCurrency('CNY')
@@ -205,6 +209,38 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
     }
     setError('')
   }, [open, node])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    const applyList = (list: ProbeTarget[]) => {
+      if (cancelled) return
+      setAvailableProbes(list)
+      const initial = node
+        ? list
+            .filter((p) => p.all_nodes !== false || (p.node_ids ?? []).includes(node.id))
+            .map((p) => p.id)
+        : list.filter((p) => p.all_nodes !== false).map((p) => p.id)
+      setSelectedProbeIds(initial)
+      setProbesDirty(false)
+    }
+    if (probes !== undefined) {
+      applyList(probes)
+    } else {
+      api
+        .adminListProbes()
+        .then((res) => applyList(res.probes ?? []))
+        .catch(() => applyList([]))
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [open, node, probes])
+
+  function toggleProbe(id: string) {
+    setProbesDirty(true)
+    setSelectedProbeIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -216,10 +252,24 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
     setError('')
     try {
       const numLimit = Number(limitVal)
-      const limitBytes =
+      let limitBytes =
         limitVal.trim() !== '' && Number.isFinite(numLimit) && numLimit > 0
           ? toQuotaBytes(limitVal, limitUnit)
           : 0
+
+      let monthlyAddBytes = 0
+      if (resetStrategy === 'rollover') {
+        const numAdd = Number(monthlyAddVal)
+        if (monthlyAddVal.trim() === '' || !Number.isFinite(numAdd) || numAdd <= 0) {
+          setError(t('请填写大于 0 的每月累加流量'))
+          setSaving(false)
+          return
+        }
+        monthlyAddBytes = toQuotaBytes(monthlyAddVal, monthlyAddUnit)
+        if (limitBytes === 0) {
+          limitBytes = monthlyAddBytes
+        }
+      }
 
       let calibrateBytes: number | undefined
       if (calibrateGB.trim() !== '') {
@@ -268,12 +318,14 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         traffic_mode: mode,
         traffic_reset_day:
           resetStrategy === 'never' ? 0 : Math.min(31, Math.max(1, Number(resetDay) || 1)),
+        traffic_monthly_add_bytes: monthlyAddBytes,
         calibrate_used_bytes: calibrateBytes,
         billing_price: Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0,
         billing_currency: billingCurrency || 'CNY',
         billing_cycle: cycleVal,
         billing_auto_renew: canAutoRenew ? billingAutoRenew : false,
         expires_at: expiresUnix,
+        ...(probesDirty ? { probe_ids: selectedProbeIds } : {}),
       }
 
       if (node) {
@@ -401,35 +453,20 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           </div>
 
           {bwSymmetric ? (
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                <div className="sm:col-span-5">
-                  <label className="flex items-center gap-1 text-[11px] ph-text-3 mb-1.5">
-                    <ArrowUpDown className="w-3 h-3" />
-                    <span>{t('对等带宽（Mbps）')}</span>
-                  </label>
-                  <Input
-                    size="sm"
-                    type="number"
-                    min="0"
-                    step="1"
-                    placeholder={t('留空不展示，如 200 / 1000')}
-                    value={bwSymMbps}
-                    onChange={setBwSymMbps}
-                  />
-                </div>
-                <div className="sm:col-span-7 flex items-center gap-1.5 flex-wrap sm:pt-5">
-                  {BANDWIDTH_PRESETS.map((p) => (
-                    <Chip
-                      key={p.label}
-                      selected={bwSymMbps === p.mbps}
-                      onClick={() => setBwSymMbps(p.mbps)}
-                    >
-                      {t(p.label)}
-                    </Chip>
-                  ))}
-                </div>
-              </div>
+            <div>
+              <label className="flex items-center gap-1 text-[11px] ph-text-3 mb-1.5">
+                <ArrowUpDown className="w-3 h-3" />
+                <span>{t('对等带宽（Mbps）')}</span>
+              </label>
+              <Input
+                size="sm"
+                type="number"
+                min="0"
+                step="1"
+                placeholder={t('留空不展示，如 200 / 1000')}
+                value={bwSymMbps}
+                onChange={setBwSymMbps}
+              />
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -470,30 +507,25 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
         {/* Section 3: Monthly traffic quota */}
         <div className="space-y-3.5 pt-4 border-t ph-border">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium ph-text">{t('月流量配额')}</span>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {QUOTA_PRESETS.map((p) => {
-                const active = limitVal === p.value && (p.value === '' || limitUnit === p.unit)
-                return (
-                  <Chip
-                    key={p.label}
-                    selected={active}
-                    onClick={() => {
-                      setLimitVal(p.value)
-                      setLimitUnit(p.unit)
-                    }}
-                  >
-                    {t(p.label)}
-                  </Chip>
-                )
-              })}
-            </div>
+            <span className="text-xs font-medium ph-text">{t('流量配额')}</span>
+            <Segmented
+              size="sm"
+              value={resetStrategy}
+              onChange={(v) => setResetStrategy(v as 'monthly' | 'rollover' | 'never')}
+              options={[
+                { value: 'monthly', label: t('按月重置') },
+                { value: 'rollover', label: t('按月累加') },
+                { value: 'never', label: t('不清零') },
+              ]}
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
             <div>
               <label className="block text-[11px] ph-text-3 mb-1.5">
-                {t('总配额（留空或 0 表示不限）')}
+                {resetStrategy === 'rollover'
+                  ? t('当前总配额（留空默认同每月累加）')
+                  : t('总配额（留空或 0 表示不限）')}
               </label>
               <div className="flex items-center gap-2">
                 <Input
@@ -501,7 +533,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
                   type="number"
                   min={0}
                   step="any"
-                  placeholder={t('不限')}
+                  placeholder={resetStrategy === 'rollover' ? t('如 1') : t('不限')}
                   value={limitVal}
                   onChange={setLimitVal}
                   className="flex-1 min-w-0"
@@ -518,40 +550,76 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-[11px] ph-text-3">{t('重置策略')}</label>
-              <div className="flex items-center gap-2">
-                <Segmented
+            {resetStrategy === 'monthly' && (
+              <div>
+                <label className="block text-[11px] ph-text-3 mb-1.5">{t('每月重置日')}</label>
+                <Input
                   size="sm"
-                  value={resetStrategy}
-                  onChange={(v) => setResetStrategy(v as 'monthly' | 'never')}
-                  options={[
-                    { value: 'monthly', label: t('按月重置') },
-                    { value: 'never', label: t('不清零') },
-                  ]}
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={resetDay}
+                  onChange={setResetDay}
+                  prefix={<span className="text-xs ph-text-3">{t('每月')}</span>}
+                  suffix={<span className="text-xs ph-text-3">{t('日')}</span>}
                 />
-                {resetStrategy === 'monthly' && (
-                  <div className="flex-1 min-w-24">
-                    <Input
+              </div>
+            )}
+
+            {resetStrategy === 'rollover' && (
+              <div>
+                <label className="block text-[11px] ph-text-3 mb-1.5">{t('每月累加流量')} *</label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    size="sm"
+                    type="number"
+                    min={0}
+                    step="any"
+                    placeholder={t('如 1')}
+                    value={monthlyAddVal}
+                    onChange={setMonthlyAddVal}
+                    className="flex-1 min-w-0"
+                  />
+                  <div className="w-20 shrink-0">
+                    <Select
                       size="sm"
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={resetDay}
-                      onChange={setResetDay}
-                      prefix={<span className="text-xs ph-text-3">{t('每月')}</span>}
-                      suffix={<span className="text-xs ph-text-3">{t('日')}</span>}
+                      block
+                      value={monthlyAddUnit}
+                      onChange={(v) => setMonthlyAddUnit(v as 'GB' | 'TB')}
+                      options={UNIT_OPTIONS}
                     />
                   </div>
-                )}
-              </div>
-              {resetStrategy === 'never' && (
-                <div className="text-[11px] ph-text-3">
-                  {t('跨月不清零，重启后持续累加（适合流量包）')}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
+
+            {resetStrategy === 'never' && (
+              <div className="sm:pt-6 text-[11px] ph-text-3 leading-relaxed">
+                {t('跨月不清零，重启后持续累加（适合固定流量包）')}
+              </div>
+            )}
           </div>
+
+          {resetStrategy === 'rollover' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label className="block text-[11px] ph-text-3 mb-1.5">{t('每月累加日')}</label>
+                <Input
+                  size="sm"
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={resetDay}
+                  onChange={setResetDay}
+                  prefix={<span className="text-xs ph-text-3">{t('每月')}</span>}
+                  suffix={<span className="text-xs ph-text-3">{t('日')}</span>}
+                />
+              </div>
+              <div className="sm:pt-5 text-[11px] ph-text-3 leading-relaxed">
+                {t('跨月不清零已用流量，到达累加日自动向总配额追加一笔新流量')}
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block text-[11px] ph-text-3 mb-1.5">{t('计费统计口径')}</label>
@@ -576,7 +644,7 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
             <label className="block text-[11px] ph-text-3 mb-1.5">
               {node
                 ? tf(
-                    resetStrategy === 'never'
+                    resetStrategy !== 'monthly'
                       ? '校准当前累计已用流量（当前 {0}，留空不改动）'
                       : '校准当前周期已用流量（当前 {0}，留空不改动）',
                     formatBytes(node.traffic?.used_total),
@@ -710,7 +778,84 @@ export function NodeFormModal({ open, node, onClose, onSaved, onRequestResetCycl
           </div>
         </div>
 
-        {/* Section 4: Private admin note */}
+        {/* Section 4: Network probes */}
+        {availableProbes.length > 0 && (
+          <div className="space-y-2.5 pt-4 border-t ph-border">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium ph-text">
+                <Activity className="w-3.5 h-3.5 ph-text-3" />
+                <span>{t('网络拨测任务')}</span>
+                <span className="text-[11px] font-normal ph-text-3 tabular">
+                  {tf('{0} / {1}', selectedProbeIds.length, availableProbes.length)}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProbesDirty(true)
+                    setSelectedProbeIds(availableProbes.map((p) => p.id))
+                  }}
+                  className="text-[var(--ok-accent-deep)] hover:underline cursor-pointer"
+                >
+                  {t('全选')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProbesDirty(true)
+                    setSelectedProbeIds([])
+                  }}
+                  className="ph-text-3 hover:ph-text cursor-pointer"
+                >
+                  {t('清空')}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+              {availableProbes.map((p) => {
+                const checked = selectedProbeIds.includes(p.id)
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => toggleProbe(p.id)}
+                    aria-pressed={checked}
+                    className={`flex items-center gap-2 px-2.5 py-2 rounded-[var(--ok-r-2)] border text-left transition-colors cursor-pointer ${
+                      checked
+                        ? 'border-[var(--ok-accent)] bg-[color-mix(in_srgb,var(--ok-accent)_8%,transparent)]'
+                        : 'ph-border hover:bg-[var(--ok-hover)]'
+                    }`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                        checked
+                          ? 'bg-[var(--ok-accent)] border-[var(--ok-accent)] text-[var(--ok-on-accent)]'
+                          : 'border-[var(--ok-line-2)]'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-xs ph-text">
+                      {p.name}
+                      {!p.enabled && (
+                        <span className="ml-1 text-[10px] ph-text-3">({t('停用')})</span>
+                      )}
+                    </span>
+                    <Badge tone="neutral" className="shrink-0">
+                      {p.type.toUpperCase()}
+                    </Badge>
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-[11px] ph-text-3">
+              {t('仅勾选的拨测任务会下发到此节点执行，保存后立即同步给在线 Agent')}
+            </p>
+          </div>
+        )}
+
+        {/* Section 5: Private admin note */}
         <div className="space-y-1.5 pt-4 border-t ph-border">
           <label className="inline-flex items-center gap-1.5 text-xs font-medium ph-text">
             <Lock className="w-3.5 h-3.5 ph-text-3" />
