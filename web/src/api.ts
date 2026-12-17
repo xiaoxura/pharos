@@ -15,6 +15,7 @@ import type {
   MCPToken,
   MCPTokenCreated,
   MetricSnapshot,
+  NodeGroup,
   NodeOverview,
   ProbeSeries,
   ProbeTarget,
@@ -152,7 +153,7 @@ export const api = {
       method: 'POST',
     }),
 
-  listNodes: () => request<{ nodes: NodeOverview[] }>('/api/nodes'),
+  listNodes: () => request<{ nodes: NodeOverview[]; groups?: string[] }>('/api/nodes'),
 
   getNode: (id: string) => request<NodeOverview>(`/api/nodes/${encodeURIComponent(id)}`),
 
@@ -212,6 +213,34 @@ export const api = {
 
   adminDeleteNode: (id: string) =>
     request<{ ok: boolean }>(`/api/admin/nodes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  adminBatchAssignGroup: (node_ids: string[], group_name: string) =>
+    request<{ updated: number }>('/api/admin/nodes/batch-group', {
+      method: 'POST',
+      body: JSON.stringify({ node_ids, group_name }),
+    }),
+
+  adminListNodeGroups: () => request<{ groups: NodeGroup[] }>('/api/admin/node-groups'),
+
+  adminCreateNodeGroup: (payload: { name: string; sort_order?: number; node_ids?: string[] }) =>
+    request<NodeGroup>('/api/admin/node-groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateNodeGroup: (
+    id: string,
+    payload: { name: string; sort_order?: number; node_ids?: string[] },
+  ) =>
+    request<NodeGroup>(`/api/admin/node-groups/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adminDeleteNodeGroup: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/node-groups/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 
@@ -425,6 +454,7 @@ export const api = {
         finalResult = {
           ok: Boolean(ev.ok),
           synced: ev.synced ?? [],
+          skipped: ev.skipped_list ?? [],
           failed: ev.failed ?? [],
           hosted_agents: ev.hosted_agents ?? [],
         }

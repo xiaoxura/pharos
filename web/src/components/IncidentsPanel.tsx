@@ -5,6 +5,7 @@ import { api } from '../api'
 import { useI18n } from '../i18n'
 import type { Incident } from '../types'
 import { ConfirmModal, Modal } from './Modal'
+import { TablePagination, usePagination } from './TablePagination'
 
 function tsToInput(ts: number): string {
   if (!ts) return ''
@@ -78,6 +79,7 @@ export function IncidentsPanel({
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Incident | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const pager = usePagination(items, 10)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -210,7 +212,7 @@ export function IncidentsPanel({
           <>
             {/* Mobile Incident Cards */}
             <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
-              {items.map((inc) => (
+              {pager.items.map((inc) => (
                 <div key={inc.id} className="p-4 space-y-2.5">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -257,7 +259,7 @@ export function IncidentsPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((inc) => (
+                  {pager.items.map((inc) => (
                     <tr key={inc.id} className="ph-row-hover">
                       <td className="py-3 px-5">
                         <div className="font-medium ph-text">{inc.title}</div>
@@ -295,6 +297,13 @@ export function IncidentsPanel({
                 </tbody>
               </table>
             </div>
+            <TablePagination
+              total={pager.total}
+              page={pager.page}
+              pageSize={pager.pageSize}
+              onPageChange={pager.setPage}
+              onPageSizeChange={pager.setPageSize}
+            />
           </>
         )}
       </div>

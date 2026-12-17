@@ -167,6 +167,7 @@ export function SettingsPanel({
   const [uploadingAgent, setUploadingAgent] = useState(false)
   const [selectedAgentTargets, setSelectedAgentTargets] = useState<string[]>([])
   const [syncingAgents, setSyncingAgents] = useState(false)
+  const [syncAction, setSyncAction] = useState<'all' | 'selected' | 'outdated' | 'single' | null>(null)
   const [syncingTargetName, setSyncingTargetName] = useState<string | null>(null)
   const [syncProgress, setSyncProgress] = useState<AgentSyncProgressState | null>(null)
   const [deletingTargetName, setDeletingTargetName] = useState<string | null>(null)
@@ -526,9 +527,14 @@ export function SettingsPanel({
     )
   }
 
-  async function handleSyncAgents(targets?: string[], singleLabel?: string) {
+  async function handleSyncAgents(
+    action: 'all' | 'selected' | 'outdated' | 'single',
+    targets?: string[],
+    singleLabel?: string,
+  ) {
     const plannedTargets = targets && targets.length > 0 ? targets : allowedAgentTargets
     setSyncingAgents(true)
+    setSyncAction(action)
     setSyncingTargetName(singleLabel ?? null)
     setSyncProgress({
       stage: 'checksums',
@@ -627,15 +633,21 @@ export function SettingsPanel({
         },
       )
       setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
+      const skippedCount = res.skipped?.length ?? 0
       if (res.failed && res.failed.length > 0) {
         toast.warning(
           tf('已拉取 {0} 个，失败 {1} 个（{2}）', res.synced.length, res.failed.length, res.failed[0].name),
         )
+      } else if (res.synced.length === 0 && skippedCount > 0) {
+        toast.info(tf('全部 {0} 个文件已是最新，无需重复下载', skippedCount))
+      } else if (skippedCount > 0) {
+        toast.success(tf('已拉取 {0} 个，跳过 {1} 个已是最新', res.synced.length, skippedCount))
       } else {
         toast.success(tf('已拉取 {0} 个子节点二进制并完成校验', res.synced.length))
       }
       if (targets && targets.length > 0) {
-        setSelectedAgentTargets((prev) => prev.filter((x) => !res.synced.includes(x)))
+        const doneNames = new Set([...res.synced, ...(res.skipped ?? [])])
+        setSelectedAgentTargets((prev) => prev.filter((x) => !doneNames.has(x)))
       } else {
         setSelectedAgentTargets([])
       }
@@ -643,6 +655,7 @@ export function SettingsPanel({
       toast.danger(err instanceof Error ? err.message : t('拉取子节点二进制失败'))
     } finally {
       setSyncingAgents(false)
+      setSyncAction(null)
       setSyncingTargetName(null)
       setSyncProgress(null)
     }
@@ -1129,9 +1142,9 @@ export function SettingsPanel({
                     size="sm"
                     checked={syncAgentsOnUpdate}
                     onChange={setSyncAgentsOnUpdate}
-                    aria-label={t('同步 Linux Agent 到主控')}
+                    aria-label={t('同步已托管 Agent 到主控')}
                   />
-                  <span>{t('同步 Linux Agent 到主控')}</span>
+                  <span>{t('同步已托管 Agent 到主控')}</span>
                 </div>
                 <Button
                   type="button"
@@ -1268,24 +1281,17 @@ export function SettingsPanel({
                             ? t('正在获取校验清单 checksums.txt...')
                             : syncProgress.stage === 'verifying'
                               ? tf(
-                                  '正在校验 ({0}/{1}) {2}...',
+                                  '总进度 ({0}/{1}) · 校验 {2}...',
                                   syncProgress.currentIndex,
                                   syncProgress.total,
                                   syncProgress.currentName ?? '',
                                 )
                               : tf(
-                                  '正在拉取 ({0}/{1}) {2}',
+                                  '总进度 ({0}/{1}) · {2}',
                                   syncProgress.currentIndex,
                                   syncProgress.total,
                                   syncProgress.currentName ?? '',
                                 )}
-                          {syncProgress.stage === 'downloading' && syncProgress.downloaded > 0 && (
-                            <span className="ph-text-3 ml-1.5">
-                              {syncProgress.totalBytes > 0
-                                ? `${formatBytes(syncProgress.downloaded)} / ${formatBytes(syncProgress.totalBytes)}`
-                                : formatBytes(syncProgress.downloaded)}
-                            </span>
-                          )}
                         </span>
                         <span className="shrink-0 font-medium">{overallPct}%</span>
                       </div>
@@ -1301,18 +1307,19 @@ export function SettingsPanel({
                 })()}
               </div>
             }
-            controlWidth={420}
+            controlWidth={460}
             stack="auto"
           >
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2">
               {selectedAgentTargets.length > 0 && (
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  loading={syncingAgents && syncingTargetName === null}
+                  className="whitespace-nowrap"
+                  loading={syncingAgents && syncAction === 'selected'}
                   disabled={syncingAgents}
-                  onClick={() => void handleSyncAgents(selectedAgentTargets)}
+                  onClick={() => void handleSyncAgents('selected', selectedAgentTargets)}
                 >
                   <CloudDownload className="w-3.5 h-3.5" />
                   {tf('拉取所选 ({0})', selectedAgentTargets.length)}
@@ -1323,9 +1330,10 @@ export function SettingsPanel({
                   type="button"
                   variant="outline"
                   size="sm"
-                  loading={syncingAgents && syncingTargetName === null}
+                  className="whitespace-nowrap"
+                  loading={syncingAgents && syncAction === 'outdated'}
                   disabled={syncingAgents}
-                  onClick={() => void handleSyncAgents(outdatedAgentTargets)}
+                  onClick={() => void handleSyncAgents('outdated', outdatedAgentTargets)}
                 >
                   <ArrowUpCircle className="w-3.5 h-3.5" />
                   {tf('更新可更新项 ({0})', outdatedAgentTargets.length)}
@@ -1335,9 +1343,10 @@ export function SettingsPanel({
                 type="button"
                 variant="primary"
                 size="sm"
-                loading={syncingAgents && syncingTargetName === null}
+                className="whitespace-nowrap"
+                loading={syncingAgents && syncAction === 'all'}
                 disabled={syncingAgents}
-                onClick={() => void handleSyncAgents()}
+                onClick={() => void handleSyncAgents('all')}
               >
                 <CloudDownload className="w-3.5 h-3.5" />
                 {t('拉取全部')}
@@ -1362,7 +1371,7 @@ export function SettingsPanel({
                 !syncProgress.doneMap[item.name],
             )
             const rowSyncing =
-              syncingAgents && (syncingTargetName === item.name || isRowActiveSync)
+              syncingAgents && syncAction === 'single' && syncingTargetName === item.name
             const rowDeleting = deletingTargetName === item.name
 
             return (
@@ -1462,7 +1471,7 @@ export function SettingsPanel({
                     size="sm"
                     loading={rowSyncing}
                     disabled={syncingAgents || uploadingAgent}
-                    onClick={() => void handleSyncAgents([item.name], item.name)}
+                    onClick={() => void handleSyncAgents('single', [item.name], item.name)}
                   >
                     <CloudDownload className="w-3.5 h-3.5" />
                     {hasUpdate ? t('更新') : ag ? t('重拉') : t('拉取')}

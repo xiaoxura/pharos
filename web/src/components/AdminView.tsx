@@ -7,6 +7,7 @@ import {
   Bot,
   Copy,
   EyeOff,
+  FolderKanban,
   KeyRound,
   LogOut,
   Megaphone,
@@ -25,6 +26,8 @@ import {
   Alert,
   Badge,
   Button,
+  Checkbox,
+  Chip,
   DropdownMenu,
   EmptyState,
   MenuItem,
@@ -32,11 +35,12 @@ import {
   Progress,
   SearchInput,
   Segmented,
+  Select,
   toast,
 } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
-import type { AdminNode, AlertEvent, Incident, MCPToken, ProbeTarget, SiteSettings } from '../types'
+import type { AdminNode, AlertEvent, Incident, MCPToken, NodeGroup, ProbeTarget, SiteSettings } from '../types'
 import {
   billingCycleLabel,
   currencySymbol,
@@ -57,10 +61,12 @@ import { Logo } from './Logo'
 import { MCPPanel, MCPTokenCreateModal } from './MCPPanel'
 import { ConfirmModal } from './Modal'
 import { NodeFormModal } from './NodeFormModal'
+import { NodeGroupModal } from './NodeGroupModal'
 import { ProbeFormModal } from './ProbeFormModal'
 import { ProbePresetModal } from './ProbePresetModal'
 import { RegionBadge } from './RegionBadge'
 import { SettingsPanel } from './SettingsPanel'
+import { TablePagination, usePagination } from './TablePagination'
 import { ThemeToggle } from './ThemeToggle'
 
 interface Props {
@@ -111,6 +117,12 @@ export function AdminView({
   const { t, tf } = useI18n()
   const setTab = onTabChange
   const [nodes, setNodes] = useState<AdminNode[]>([])
+  const [nodeGroups, setNodeGroups] = useState<NodeGroup[]>([])
+  const [groupFilter, setGroupFilter] = useState<string>('ALL')
+  const [groupModalOpen, setGroupModalOpen] = useState(false)
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([])
+  const [batchGroupTarget, setBatchGroupTarget] = useState<string>('__none__')
+  const [batchAssigning, setBatchAssigning] = useState(false)
   const [probes, setProbes] = useState<ProbeTarget[]>([])
   const [mcpTokens, setMcpTokens] = useState<MCPToken[]>([])
   const [mcpEnabled, setMcpEnabled] = useState<boolean>(settings.mcp_enabled ?? true)
@@ -142,8 +154,9 @@ export function AdminView({
   const loadNodes = useCallback(async () => {
     setLoading(true)
     try {
-      const [nRes, pRes, mRes, aRes, iRes] = await Promise.all([
+      const [nRes, gRes, pRes, mRes, aRes, iRes] = await Promise.all([
         api.adminListNodes(),
+        api.adminListNodeGroups().catch(() => ({ groups: [] as NodeGroup[] })),
         api.adminListProbes().catch(() => ({ probes: [] as ProbeTarget[] })),
         api
           .adminListMCPTokens()
@@ -152,6 +165,7 @@ export function AdminView({
         api.adminListIncidents().catch(() => ({ incidents: [] as Incident[] })),
       ])
       setNodes(nRes.nodes ?? [])
+      setNodeGroups(gRes.groups ?? [])
       setProbes(pRes.probes ?? [])
       setMcpTokens(mRes.tokens ?? [])
       setMcpEnabled(mRes.mcp_enabled)
@@ -219,6 +233,21 @@ export function AdminView({
     }
   }, [tab, refreshLiveNodes])
 
+  // Keep sidebar alert badge fresh on non-nodes tabs without clobbering form inputs.
+  useEffect(() => {
+    if (tab === 'nodes' || tab === 'alerts') return
+    const refreshBadge = () => {
+      if (document.visibilityState === 'hidden') return
+      void api
+        .adminListAlerts(1)
+        .then((aRes) => setAlertCount((aRes.active ?? []).length))
+        .catch(() => undefined)
+    }
+    refreshBadge()
+    const timer = window.setInterval(refreshBadge, 15000)
+    return () => window.clearInterval(timer)
+  }, [tab])
+
   useEffect(() => {
     return () => {
       for (const id of burstTimersRef.current) window.clearTimeout(id)
@@ -257,17 +286,108 @@ export function AdminView({
     }
   }, [nodes])
 
+  const orderedGroupNames = useMemo(() => {
+    const names = nodeGroups.map((g) => g.name)
+    const seen = new Set(names)
+    for (const n of nodes) {
+      if (n.group_name && !seen.has(n.group_name)) {
+        seen.add(n.group_name)
+        names.push(n.group_name)
+      }
+    }
+    return names
+  }, [nodeGroups, nodes])
+
+  const groupCounts = useMemo(() => {
+    const map = new Map<string, number>()
+    let ungrouped = 0
+    for (const n of nodes) {
+      if (n.group_name) {
+        map.set(n.group_name, (map.get(n.group_name) ?? 0) + 1)
+      } else {
+        ungrouped++
+      }
+    }
+    return { map, ungrouped }
+  }, [nodes])
+
+  useEffect(() => {
+    if (
+      groupFilter !== 'ALL' &&
+      groupFilter !== '__ungrouped__' &&
+      !orderedGroupNames.includes(groupFilter)
+    ) {
+      setGroupFilter('ALL')
+    }
+  }, [groupFilter, orderedGroupNames])
+
+  useEffect(() => {
+    const existing = new Set(nodes.map((n) => n.id))
+    setSelectedNodeIds((prev) => prev.filter((id) => existing.has(id)))
+  }, [nodes])
+
   const filteredNodes = useMemo(() => {
+    let base = nodes
+    if (groupFilter === '__ungrouped__') {
+      base = base.filter((n) => !n.group_name)
+    } else if (groupFilter !== 'ALL') {
+      base = base.filter((n) => n.group_name === groupFilter)
+    }
     const q = query.trim().toLowerCase()
-    if (!q) return nodes
-    return nodes.filter(
+    if (!q) return base
+    return base.filter(
       (n) =>
         n.name.toLowerCase().includes(q) ||
         n.id.toLowerCase().includes(q) ||
         n.group_name.toLowerCase().includes(q) ||
         n.region.toLowerCase().includes(q),
     )
-  }, [nodes, query])
+  }, [nodes, groupFilter, query])
+
+  const nodePager = usePagination(filteredNodes, 10)
+  const probePager = usePagination(probes, 10)
+
+  const pageNodeIds = useMemo(() => nodePager.items.map((n) => n.id), [nodePager.items])
+  const allPageSelected =
+    pageNodeIds.length > 0 && pageNodeIds.every((id) => selectedNodeIds.includes(id))
+  const somePageSelected =
+    !allPageSelected && pageNodeIds.some((id) => selectedNodeIds.includes(id))
+
+  function toggleSelectNode(id: string, checked: boolean) {
+    setSelectedNodeIds((prev) =>
+      checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((x) => x !== id),
+    )
+  }
+
+  function toggleSelectPage(checked: boolean) {
+    if (checked) {
+      setSelectedNodeIds((prev) => Array.from(new Set([...prev, ...pageNodeIds])))
+    } else {
+      const pageSet = new Set(pageNodeIds)
+      setSelectedNodeIds((prev) => prev.filter((id) => !pageSet.has(id)))
+    }
+  }
+
+  async function handleBatchAssignGroup() {
+    if (selectedNodeIds.length === 0) return
+    const target = batchGroupTarget === '__none__' ? '' : batchGroupTarget
+    setBatchAssigning(true)
+    try {
+      await api.adminBatchAssignGroup(selectedNodeIds, target)
+      toast.success(
+        target
+          ? tf('已将 {0} 台节点移至分组「{1}」', selectedNodeIds.length, target)
+          : tf('已将 {0} 台节点移出分组', selectedNodeIds.length),
+      )
+      setSelectedNodeIds([])
+      await loadNodes()
+      onNodesChanged()
+    } catch (err) {
+      toast.danger(err instanceof Error ? err.message : t('操作失败'))
+    } finally {
+      setBatchAssigning(false)
+    }
+  }
 
   const onlineCount = useMemo(() => nodes.filter((n) => n.online).length, [nodes])
   const cleanAgentVer = (agentVersion || version).replace(/^v/, '')
@@ -659,6 +779,15 @@ export function AdminView({
                 )}
                 <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setGroupModalOpen(true)}
+                >
+                  <FolderKanban className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{t('分组管理')}</span>
+                </Button>
+                <Button
+                  type="button"
                   variant="ghost"
                   size="sm"
                   iconOnly
@@ -835,6 +964,77 @@ export function AdminView({
                 </div>
               )}
 
+              {/* Group Filter Strip & Batch Group Bar */}
+              {(orderedGroupNames.length > 0 || selectedNodeIds.length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  {orderedGroupNames.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0">
+                      <Chip
+                        selected={groupFilter === 'ALL'}
+                        onClick={() => setGroupFilter('ALL')}
+                      >
+                        {t('全部')} ({nodes.length})
+                      </Chip>
+                      {orderedGroupNames.map((g) => (
+                        <Chip
+                          key={g}
+                          selected={groupFilter === g}
+                          onClick={() => setGroupFilter(g)}
+                        >
+                          {g} ({groupCounts.map.get(g) ?? 0})
+                        </Chip>
+                      ))}
+                      {groupCounts.ungrouped > 0 && (
+                        <Chip
+                          selected={groupFilter === '__ungrouped__'}
+                          onClick={() => setGroupFilter('__ungrouped__')}
+                        >
+                          {t('未分组')} ({groupCounts.ungrouped})
+                        </Chip>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedNodeIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 ml-auto">
+                      <span className="text-xs ph-text-2 tabular">
+                        {tf('已选 {0} 台', selectedNodeIds.length)}
+                      </span>
+                      <div className="w-36">
+                        <Select
+                          size="sm"
+                          block
+                          value={batchGroupTarget}
+                          onChange={setBatchGroupTarget}
+                          options={[
+                            { value: '__none__', label: t('移出分组（未分组）') },
+                            ...orderedGroupNames.map((g) => ({ value: g, label: g })),
+                          ]}
+                          aria-label={t('目标分组')}
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        loading={batchAssigning}
+                        onClick={() => void handleBatchAssignGroup()}
+                      >
+                        {t('应用分组')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSelectedNodeIds([])}
+                      >
+                        {t('取消')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Nodes List Card (mobile cards + desktop table) */}
               <div className="ph-card overflow-hidden">
                 {loading ? (
@@ -862,7 +1062,7 @@ export function AdminView({
                   <>
                     {/* Mobile Node Cards */}
                     <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
-                      {filteredNodes.map((n) => (
+                      {nodePager.items.map((n) => (
                         <div key={n.id} className="p-4 space-y-3">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
@@ -1096,16 +1296,33 @@ export function AdminView({
                       <table className="w-full text-left text-sm ph-table">
                       <thead>
                         <tr className="text-xs">
-                          <th className="py-3 px-5">{t('节点')}</th>
+                          <th className="py-3 pl-4 pr-1 w-9">
+                            <Checkbox
+                              checked={allPageSelected}
+                              indeterminate={somePageSelected}
+                              onChange={toggleSelectPage}
+                              aria-label={t('全选当前页')}
+                            />
+                          </th>
+                          <th className="py-3 px-4">{t('节点')}</th>
                           <th className="py-3 px-4">{t('分组 / 地区')}</th>
                           <th className="py-3 px-4">{t('月流量配额')}</th>
                           <th className="py-3 px-5 text-right">{t('操作')}</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredNodes.map((n) => (
+                        {nodePager.items.map((n) => (
                           <tr key={n.id} className="ph-row-hover transition-colors">
-                            <td className="py-3.5 px-5">
+                            <td className="py-3.5 pl-4 pr-1 w-9 align-top">
+                              <div className="pt-0.5">
+                                <Checkbox
+                                  checked={selectedNodeIds.includes(n.id)}
+                                  onChange={(checked) => toggleSelectNode(n.id, checked)}
+                                  aria-label={n.name}
+                                />
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
                               <div className="flex items-center gap-2">
                                 <span
                                   className="w-2 h-2 rounded-full shrink-0"
@@ -1347,6 +1564,13 @@ export function AdminView({
                       </tbody>
                       </table>
                     </div>
+                    <TablePagination
+                      total={nodePager.total}
+                      page={nodePager.page}
+                      pageSize={nodePager.pageSize}
+                      onPageChange={nodePager.setPage}
+                      onPageSizeChange={nodePager.setPageSize}
+                    />
                   </>
                 )}
               </div>
@@ -1393,7 +1617,7 @@ export function AdminView({
                 <>
                   {/* Mobile Probe Cards */}
                   <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
-                    {probes.map((p) => (
+                    {probePager.items.map((p) => (
                       <div key={p.id} className="p-4 space-y-2.5">
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
@@ -1468,7 +1692,7 @@ export function AdminView({
                         </tr>
                       </thead>
                       <tbody>
-                        {probes.map((p) => (
+                        {probePager.items.map((p) => (
                           <tr key={p.id} className="ph-row-hover transition-colors">
                             <td className="py-3 px-5 font-medium ph-text">{p.name}</td>
                             <td className="py-3 px-4">
@@ -1535,11 +1759,18 @@ export function AdminView({
                       </tbody>
                     </table>
                   </div>
+                  <TablePagination
+                    total={probePager.total}
+                    page={probePager.page}
+                    pageSize={probePager.pageSize}
+                    onPageChange={probePager.setPage}
+                    onPageSizeChange={probePager.setPageSize}
+                  />
                 </>
               )}
             </div>
           ) : tab === 'alerts' ? (
-            <AlertsPanel onChanged={() => void loadNodes()} />
+            <AlertsPanel onChanged={() => void loadNodes()} onActiveCountChange={setAlertCount} />
           ) : tab === 'incidents' ? (
             <IncidentsPanel
               onChanged={() => void loadNodes()}
@@ -1574,12 +1805,25 @@ export function AdminView({
         open={formOpen}
         node={editingNode}
         probes={probes}
+        groups={orderedGroupNames}
         onClose={() => setFormOpen(false)}
         onRequestResetCycle={(n) => requestResetCycleUsage(n)}
         onSaved={(saved, isNew) => {
           setFormOpen(false)
           if (isNew) setInspectNode(saved)
           void loadNodes()
+          onNodesChanged()
+        }}
+      />
+
+      {/* Node Groups Manager Modal */}
+      <NodeGroupModal
+        open={groupModalOpen}
+        groups={nodeGroups}
+        nodes={nodes}
+        onClose={() => setGroupModalOpen(false)}
+        onChanged={async () => {
+          await loadNodes()
           onNodesChanged()
         }}
       />

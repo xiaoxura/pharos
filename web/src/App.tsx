@@ -34,6 +34,7 @@ import { ConfirmModal } from './components/Modal'
 import { NodeFormModal } from './components/NodeFormModal'
 import { RegionBadge } from './components/RegionBadge'
 import { SetupView } from './components/SetupView'
+import { TablePagination, usePagination } from './components/TablePagination'
 import { ThemeToggle } from './components/ThemeToggle'
 import { lazyWithReload } from './utils/lazyWithReload'
 
@@ -94,6 +95,7 @@ export function App() {
   const [boot, setBoot] = useState<BootstrapStatus | null>(null)
   const [bootError, setBootError] = useState('')
   const [nodes, setNodes] = useState<NodeOverview[]>([])
+  const [groupOrder, setGroupOrder] = useState<string[]>([])
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
   const [compareOpen, setCompareOpen] = useState(false)
@@ -177,6 +179,9 @@ export function App() {
     try {
       const res = await api.listNodes()
       setNodes(res.nodes ?? [])
+      if (Array.isArray(res.groups)) {
+        setGroupOrder(res.groups)
+      }
     } catch {
       // Handled by SSE retry
     }
@@ -314,17 +319,62 @@ export function App() {
     }
   }, [canWatchNodes, refreshNodes])
 
-  const groups = useMemo(() => {
-    const set = new Set<string>()
+  const { groups, groupCounts, ungroupedCount } = useMemo(() => {
+    const counts = new Map<string, number>()
+    let ungrouped = 0
     for (const n of nodes) {
-      if (n.group_name) set.add(n.group_name)
+      if (n.group_name) {
+        counts.set(n.group_name, (counts.get(n.group_name) ?? 0) + 1)
+      } else {
+        ungrouped++
+      }
     }
-    return Array.from(set)
-  }, [nodes])
+    const ordered: string[] = []
+    const seen = new Set<string>()
+    for (const g of groupOrder) {
+      if (counts.has(g) && !seen.has(g)) {
+        seen.add(g)
+        ordered.push(g)
+      }
+    }
+    for (const g of counts.keys()) {
+      if (!seen.has(g)) {
+        seen.add(g)
+        ordered.push(g)
+      }
+    }
+    return { groups: ordered, groupCounts: counts, ungroupedCount: ungrouped }
+  }, [nodes, groupOrder])
+
+  const allKnownGroups = useMemo(() => {
+    const seen = new Set<string>(groupOrder)
+    const out = [...groupOrder]
+    for (const g of groups) {
+      if (!seen.has(g)) {
+        seen.add(g)
+        out.push(g)
+      }
+    }
+    return out
+  }, [groupOrder, groups])
+
+  useEffect(() => {
+    if (
+      activeGroup !== 'ALL' &&
+      activeGroup !== '__ungrouped__' &&
+      !groups.includes(activeGroup)
+    ) {
+      setActiveGroup('ALL')
+    }
+  }, [activeGroup, groups])
 
   const filteredNodes = useMemo(() => {
     const base =
-      activeGroup === 'ALL' ? nodes : nodes.filter((n) => n.group_name === activeGroup)
+      activeGroup === 'ALL'
+        ? nodes
+        : activeGroup === '__ungrouped__'
+          ? nodes.filter((n) => !n.group_name)
+          : nodes.filter((n) => n.group_name === activeGroup)
     if (sortBy === 'default') return base
     const copy = [...base]
     copy.sort((a, b) => {
@@ -346,6 +396,10 @@ export function App() {
     })
     return copy
   }, [nodes, activeGroup, sortBy])
+
+  const dashboardPager = usePagination(filteredNodes, 12)
+  const showDashboardPagination =
+    filteredNodes.length > 12 || dashboardPager.pageSize !== 12 || dashboardPager.page > 1
 
   const summary = useMemo(() => {
     let online = 0
@@ -770,9 +824,17 @@ export function App() {
                       selected={activeGroup === g}
                       onClick={() => setActiveGroup(g)}
                     >
-                      {g}
+                      {g} ({groupCounts.get(g) ?? 0})
                     </Chip>
                   ))}
+                  {ungroupedCount > 0 && (
+                    <Chip
+                      selected={activeGroup === '__ungrouped__'}
+                      onClick={() => setActiveGroup('__ungrouped__')}
+                    >
+                      {t('未分组')} ({ungroupedCount})
+                    </Chip>
+                  )}
                 </div>
               )}
 
@@ -884,7 +946,7 @@ export function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredNodes.map((n) => {
+                      {dashboardPager.items.map((n) => {
                         const m = n.latest
                         const hi = n.host_info
                         return (
@@ -1046,10 +1108,21 @@ export function App() {
                     </tbody>
                   </table>
                 </div>
+                {showDashboardPagination && (
+                  <TablePagination
+                    total={dashboardPager.total}
+                    page={dashboardPager.page}
+                    pageSize={dashboardPager.pageSize}
+                    pageSizeOptions={[12, 24, 48]}
+                    onPageChange={dashboardPager.setPage}
+                    onPageSizeChange={dashboardPager.setPageSize}
+                  />
+                )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-                {filteredNodes.map((n) => {
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+                  {dashboardPager.items.map((n) => {
                   const m = n.latest
                   const hi = n.host_info
                   return (
@@ -1239,6 +1312,20 @@ export function App() {
                     </div>
                   )
                 })}
+                </div>
+                {showDashboardPagination && (
+                  <div className="ph-card">
+                    <TablePagination
+                      total={dashboardPager.total}
+                      page={dashboardPager.page}
+                      pageSize={dashboardPager.pageSize}
+                      pageSizeOptions={[12, 24, 48]}
+                      onPageChange={dashboardPager.setPage}
+                      onPageSizeChange={dashboardPager.setPageSize}
+                      borderTop={false}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1268,6 +1355,7 @@ export function App() {
       <NodeFormModal
         open={quickFormOpen}
         node={quickEditNode}
+        groups={allKnownGroups}
         onClose={() => setQuickFormOpen(false)}
         onRequestResetCycle={(n) => setResetConfirmNode(n)}
         onSaved={(saved, isNew) => {

@@ -300,19 +300,20 @@ func TestSyncAgentTargetsAndDelete(t *testing.T) {
 	srv.SetAgentAssetDirs(filepath.Join(dir, "agents"), dir)
 
 	var events []agentSyncEvent
-	synced, failed, err := srv.syncAgentTargetsFromBaseWithProgress(
+	synced, skipped, failed, err := srv.syncAgentTargetsFromBaseWithProgress(
 		context.Background(),
 		relSrv.Client(),
 		relSrv.URL,
 		"",
 		[]string{"pharos-agent-linux-amd64", "pharos-agent-windows-amd64.exe", "pharos-agent-darwin-arm64"},
+		false,
 		func(ev agentSyncEvent) { events = append(events, ev) },
 	)
 	if err != nil {
 		t.Fatalf("syncAgentTargetsFromBaseWithProgress: %v", err)
 	}
-	if len(synced) != 2 || len(failed) != 1 || failed[0].Name != "pharos-agent-darwin-arm64" {
-		t.Fatalf("unexpected sync result: synced=%v failed=%+v", synced, failed)
+	if len(synced) != 2 || len(skipped) != 0 || len(failed) != 1 || failed[0].Name != "pharos-agent-darwin-arm64" {
+		t.Fatalf("unexpected sync result: synced=%v skipped=%v failed=%+v", synced, skipped, failed)
 	}
 	seenTypes := map[string]int{}
 	for _, ev := range events {
@@ -322,6 +323,23 @@ func TestSyncAgentTargetsAndDelete(t *testing.T) {
 		if seenTypes[wantType] == 0 {
 			t.Fatalf("expected progress event %q, got counts %+v", wantType, seenTypes)
 		}
+	}
+
+	// Second batch sync with skipUnchanged=true should skip already-matching SHA-256 files without re-downloading.
+	synced2, skipped2, failed2, err := srv.syncAgentTargetsFromBaseWithProgress(
+		context.Background(),
+		relSrv.Client(),
+		relSrv.URL,
+		"",
+		[]string{"pharos-agent-linux-amd64", "pharos-agent-windows-amd64.exe"},
+		true,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	if len(synced2) != 0 || len(skipped2) != 2 || len(failed2) != 0 {
+		t.Fatalf("expected 2 skipped unchanged files, got synced=%v skipped=%v failed=%+v", synced2, skipped2, failed2)
 	}
 	if hosted := srv.listHostedAgents(); len(hosted) != 2 {
 		t.Fatalf("expected 2 hosted agents, got %d", len(hosted))

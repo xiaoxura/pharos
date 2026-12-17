@@ -226,6 +226,15 @@ type MetricDetail struct {
 	SMART          []SmartDetail     `json:"smart,omitempty"`
 }
 
+// NodeGroup represents an explicitly managed node group with display sort order.
+type NodeGroup struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	SortOrder int       `json:"sort_order"`
+	NodeCount int       `json:"node_count"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // Node represents a managed server registered in the controller.
 type Node struct {
 	ID           string       `json:"id"`

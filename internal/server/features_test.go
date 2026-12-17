@@ -428,3 +428,64 @@ func TestWebhookAdaptersDebounceAndTLSCertAlert(t *testing.T) {
 		t.Fatalf("expected CPU alert to fire on second consecutive breach tick")
 	}
 }
+
+func TestProbeLossAlertMinSamples(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "pharos.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_, _ = st.SetupAdmin(ctx, "admin", "password123", "Lab", "")
+	cfg, _ := st.GetSettings(ctx)
+	cfg.AlertProbeLoss = 50
+	if err := st.UpdateSettings(ctx, cfg); err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+
+	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	node, err := st.CreateNode(ctx, store.NodeUpsertInput{Name: "probe-node"})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	probe, err := st.CreateProbeTarget(ctx, "SH-CT", model.ProbeTypeICMP, "202.96.209.133", 60, true, 0, "")
+	if err != nil {
+		t.Fatalf("create probe: %v", err)
+	}
+
+	now := time.Now().Unix()
+	// 2 failed samples (< 3 minimum) should not trigger alert yet.
+	if err := st.InsertProbeResults(ctx, node.ID, []model.ProbeResult{
+		{TargetID: probe.ID, Timestamp: now - 120, LatencyMs: -1, Success: false},
+		{TargetID: probe.ID, Timestamp: now - 60, LatencyMs: -1, Success: false},
+	}); err != nil {
+		t.Fatalf("insert 2 probe results: %v", err)
+	}
+	srv.evaluateAlerts(ctx)
+	active, _ := st.ListActiveAlerts(ctx)
+	for _, a := range active {
+		if a.Kind == "probe:"+probe.ID {
+			t.Fatalf("expected probe loss alert to wait for at least 3 samples, got %+v", a)
+		}
+	}
+
+	// 3rd failed sample meets minimum sample threshold and fires alert.
+	if err := st.InsertProbeResults(ctx, node.ID, []model.ProbeResult{
+		{TargetID: probe.ID, Timestamp: now, LatencyMs: -1, Success: false},
+	}); err != nil {
+		t.Fatalf("insert 3rd probe result: %v", err)
+	}
+	srv.evaluateAlerts(ctx)
+	active, _ = st.ListActiveAlerts(ctx)
+	found := false
+	for _, a := range active {
+		if a.Kind == "probe:"+probe.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected probe loss alert to fire once 3 samples reach threshold, active=%+v", active)
+	}
+}

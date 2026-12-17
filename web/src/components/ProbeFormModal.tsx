@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Check } from 'lucide-react'
-import { Alert, Badge, Button, Chip, Input, Segmented, Switch, toast } from 'oink-ui'
+import { Alert, Badge, Button, Input, Segmented, Switch, toast } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
 import type { AdminNode, ProbeTarget, ProbeType } from '../types'
@@ -13,14 +13,6 @@ interface Props {
   onClose: () => void
   onSaved: () => void
 }
-
-const PRESETS: { label: string; name: string; type: ProbeType; target: string }[] = [
-  { label: 'Cloudflare', name: 'Cloudflare', type: 'tcp', target: '1.1.1.1:443' },
-  { label: 'Google DNS', name: 'Google', type: 'tcp', target: '8.8.8.8:443' },
-  { label: 'Google DNS 解析', name: 'DNS Google', type: 'dns', target: 'www.google.com@8.8.8.8' },
-  { label: 'TLS 证书', name: 'TLS', type: 'tls', target: 'www.cloudflare.com:443' },
-  { label: 'ICMP Ping', name: 'Ping', type: 'icmp', target: '1.1.1.1' },
-]
 
 export function ProbeFormModal({ open, probe, nodes, onClose, onSaved }: Props) {
   const { t, tf } = useI18n()
@@ -133,27 +125,6 @@ export function ProbeFormModal({ open, probe, nodes, onClose, onSaved }: Props) 
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {!probe && (
-          <div className="space-y-1.5">
-            <div className="text-[11px] ph-text-3">{t('常用测速目标预设')}</div>
-            <div className="flex flex-wrap gap-1.5">
-              {PRESETS.map((p) => (
-                <Chip
-                  key={p.label}
-                  selected={target === p.target && type === p.type}
-                  onClick={() => {
-                    setName(p.name)
-                    setType(p.type)
-                    setTarget(p.target)
-                  }}
-                >
-                  {p.label}
-                </Chip>
-              ))}
-            </div>
-          </div>
-        )}
-
         <div>
           <label className="block text-xs ph-text-2 mb-1.5">{t('显示名称')} *</label>
           <Input

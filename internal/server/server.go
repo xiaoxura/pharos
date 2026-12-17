@@ -205,10 +205,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/nodes", s.requireAdmin(s.handleAdminListNodes))
 	s.mux.HandleFunc("POST /api/admin/nodes", s.requireAdmin(s.handleAdminCreateNode))
 	s.mux.HandleFunc("PUT /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminUpdateNode))
+	s.mux.HandleFunc("POST /api/admin/nodes/batch-group", s.requireAdmin(s.handleAdminBatchAssignGroup))
 	s.mux.HandleFunc("POST /api/admin/nodes/update-all", s.requireAdmin(s.handleAdminTriggerUpdateAll))
 	s.mux.HandleFunc("POST /api/admin/nodes/{id}/update", s.requireAdmin(s.handleAdminTriggerNodeUpdate))
 	s.mux.HandleFunc("POST /api/admin/nodes/{id}/rotate-token", s.requireAdmin(s.handleAdminRotateToken))
 	s.mux.HandleFunc("DELETE /api/admin/nodes/{id}", s.requireAdmin(s.handleAdminDeleteNode))
+	s.mux.HandleFunc("GET /api/admin/node-groups", s.requireAdmin(s.handleAdminListNodeGroups))
+	s.mux.HandleFunc("POST /api/admin/node-groups", s.requireAdmin(s.handleAdminCreateNodeGroup))
+	s.mux.HandleFunc("PUT /api/admin/node-groups/{id}", s.requireAdmin(s.handleAdminUpdateNodeGroup))
+	s.mux.HandleFunc("DELETE /api/admin/node-groups/{id}", s.requireAdmin(s.handleAdminDeleteNodeGroup))
 	s.mux.HandleFunc("GET /api/admin/probes", s.requireAdmin(s.handleAdminListProbes))
 	s.mux.HandleFunc("POST /api/admin/probes", s.requireAdmin(s.handleAdminCreateProbe))
 	s.mux.HandleFunc("PUT /api/admin/probes/{id}", s.requireAdmin(s.handleAdminUpdateProbe))
@@ -565,7 +570,8 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load nodes")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+	groups, _ := s.store.ListOrderedGroupNames(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "groups": groups})
 }
 
 func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {

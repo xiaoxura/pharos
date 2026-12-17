@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Check, Sparkles } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { Alert, Badge, Button, Input, Segmented, toast } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
@@ -10,28 +10,29 @@ interface PresetItem {
   key: string
   group: 'cn_isp' | 'cn_pub' | 'global'
   name: string
-  host: string
-  tcpPort?: number
-  fixedType?: ProbeType
+  type: ProbeType
+  target: string
   tag: string
 }
 
 const PRESET_ITEMS: PresetItem[] = [
-  // 国内三网（官方省网 DNS，长期稳定）
-  { key: 'ct-gd', group: 'cn_isp', name: '广东电信', host: '202.96.128.86', tcpPort: 53, tag: '电信' },
-  { key: 'ct-sh', group: 'cn_isp', name: '上海电信', host: '202.96.209.133', tcpPort: 53, tag: '电信' },
-  { key: 'cu-bj', group: 'cn_isp', name: '北京联通', host: '123.125.81.6', tcpPort: 53, tag: '联通' },
-  { key: 'cu-gd', group: 'cn_isp', name: '广东联通', host: '221.5.88.88', tcpPort: 53, tag: '联通' },
-  { key: 'cm-bj', group: 'cn_isp', name: '北京移动', host: '221.179.155.161', tcpPort: 53, tag: '移动' },
-  { key: 'cm-gd', group: 'cn_isp', name: '广东移动', host: '211.136.192.6', tcpPort: 53, tag: '移动' },
-  // 国内公共
-  { key: 'ali-dns', group: 'cn_pub', name: '阿里 DNS', host: '223.5.5.5', tcpPort: 53, tag: '国内公共' },
-  { key: 'tx-dns', group: 'cn_pub', name: '腾讯 DNSPod', host: '119.29.29.29', tcpPort: 53, tag: '国内公共' },
+  // 国内三网（官方省网 DNS，使用 ICMP Ping，避免跨网/IDC 对 TCP 53 丢包）
+  { key: 'ct-gd', group: 'cn_isp', name: '广东电信', type: 'icmp', target: '202.96.128.86', tag: '电信' },
+  { key: 'ct-sh', group: 'cn_isp', name: '上海电信', type: 'icmp', target: '202.96.209.133', tag: '电信' },
+  { key: 'cu-bj', group: 'cn_isp', name: '北京联通', type: 'icmp', target: '123.125.81.6', tag: '联通' },
+  { key: 'cu-gd', group: 'cn_isp', name: '广东联通', type: 'icmp', target: '221.5.88.88', tag: '联通' },
+  { key: 'cm-bj', group: 'cn_isp', name: '北京移动', type: 'icmp', target: '221.179.155.161', tag: '移动' },
+  { key: 'cm-gd', group: 'cn_isp', name: '广东移动', type: 'icmp', target: '211.136.192.6', tag: '移动' },
+  // 国内公共（TCP 走官方 DoH 443 端口，ICMP 走传统公共 DNS IP）
+  { key: 'ali-tcp', group: 'cn_pub', name: '阿里 DNS', type: 'tcp', target: '223.5.5.5:443', tag: '国内公共' },
+  { key: 'tx-tcp', group: 'cn_pub', name: '腾讯 DNSPod', type: 'tcp', target: 'doh.pub:443', tag: '国内公共' },
+  { key: 'ali-icmp', group: 'cn_pub', name: '阿里 DNS Ping', type: 'icmp', target: '223.5.5.5', tag: '国内公共' },
+  { key: 'tx-icmp', group: 'cn_pub', name: '腾讯 DNSPod Ping', type: 'icmp', target: '119.29.29.29', tag: '国内公共' },
   // 海外常用
-  { key: 'cf-tcp', group: 'global', name: 'Cloudflare', host: '1.1.1.1', tcpPort: 443, fixedType: 'tcp', tag: '海外' },
-  { key: 'gg-tcp', group: 'global', name: 'Google DNS', host: '8.8.8.8', tcpPort: 443, fixedType: 'tcp', tag: '海外' },
-  { key: 'gh-tcp', group: 'global', name: 'GitHub', host: 'github.com', tcpPort: 443, fixedType: 'tcp', tag: '海外' },
-  { key: 'cf-icmp', group: 'global', name: 'Cloudflare Ping', host: '1.1.1.1', fixedType: 'icmp', tag: '海外' },
+  { key: 'cf-tcp', group: 'global', name: 'Cloudflare', type: 'tcp', target: '1.1.1.1:443', tag: '海外' },
+  { key: 'gg-tcp', group: 'global', name: 'Google DNS', type: 'tcp', target: '8.8.8.8:443', tag: '海外' },
+  { key: 'gh-tcp', group: 'global', name: 'GitHub', type: 'tcp', target: 'github.com:443', tag: '海外' },
+  { key: 'cf-icmp', group: 'global', name: 'Cloudflare Ping', type: 'icmp', target: '1.1.1.1', tag: '海外' },
 ]
 
 interface Props {
@@ -42,17 +43,8 @@ interface Props {
   onImported: () => void
 }
 
-function resolvePreset(item: PresetItem, cnProto: 'tcp' | 'icmp'): { type: ProbeType; target: string } {
-  const type: ProbeType = item.fixedType ?? cnProto
-  if (type === 'tcp') {
-    return { type: 'tcp', target: `${item.host}:${item.tcpPort ?? 53}` }
-  }
-  return { type, target: item.host }
-}
-
 export function ProbePresetModal({ open, nodes, existingProbes, onClose, onImported }: Props) {
   const { t, tf } = useI18n()
-  const [cnProto, setCnProto] = useState<'tcp' | 'icmp'>('tcp')
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
   const [intervalSec, setIntervalSec] = useState('60')
   const [allNodes, setAllNodes] = useState(true)
@@ -70,27 +62,22 @@ export function ProbePresetModal({ open, nodes, existingProbes, onClose, onImpor
 
   const resolvedItems = useMemo(
     () =>
-      PRESET_ITEMS.map((item) => {
-        const resolved = resolvePreset(item, cnProto)
-        const exists = existingSet.has(`${resolved.type}:${resolved.target.toLowerCase()}`)
-        return { ...item, ...resolved, exists }
-      }),
-    [cnProto, existingSet],
+      PRESET_ITEMS.map((item) => ({
+        ...item,
+        exists: existingSet.has(`${item.type}:${item.target.toLowerCase()}`),
+      })),
+    [existingSet],
   )
 
   useEffect(() => {
     if (!open) return
-    setCnProto('tcp')
     setIntervalSec('60')
     setAllNodes(true)
     setSelectedNodeIds(nodes.map((n) => n.id))
     setError('')
     // Pre-select domestic 3-carrier items that do not exist yet
     const defaults = PRESET_ITEMS.filter((it) => it.group === 'cn_isp')
-      .filter((it) => {
-        const r = resolvePreset(it, 'tcp')
-        return !existingSet.has(`${r.type}:${r.target.toLowerCase()}`)
-      })
+      .filter((it) => !existingSet.has(`${it.type}:${it.target.toLowerCase()}`))
       .map((it) => it.key)
     setSelectedKeys(defaults)
   }, [open, nodes, existingSet])
@@ -156,11 +143,12 @@ export function ProbePresetModal({ open, nodes, existingProbes, onClose, onImpor
     {
       id: 'cn_isp',
       title: t('国内三网（电信 / 联通 / 移动）'),
-      subtitle: t('官方省网 DNS 节点，适合海外机回程延迟监测；导入后可随时改目标或删除'),
+      subtitle: t('官方省网 DNS 节点，采用 ICMP Ping 避免省网屏蔽公网 TCP 53；导入后可随时改目标或删除'),
     },
     {
       id: 'cn_pub',
       title: t('国内公共节点'),
+      subtitle: t('TCP 走官方 DoH 443 端口，ICMP 走公共 DNS IP'),
     },
     {
       id: 'global',
@@ -177,23 +165,7 @@ export function ProbePresetModal({ open, nodes, existingProbes, onClose, onImpor
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b ph-border">
-          <div className="inline-flex items-center gap-1.5 text-xs ph-text-2">
-            <Sparkles className="w-3.5 h-3.5 ph-text-3" />
-            <span>{t('国内预设协议')}</span>
-          </div>
-          <Segmented
-            size="sm"
-            value={cnProto}
-            onChange={(v) => setCnProto(v as 'tcp' | 'icmp')}
-            options={[
-              { value: 'tcp', label: t('TCPing（推荐）') },
-              { value: 'icmp', label: 'ICMP Ping' },
-            ]}
-          />
-        </div>
-
-        <div className="space-y-4 max-h-[42vh] overflow-y-auto pr-0.5">
+        <div className="space-y-4 max-h-[46vh] overflow-y-auto pr-0.5">
           {groups.map((g) => {
             const items = resolvedItems.filter((it) => it.group === g.id)
             const selectable = items.filter((it) => !it.exists)

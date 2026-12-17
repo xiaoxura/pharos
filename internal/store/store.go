@@ -247,6 +247,13 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS node_groups (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL UNIQUE,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS nodes (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -416,7 +423,10 @@ CREATE TABLE IF NOT EXISTS availability (
 	if err := s.ensureMetricColumns(); err != nil {
 		return err
 	}
-	return s.ensureProbeColumns()
+	if err := s.ensureProbeColumns(); err != nil {
+		return err
+	}
+	return s.seedNodeGroups()
 }
 
 func (s *Store) ensureMetricColumns() error {
@@ -1215,6 +1225,9 @@ INSERT INTO nodes (
 	if err != nil {
 		return model.Node{}, err
 	}
+	if gn := strings.TrimSpace(in.GroupName); gn != "" {
+		_ = s.ensureNodeGroupExec(ctx, s.db, gn, ts)
+	}
 	return s.getNodeLocked(ctx, id, true)
 }
 
@@ -1330,6 +1343,9 @@ WHERE id = ?`,
 	affected, _ := res.RowsAffected()
 	if affected == 0 {
 		return model.Node{}, ErrNotFound
+	}
+	if gn := strings.TrimSpace(in.GroupName); gn != "" {
+		_ = s.ensureNodeGroupExec(ctx, tx, gn, now.Unix())
 	}
 	if err := tx.Commit(); err != nil {
 		return model.Node{}, err

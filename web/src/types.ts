@@ -182,6 +182,14 @@ export interface MetricDetail {
   smart?: SmartDetail[]
 }
 
+export interface NodeGroup {
+  id: string
+  name: string
+  sort_order: number
+  node_count: number
+  created_at: string
+}
+
 export interface NodeOverview {
   id: string
   name: string
@@ -418,6 +426,7 @@ export interface AgentSyncFailure {
 export interface AgentSyncResult {
   ok: boolean
   synced: string[]
+  skipped?: string[]
   failed: AgentSyncFailure[]
   hosted_agents: HostedAgentInfo[]
 }
@@ -440,9 +449,11 @@ export interface AgentSyncProgressEvent {
   total_bytes?: number
   percent?: number
   ok?: boolean
+  skipped?: boolean
   error?: string
   targets?: string[]
   synced?: string[]
+  skipped_list?: string[]
   failed?: AgentSyncFailure[]
   hosted_agents?: HostedAgentInfo[]
 }

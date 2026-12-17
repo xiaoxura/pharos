@@ -109,7 +109,7 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 		}
 		list := evaluateNodeConditions(cfg, n)
 		for _, st := range probeStats {
-			if st.NodeID != n.ID || st.Total < 2 {
+			if st.NodeID != n.ID || st.Total < 3 {
 				continue
 			}
 			loss := float64(st.Fail) / float64(st.Total) * 100

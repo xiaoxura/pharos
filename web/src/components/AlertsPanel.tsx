@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Bell, RefreshCw, Send, Trash2 } from 'lucide-react'
-import { Alert, Badge, Button, EmptyState, Group, Input, Row, Select, Switch, toast } from 'oink-ui'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Bell, CheckCircle2, RefreshCw, Send, Trash2 } from 'lucide-react'
+import { Alert, Badge, Button, EmptyState, Group, Input, Row, Select, Switch, Tabs, toast } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
 import type { AlertEvent, AlertSettings, WebhookKind } from '../types'
+import { TablePagination, usePagination } from './TablePagination'
 
 const DEFAULT_SETTINGS: AlertSettings = {
   alert_enabled: true,
@@ -38,8 +39,17 @@ function fmtTime(ts?: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
+type AlertSubTab = 'active' | 'history' | 'rules'
+
+export function AlertsPanel({
+  onChanged,
+  onActiveCountChange,
+}: {
+  onChanged?: () => void
+  onActiveCountChange?: (count: number) => void
+} = {}) {
   const { t, tf } = useI18n()
+  const [subTab, setSubTab] = useState<AlertSubTab>('active')
   const [active, setActive] = useState<AlertEvent[]>([])
   const [history, setHistory] = useState<AlertEvent[]>([])
   const [settings, setSettings] = useState<AlertSettings>(DEFAULT_SETTINGS)
@@ -47,14 +57,20 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState('')
+  const onActiveCountChangeRef = useRef(onActiveCountChange)
+  onActiveCountChangeRef.current = onActiveCountChange
+  const activePager = usePagination(active, 10)
+  const historyPager = usePagination(history, 10)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
       const [cfg, list] = await Promise.all([api.adminGetAlertSettings(), api.adminListAlerts(200)])
+      const activeList = list.active ?? []
       setSettings({ ...DEFAULT_SETTINGS, ...cfg })
-      setActive(list.active ?? [])
+      setActive(activeList)
       setHistory(list.alerts ?? [])
+      onActiveCountChangeRef.current?.(activeList.length)
       setError('')
     } catch (err) {
       setError(err instanceof Error ? err.message : t('操作失败'))
@@ -133,61 +149,116 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
 
   return (
     <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs
+          className="ph-tabs-header-only"
+          label={t('告警分组')}
+          value={subTab}
+          onChange={(v) => setSubTab(v as AlertSubTab)}
+          items={[
+            {
+              value: 'active',
+              label: active.length > 0 ? tf('告警中 ({0})', active.length) : t('告警中'),
+              content: null,
+            },
+            {
+              value: 'history',
+              label: history.length > 0 ? tf('告警历史 ({0})', history.length) : t('告警历史'),
+              content: null,
+            },
+            { value: 'rules', label: t('规则与通知'), content: null },
+          ]}
+        />
+        <div className="flex items-center gap-2">
+          {subTab === 'history' && history.some((h) => h.status === 'resolved') && (
+            <Button type="button" variant="ghost" size="sm" onClick={() => void handleClearResolved()}>
+              <Trash2 className="w-3.5 h-3.5" />
+              {t('清空已恢复记录')}
+            </Button>
+          )}
+          {subTab !== 'rules' && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={() => void load()}
+              title={t('刷新')}
+              aria-label={t('刷新')}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </Button>
+          )}
+        </div>
+      </div>
+
       {error && (
         <Alert tone="danger" closable onClose={() => setError('')}>
           {error}
         </Alert>
       )}
 
-      {/* Active alerts pinned to top when firing */}
-      {active.length > 0 && (
-        <div className="space-y-2">
-          <div className="px-1 flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--ok-danger-text)] inline-flex items-center gap-1.5">
-              <Bell className="w-3.5 h-3.5" />
-              {tf('告警中 ({0})', active.length)}
-            </span>
-            <Button type="button" variant="ghost" size="sm" iconOnly onClick={() => void load()} aria-label={t('刷新')}>
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </Button>
-          </div>
-          <div className="space-y-2">
-            {active.map((a) => (
-              <div
-                key={a.id}
-                className="ph-card p-3.5 sm:p-4 flex items-start justify-between gap-3 border-l-2"
-                style={{
-                  borderLeftColor: a.severity === 'critical' ? 'var(--ok-danger)' : 'var(--ok-warning)',
-                }}
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone={a.severity === 'critical' ? 'danger' : 'warning'} dot>
-                      {a.severity === 'critical' ? t('严重') : t('警告')}
-                    </Badge>
-                    <span className="text-sm font-medium ph-text break-words">{a.title}</span>
+      {subTab === 'active' && (
+        <div className="space-y-3">
+          {loading && active.length === 0 ? (
+            <div className="ph-card py-12 text-center text-xs ph-text-3">{t('加载中...')}</div>
+          ) : active.length === 0 ? (
+            <div className="ph-card py-10">
+              <EmptyState
+                size="sm"
+                icon={<CheckCircle2 className="w-5 h-5 text-[var(--ok-success)]" />}
+                title={t('当前无活跃告警')}
+                description={t('所有节点与拨测任务运行正常，触发告警后会在此实时展示')}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="space-y-2">
+                {activePager.items.map((a) => (
+                  <div
+                    key={a.id}
+                    className="ph-card p-3.5 sm:p-4 flex items-start justify-between gap-3 border-l-2"
+                    style={{
+                      borderLeftColor: a.severity === 'critical' ? 'var(--ok-danger)' : 'var(--ok-warning)',
+                    }}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={a.severity === 'critical' ? 'danger' : 'warning'} dot>
+                          {a.severity === 'critical' ? t('严重') : t('警告')}
+                        </Badge>
+                        <span className="text-sm font-medium ph-text break-words">{a.title}</span>
+                      </div>
+                      <div className="text-xs ph-text-2 break-words">{a.message}</div>
+                      <div className="text-[11px] ph-text-3 tabular">{t('触发时间')} {fmtTime(a.started_at)}</div>
+                    </div>
+                    <Button type="button" variant="ghost" size="sm" iconOnly onClick={() => void handleDelete(a.id)} title={t('删除')} aria-label={t('删除')}>
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
                   </div>
-                  <div className="text-xs ph-text-2 break-words">{a.message}</div>
-                  <div className="text-[11px] ph-text-3 tabular">{t('触发时间')} {fmtTime(a.started_at)}</div>
-                </div>
-                <Button type="button" variant="ghost" size="sm" iconOnly onClick={() => void handleDelete(a.id)} title={t('删除')} aria-label={t('删除')}>
-                  <Trash2 className="w-3.5 h-3.5" />
-                </Button>
+                ))}
               </div>
-            ))}
-          </div>
+              <div className="ph-card">
+                <TablePagination
+                  total={activePager.total}
+                  page={activePager.page}
+                  pageSize={activePager.pageSize}
+                  pageSizeOptions={[10, 20, 50]}
+                  onPageChange={activePager.setPage}
+                  onPageSizeChange={activePager.setPageSize}
+                  borderTop={false}
+                />
+              </div>
+            </>
+          )}
         </div>
       )}
 
+      {subTab === 'rules' && (
       <form onSubmit={handleSave} className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <div className="px-1 flex items-center justify-between gap-2">
             <span className="text-xs ph-text-3">{t('告警开关')}</span>
-            {active.length === 0 && (
-              <Button type="button" variant="ghost" size="sm" iconOnly onClick={() => void load()} aria-label={t('刷新')}>
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </Button>
-            )}
           </div>
           <Group>
             <Row
@@ -397,17 +468,10 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
           </Button>
         </div>
       </form>
+      )}
 
+      {subTab === 'history' && (
       <div className="space-y-2">
-        <div className="px-1 flex items-center justify-between gap-2">
-          <span className="text-xs ph-text-3">{t('告警历史')}</span>
-          {history.some((h) => h.status === 'resolved') && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => void handleClearResolved()}>
-              <Trash2 className="w-3.5 h-3.5" />
-              {t('清空已恢复记录')}
-            </Button>
-          )}
-        </div>
         <div className="ph-card overflow-hidden">
           {history.length === 0 ? (
             <div className="py-8">
@@ -417,7 +481,7 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
             <>
               {/* Mobile Alert History Cards */}
               <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
-                {history.map((a) => (
+                {historyPager.items.map((a) => (
                   <div key={a.id} className="p-3.5 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
@@ -458,7 +522,7 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
                     </tr>
                   </thead>
                   <tbody>
-                    {history.map((a) => (
+                    {historyPager.items.map((a) => (
                       <tr key={a.id} className="ph-row-hover">
                         <td className="py-2.5 px-4">
                           <Badge tone={a.severity === 'critical' ? 'danger' : 'warning'}>
@@ -486,10 +550,18 @@ export function AlertsPanel({ onChanged }: { onChanged?: () => void } = {}) {
                   </tbody>
                 </table>
               </div>
+              <TablePagination
+                total={historyPager.total}
+                page={historyPager.page}
+                pageSize={historyPager.pageSize}
+                onPageChange={historyPager.setPage}
+                onPageSizeChange={historyPager.setPageSize}
+              />
             </>
           )}
         </div>
       </div>
+      )}
     </div>
   )
 }

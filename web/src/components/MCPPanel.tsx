@@ -19,6 +19,7 @@ import { useI18n } from '../i18n'
 import type { MCPScope, MCPToken, MCPTokenCreated } from '../types'
 import { resolveEndpoint } from '../utils/url'
 import { Modal } from './Modal'
+import { TablePagination, usePagination } from './TablePagination'
 
 function formatDateTime(iso: string | undefined, unusedLabel: string): string {
   if (!iso) return unusedLabel
@@ -75,6 +76,7 @@ export function MCPPanel({
   const [toggling, setToggling] = useState(false)
   const { origin, fromConfig } = resolveEndpoint(publicUrl)
   const endpoint = `${origin}/mcp`
+  const tokenPager = usePagination(tokens, 10)
 
   function copy(text: string, label: string) {
     void navigator.clipboard.writeText(text)
@@ -171,7 +173,7 @@ export function MCPPanel({
             <>
               {/* Mobile Token Cards */}
               <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
-                {tokens.map((tok) => (
+                {tokenPager.items.map((tok) => (
                   <div key={tok.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
@@ -223,7 +225,7 @@ export function MCPPanel({
                     </tr>
                   </thead>
                   <tbody className="text-xs">
-                    {tokens.map((tok) => (
+                    {tokenPager.items.map((tok) => (
                       <tr key={tok.id} className="ph-row-hover transition-colors">
                         <td className="py-3 px-5 font-medium ph-text">{tok.name}</td>
                         <td className="py-3 px-4">
@@ -260,6 +262,13 @@ export function MCPPanel({
                   </tbody>
                 </table>
               </div>
+              <TablePagination
+                total={tokenPager.total}
+                page={tokenPager.page}
+                pageSize={tokenPager.pageSize}
+                onPageChange={tokenPager.setPage}
+                onPageSizeChange={tokenPager.setPageSize}
+              />
             </>
           )}
         </div>

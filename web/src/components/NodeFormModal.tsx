@@ -53,15 +53,17 @@ interface Props {
   open: boolean
   node: AdminNode | null
   probes?: ProbeTarget[]
+  groups?: string[]
   onClose: () => void
   onSaved: (node: AdminNode, isNew: boolean) => void
   onRequestResetCycle?: (node: AdminNode) => void
 }
 
-export function NodeFormModal({ open, node, probes, onClose, onSaved, onRequestResetCycle }: Props) {
+export function NodeFormModal({ open, node, probes, groups = [], onClose, onSaved, onRequestResetCycle }: Props) {
   const { t, tf } = useI18n()
   const [name, setName] = useState('')
   const [groupName, setGroupName] = useState('')
+  const [customGroupMode, setCustomGroupMode] = useState(false)
   const [region, setRegion] = useState('__auto__')
   const [tags, setTags] = useState('')
   const [note, setNote] = useState('')
@@ -134,6 +136,7 @@ export function NodeFormModal({ open, node, probes, onClose, onSaved, onRequestR
       const split = splitQuotaBytes(node.traffic?.limit_bytes ?? 0)
       setName(node.name)
       setGroupName(node.group_name)
+      setCustomGroupMode(false)
       setRegion(node.region ? normalizeRegionCode(node.region) : '__auto__')
       setTags(node.tags ?? '')
       setNote(node.note)
@@ -184,6 +187,7 @@ export function NodeFormModal({ open, node, probes, onClose, onSaved, onRequestR
     } else {
       setName('')
       setGroupName('')
+      setCustomGroupMode(false)
       setRegion('__auto__')
       setTags('')
       setNote('')
@@ -373,7 +377,55 @@ export function NodeFormModal({ open, node, probes, onClose, onSaved, onRequestR
             </div>
             <div className="sm:col-span-3">
               <label className="block text-xs ph-text-2 mb-1.5">{t('分组')}</label>
-              <Input size="sm" placeholder={t('如 线路机')} value={groupName} onChange={setGroupName} />
+              {groups.length > 0 && !customGroupMode ? (
+                <Select
+                  size="sm"
+                  block
+                  value={groupName ? groupName : '__none__'}
+                  onChange={(v) => {
+                    if (v === '__none__') {
+                      setGroupName('')
+                    } else if (v === '__custom__') {
+                      setCustomGroupMode(true)
+                      setGroupName('')
+                    } else {
+                      setGroupName(v)
+                    }
+                  }}
+                  options={[
+                    { value: '__none__', label: t('未分组') },
+                    ...Array.from(new Set(groupName ? [groupName, ...groups] : groups)).map((g) => ({
+                      value: g,
+                      label: g,
+                    })),
+                    { value: '__custom__', label: t('+ 新建分组...') },
+                  ]}
+                />
+              ) : (
+                <div className="space-y-1">
+                  <Input
+                    size="sm"
+                    placeholder={t('如 线路机')}
+                    value={groupName}
+                    onChange={setGroupName}
+                    autoFocus={customGroupMode}
+                  />
+                  {groups.length > 0 && customGroupMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomGroupMode(false)
+                        if (groupName && !groups.includes(groupName)) {
+                          setGroupName('')
+                        }
+                      }}
+                      className="text-[11px] text-[var(--ok-accent-deep)] hover:underline cursor-pointer"
+                    >
+                      {t('从已有分组选择')}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             <div className="sm:col-span-5">
               <label className="block text-xs ph-text-2 mb-1.5">{t('国家 / 地区')}</label>

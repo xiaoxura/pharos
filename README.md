@@ -33,9 +33,9 @@ flowchart LR
   - 记录节点续费周期、价格、多币种（CNY/USD/EUR/HKD/JPY）与到期日期；公网 IP、账单、备注等隐私字段对未登录访客自动脱敏。
 - **内置 MCP Server（AI Agent 运维）**
   - 原生提供 Streamable HTTP 端点（`POST /mcp`）与零依赖本地 stdio 桥接命令（`pharos mcp`），支持 `read`（只读巡检）与 `admin`（完整管理）分级 Token。
-- **一键 `systemd` 安装与无缝自动更新**
-  - 主控内置 `/install-agent.sh` 与 `/downloads/pharos-agent-linux-{arch}`，优先从主控 `pharos-data/agents/` 分发，缺失时回退 GitHub Releases。
-  - Agent 支持可选的每 6 小时自动更新（安装时交互式询问，或通过 `--auto-update` / `--no-auto-update` 指定），升级前校验 SHA-256 与 ELF 头并原子热替换。
+- **一键 `systemd` 安装与多源无缝更新**
+  - 主控与 Agent 版本号独立维护，仅更新主控或前端时不触发节点误报；主控内置 `/install-agent.sh` 与 `/downloads/pharos-agent-linux-{arch}`，支持后台一键拉取（带实时字节进度条）或上传托管各平台二进制。
+  - 安装脚本内置多条可用 GitHub 镜像自动回退；Agent 支持按节点配置更新源（`auto` / `controller` / `github`），海外节点直连 GitHub、国内节点走主控，且支持每 6 小时自动更新、后台按源推送与服务器命令行 `pharos update` / `pharos-agent update` 手动更新（升级前校验 SHA-256 与 ELF 头并原子热替换）。
 - **告警与通知**
   - 全局阈值告警：节点离线、CPU / 内存 / 磁盘 / 温度超限（支持连续触发防抖避免毛刺误报）、周期流量超限、账单临期/到期、近 10 分钟拨测丢包率超限、TLS 证书临期；恢复时自动标记并推送恢复通知。
   - 通知渠道极简：Webhook 支持自动适配通用 JSON / 飞书 / 钉钉 / 企业微信 / Bark / Discord 格式，另支持 Telegram Bot（Token + Chat ID），留空则只记录告警；后台支持未保存直接发送测试通知。
@@ -119,10 +119,12 @@ curl -fsSL http://<主控地址>:28080/install-agent.sh | sudo bash -s -- \
 
 - `--tls`：主控启用 HTTPS 时开启（使用 `wss://` 连接）。
 - `--interval 2`：指标上报间隔（秒，范围 1–300）。
+- `--source auto|controller|github`：指定下载源并写入 `config.yml` 的 `agent.update_source`（海外节点推荐 `github`，国内节点推荐 `controller` 或 `auto`）。
+- `--mirror https://<代理前缀>|auto|none`：GitHub 回退下载加速镜像前缀（默认 `auto` 自动回退内置镜像；自定义地址也会写入 `agent.update_mirror`）。
 - `--auto-update` / `--no-auto-update`：显式开启或关闭 Agent 自动更新（省略时若在交互式终端中会提示选择，非交互环境默认关闭）。
 - `--uninstall`：停止并卸载 `pharos-agent` 服务与 `/opt/pharos-agent` 目录。
 
-> **自托管跨架构分发**：若希望被监控节点直接从主控下载而不依赖 GitHub 网络，运行 `make build-agents` 并将 `bin/pharos-agent-linux-*` 复制到主控的 `pharos-data/agents/` 目录即可。
+> **自托管跨架构分发**：若希望国内节点直接从主控下载而不依赖 GitHub，可在后台「系统设置 → 存储维护」中一键拉取（支持配置镜像前缀并显示实时进度条）或手动上传各平台二进制到 `pharos-data/agents/`。
 
 ### 3. 手动运行 Agent
 
@@ -135,6 +137,28 @@ curl -fsSL http://<主控地址>:28080/install-agent.sh | sudo bash -s -- \
 # 或使用主控二进制内置子命令
 ./bin/pharos agent --config /path/to/agent.yml
 ```
+
+### 4. 命令行手动更新（主控 / 节点）
+
+通过一键安装脚本部署后会自动创建 `/usr/local/bin/pharos`（主控）与 `/usr/local/bin/pharos-agent`（节点）软链接，可直接在服务器上手动触发更新（带终端进度条、SHA-256 与 ELF 校验，替换后自动重启对应 `systemd` 服务）：
+
+```bash
+# 1) 更新主控端（默认 --mirror auto，直连失败自动回退内置 GitHub 镜像）
+sudo pharos update
+sudo pharos update --mirror https://gh-proxy.org/   # 指定镜像前缀
+sudo pharos update --mirror none                     # 强制仅直连 GitHub
+sudo pharos update --version v0.1.9 --force          # 指定版本 / 强制重装
+sudo pharos update --no-restart                      # 仅替换二进制，不重启服务
+
+# 2) 更新被监控节点（默认读取 config.yml 中的 agent.update_source）
+sudo pharos-agent update
+sudo pharos-agent update --source github             # 海外节点强制走 GitHub Releases
+sudo pharos-agent update --source controller         # 国内节点强制走主控（明文 HTTP 主控需加 --allow-http）
+sudo pharos-agent update --source github --mirror https://gh-proxy.org/  # 通过指定镜像更新
+sudo pharos-agent update --force --no-restart        # 强制重装同版本 / 不重启服务
+```
+
+> **关于旧版本文件占用**：每次更新仅保留固定名称的上一版回滚副本（主控为 `pharos.prev`、节点为 `pharos-agent.bak`），下一次更新会直接覆盖同名文件，临时下载文件也会自动清理，不会随更新次数不断累积占用磁盘。
 
 ## 配置与数据目录
 
@@ -163,6 +187,8 @@ agent:
   id: ""
   token: ""
   auto_update: false
+  update_source: auto # auto | controller | github
+  # update_mirror: https://gh-proxy.org/
 
 report:
   interval_sec: 2
