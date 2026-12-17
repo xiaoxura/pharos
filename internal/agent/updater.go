@@ -43,7 +43,7 @@ func (r *Runner) startAutoUpdater(ctx context.Context) {
 	if !r.cfg.Agent.AutoUpdate {
 		return
 	}
-	r.logger.Info("agent auto-update enabled", "current_version", version.Version, "interval", updateCheckInterval.String())
+	r.logger.Info("agent auto-update enabled", "current_version", version.AgentVersion, "interval", updateCheckInterval.String())
 
 	go func() {
 		// Wait briefly after boot before first check so initial telemetry flows immediately.
@@ -97,19 +97,19 @@ func (r *Runner) checkAndApplyUpdate(ctx context.Context, manual bool) {
 	}
 
 	if manual {
-		r.logger.Info("remote update check triggered by controller", "current", version.Version)
+		r.logger.Info("remote update check triggered by controller", "current", version.AgentVersion)
 	}
 
 	downloadURL, targetVersion, expectedSHA := r.resolveUpdateSource(ctx)
-	if downloadURL == "" || !isNewerVersion(targetVersion, version.Version) {
+	if downloadURL == "" || !isNewerVersion(targetVersion, version.AgentVersion) {
 		if manual {
-			r.logger.Info("no newer agent version available", "current", version.Version, "target", targetVersion)
+			r.logger.Info("no newer agent version available", "current", version.AgentVersion, "target", targetVersion)
 		}
 		return
 	}
 
 	r.logger.Info("newer agent version detected, downloading",
-		"current", version.Version,
+		"current", version.AgentVersion,
 		"target", targetVersion,
 		"url", downloadURL,
 		"manual", manual,
@@ -191,7 +191,7 @@ func fetchGitHubAssetSHA256(ctx context.Context, client *http.Client, checksumsU
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("User-Agent", "pharos-agent/"+version.Version)
+	req.Header.Set("User-Agent", "pharos-agent/"+version.AgentVersion)
 	resp, err := client.Do(req)
 	if err != nil {
 		return ""
@@ -201,6 +201,30 @@ func fetchGitHubAssetSHA256(ctx context.Context, client *http.Client, checksumsU
 		return ""
 	}
 	return parseChecksumForAsset(resp.Body, assetName)
+}
+
+func fetchGitHubAgentVersion(ctx context.Context, client *http.Client, assetURL string) string {
+	if !isTrustedGitHubDownloadURL(assetURL) {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "pharos-agent/"+version.AgentVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimSpace(string(body)), "v")
 }
 
 func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVersion, expectedSHA string) {
@@ -217,7 +241,7 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 					strings.HasPrefix(info.DownloadPath, "/downloads/") &&
 					!strings.Contains(info.DownloadPath, "..") &&
 					isValidSHA256Hex(info.SHA256) &&
-					isNewerVersion(info.Version, version.Version) {
+					isNewerVersion(info.Version, version.AgentVersion) {
 					return r.httpBaseURL() + info.DownloadPath, info.Version, strings.ToLower(strings.TrimSpace(info.SHA256))
 				}
 			}
@@ -231,7 +255,7 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 	if err != nil {
 		return "", "", ""
 	}
-	req.Header.Set("User-Agent", "pharos-agent/"+version.Version)
+	req.Header.Set("User-Agent", "pharos-agent/"+version.AgentVersion)
 	resp, err := ghClient.Do(req)
 	if err != nil {
 		return "", "", ""
@@ -251,12 +275,9 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
 		return "", "", ""
 	}
-	if !isNewerVersion(rel.TagName, version.Version) {
-		return "", "", ""
-	}
 
 	wantAsset := fmt.Sprintf("pharos-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
-	var assetURL, checksumsURL string
+	var assetURL, checksumsURL, agentVerURL string
 	for _, a := range rel.Assets {
 		if a.Name == wantAsset && isTrustedGitHubDownloadURL(a.BrowserDownloadURL) {
 			assetURL = a.BrowserDownloadURL
@@ -264,7 +285,21 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 		if a.Name == "checksums.txt" && isTrustedGitHubDownloadURL(a.BrowserDownloadURL) {
 			checksumsURL = a.BrowserDownloadURL
 		}
+		if a.Name == "agent-version.txt" && isTrustedGitHubDownloadURL(a.BrowserDownloadURL) {
+			agentVerURL = a.BrowserDownloadURL
+		}
 	}
+
+	remoteAgentVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	if agentVerURL != "" {
+		if v := fetchGitHubAgentVersion(ctx, ghClient, agentVerURL); v != "" {
+			remoteAgentVer = v
+		}
+	}
+	if !isNewerVersion(remoteAgentVer, version.AgentVersion) {
+		return "", "", ""
+	}
+
 	if assetURL == "" || checksumsURL == "" {
 		return "", "", ""
 	}
@@ -272,7 +307,7 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 	if !isValidSHA256Hex(sha) {
 		return "", "", ""
 	}
-	return assetURL, strings.TrimPrefix(rel.TagName, "v"), sha
+	return assetURL, remoteAgentVer, sha
 }
 
 func copyExecutableFile(src, dst string) error {
@@ -303,14 +338,21 @@ func copyExecutableFile(src, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
-func verifyBinaryHealth(ctx context.Context, binPath string) error {
+func verifyBinaryHealth(ctx context.Context, binPath string) (string, error) {
 	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(hctx, binPath, "--version").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("new binary health check failed: %w (%s)", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("new binary health check failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	line := strings.TrimSpace(string(out))
+	if strings.HasPrefix(line, "pharos-agent ") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			return strings.TrimPrefix(fields[1], "v"), nil
+		}
+	}
+	return "", nil
 }
 
 func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, logger *slog.Logger) error {
@@ -341,7 +383,7 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "pharos-agent/"+version.Version)
+	req.Header.Set("User-Agent", "pharos-agent/"+version.AgentVersion)
 
 	client := newUpdateHTTPClient(2*time.Minute, parsedURL.Scheme == "https")
 	resp, err := client.Do(req)
@@ -404,8 +446,16 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 		return fmt.Errorf("sha256 mismatch: expected %s got %s", expectedSHA, gotSHA)
 	}
 
-	if err := verifyBinaryHealth(dlCtx, tmpPath); err != nil {
+	detectedVer, err := verifyBinaryHealth(dlCtx, tmpPath)
+	if err != nil {
 		return err
+	}
+	if detectedVer != "" && !isNewerVersion(detectedVer, version.AgentVersion) {
+		logger.Info("downloaded agent binary is not newer than current, skipping replace",
+			"current", version.AgentVersion,
+			"downloaded", detectedVer,
+		)
+		return nil
 	}
 
 	backupPath := exePath + ".bak"

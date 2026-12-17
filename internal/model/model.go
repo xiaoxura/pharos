@@ -300,6 +300,7 @@ type BootstrapStatus struct {
 	Authenticated       bool   `json:"authenticated"`
 	Username            string `json:"username,omitempty"`
 	Version             string `json:"version"`
+	AgentVersion        string `json:"agent_version,omitempty"`
 }
 
 // MCPToken represents a scoped API token used by external AI agents over MCP.

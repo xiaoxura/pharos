@@ -542,6 +542,7 @@ export function App() {
           settings={adminSettings!}
           username={boot.username}
           version={boot.version}
+          agentVersion={boot.agent_version}
           tab={route.adminTab}
           settingsSection={route.settingsSection}
           onTabChange={(nextTab: AdminTab) =>

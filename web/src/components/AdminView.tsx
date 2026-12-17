@@ -67,6 +67,7 @@ interface Props {
   settings: SiteSettings
   username?: string
   version: string
+  agentVersion?: string
   tab: AdminTab
   settingsSection: SettingsSection
   onTabChange: (tab: AdminTab) => void
@@ -96,6 +97,7 @@ export function AdminView({
   settings,
   username,
   version,
+  agentVersion,
   tab,
   settingsSection,
   onTabChange,
@@ -268,13 +270,27 @@ export function AdminView({
   }, [nodes, query])
 
   const onlineCount = useMemo(() => nodes.filter((n) => n.online).length, [nodes])
-  const cleanControllerVer = version.replace(/^v/, '')
+  const cleanAgentVer = (agentVersion || version).replace(/^v/, '')
   const isAgentOutdated = useCallback(
     (n: AdminNode) => {
       const av = (n.host_info?.agent_version || '').replace(/^v/, '')
-      return Boolean(n.online && av && cleanControllerVer && av !== cleanControllerVer)
+      if (!n.online || !av || !cleanAgentVer) return false
+      const parse = (v: string) =>
+        v
+          .trim()
+          .replace(/^v/, '')
+          .split(/[-+]/)[0]
+          .split('.')
+          .slice(0, 3)
+          .map((x) => Number.parseInt(x, 10) || 0)
+      const target = parse(cleanAgentVer)
+      const cur = parse(av)
+      for (let i = 0; i < 3; i++) {
+        if ((target[i] ?? 0) !== (cur[i] ?? 0)) return (target[i] ?? 0) > (cur[i] ?? 0)
+      }
+      return false
     },
-    [cleanControllerVer],
+    [cleanAgentVer],
   )
   const outdatedOnlineCount = useMemo(
     () => nodes.filter((n) => isAgentOutdated(n)).length,

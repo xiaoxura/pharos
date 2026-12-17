@@ -233,6 +233,8 @@ func TestParseVersionFromLDFlagsAndTargetPlatform(t *testing.T) {
 		want    string
 	}{
 		{"-s -w -X github.com/xiaoxura/pharos/internal/version.Version=0.1.2 -X github.com/xiaoxura/pharos/internal/version.Commit=56e1c05", "0.1.2"},
+		{"-s -w -X github.com/xiaoxura/pharos/internal/version.Version=0.2.0 -X github.com/xiaoxura/pharos/internal/version.AgentVersion=0.1.7 -X github.com/xiaoxura/pharos/internal/version.Commit=56e1c05", "0.1.7"},
+		{"-X 'github.com/xiaoxura/pharos/internal/version.AgentVersion=v0.1.9'", "0.1.9"},
 		{"-X 'github.com/xiaoxura/pharos/internal/version.Version=v0.2.0'", "0.2.0"},
 		{"-s -w", ""},
 	}

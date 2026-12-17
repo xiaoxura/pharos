@@ -119,20 +119,23 @@ func parseAgentTargetPlatform(assetName string) (goos, goarch string) {
 }
 
 func parseVersionFromLDFlags(ldflags string) string {
-	// Handles forms like:
-	//   -s -w -X github.com/xiaoxura/pharos/internal/version.Version=0.1.2 -X ...
-	//   -X 'github.com/xiaoxura/pharos/internal/version.Version=0.1.2'
-	const key = "internal/version.Version="
-	idx := strings.Index(ldflags, key)
-	if idx < 0 {
-		return ""
+	// Prefer AgentVersion (used by decoupled agent builds), falling back to Version
+	// for legacy agent binaries built before version decoupling.
+	for _, key := range []string{"internal/version.AgentVersion=", "internal/version.Version="} {
+		idx := strings.Index(ldflags, key)
+		if idx < 0 {
+			continue
+		}
+		rest := ldflags[idx+len(key):]
+		end := strings.IndexAny(rest, " \t'\"\r\n")
+		if end >= 0 {
+			rest = rest[:end]
+		}
+		if v := strings.TrimPrefix(strings.TrimSpace(rest), "v"); v != "" {
+			return v
+		}
 	}
-	rest := ldflags[idx+len(key):]
-	end := strings.IndexAny(rest, " \t'\"\r\n")
-	if end >= 0 {
-		rest = rest[:end]
-	}
-	return strings.TrimPrefix(strings.TrimSpace(rest), "v")
+	return ""
 }
 
 func inspectGoAgentBuildInfo(path, assetName string) (detectedVer string, isGoBin bool, err error) {
@@ -258,6 +261,7 @@ func (s *Server) handleAdminUpdateInfo(w http.ResponseWriter, r *http.Request) {
 	exePath, canUpdate, reason := canSelfUpdateExecutable()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"current_version": version.Version,
+		"agent_version":   version.AgentVersion,
 		"commit":          version.Commit,
 		"os":              runtime.GOOS,
 		"arch":            runtime.GOARCH,
@@ -350,6 +354,7 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 	wantAsset := fmt.Sprintf("pharos-%s-%s", runtime.GOOS, runtime.GOARCH)
 	assetAvailable := false
 	checksumsAvailable := false
+	agentVersionURL := ""
 	availableAgents := make([]string, 0, len(allAgentTargets))
 	for _, a := range rel.Assets {
 		if a.Name == wantAsset {
@@ -358,23 +363,65 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 		if a.Name == "checksums.txt" {
 			checksumsAvailable = true
 		}
+		if a.Name == "agent-version.txt" {
+			agentVersionURL = a.BrowserDownloadURL
+		}
 		if isAllowedAgentTarget(a.Name) {
 			availableAgents = append(availableAgents, a.Name)
 		}
 	}
 	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	latestAgentVer := latestVer
+	if agentVersionURL != "" {
+		mirrorPrefix := ""
+		if cfg, err := s.store.GetSettings(r.Context()); err == nil {
+			mirrorPrefix = cfg.GitHubMirror
+		}
+		if v := fetchRemoteAgentVersion(r.Context(), applyMirror(mirrorPrefix, agentVersionURL)); v != "" {
+			latestAgentVer = v
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"current_version":  version.Version,
-		"latest_version":   latestVer,
-		"tag_name":         rel.TagName,
-		"has_update":       compareSemver(latestVer, version.Version),
-		"release_url":      rel.HTMLURL,
-		"published_at":     rel.PublishedAt,
-		"notes":            rel.Body,
-		"asset_name":       wantAsset,
-		"asset_available":  assetAvailable && checksumsAvailable,
-		"available_agents": availableAgents,
+		"current_version":       version.Version,
+		"latest_version":        latestVer,
+		"current_agent_version": version.AgentVersion,
+		"latest_agent_version":  latestAgentVer,
+		"agent_has_update":      compareSemver(latestAgentVer, version.AgentVersion),
+		"tag_name":              rel.TagName,
+		"has_update":            compareSemver(latestVer, version.Version),
+		"release_url":           rel.HTMLURL,
+		"published_at":          rel.PublishedAt,
+		"notes":                 rel.Body,
+		"asset_name":            wantAsset,
+		"asset_available":       assetAvailable && checksumsAvailable,
+		"available_agents":      availableAgents,
 	})
+}
+
+func fetchRemoteAgentVersion(ctx context.Context, rawURL string) string {
+	client := &http.Client{Timeout: 8 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "pharos/"+version.Version)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil {
+		return ""
+	}
+	v := strings.TrimPrefix(strings.TrimSpace(string(b)), "v")
+	if v == "" || strings.ContainsAny(v, " \t\r\n") {
+		return ""
+	}
+	return v
 }
 
 func parseChecksumsMap(r io.Reader) map[string]string {

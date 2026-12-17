@@ -1969,13 +1969,13 @@ func (s *Server) mcpTriggerNodeUpdate(ctx context.Context, rawArgs json.RawMessa
 	}
 	target := strings.TrimSpace(args.NodeID)
 	if target == "" || strings.EqualFold(target, "all") {
-		sent, skipped := s.hub.TriggerUpdateAll(!args.Force, version.Version)
+		sent, skipped := s.hub.TriggerUpdateAll(!args.Force, version.AgentVersion)
 		return map[string]any{
 			"ok":             true,
 			"sent_count":     len(sent),
 			"node_ids":       sent,
 			"skipped_count":  skipped,
-			"target_version": version.Version,
+			"target_version": version.AgentVersion,
 		}, nil
 	}
 	id, err := s.resolveNodeID(ctx, target)
@@ -1988,7 +1988,7 @@ func (s *Server) mcpTriggerNodeUpdate(ctx context.Context, rawArgs json.RawMessa
 	return map[string]any{
 		"ok":             true,
 		"node_id":        id,
-		"target_version": version.Version,
+		"target_version": version.AgentVersion,
 	}, nil
 }
 

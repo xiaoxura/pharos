@@ -394,6 +394,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		Authenticated:       authed,
 		Username:            username,
 		Version:             version.Version,
+		AgentVersion:        version.AgentVersion,
 	})
 }
 
@@ -468,6 +469,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Authenticated:       true,
 		Username:            strings.TrimSpace(req.Username),
 		Version:             version.Version,
+		AgentVersion:        version.AgentVersion,
 	})
 }
 
@@ -888,7 +890,7 @@ func (s *Server) handleAdminTriggerNodeUpdate(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"node_id":        id,
-		"target_version": version.Version,
+		"target_version": version.AgentVersion,
 	})
 }
 
@@ -897,13 +899,13 @@ func (s *Server) handleAdminTriggerUpdateAll(w http.ResponseWriter, r *http.Requ
 		Force bool `json:"force"`
 	}
 	_ = decodeJSON(r, &req)
-	sent, skipped := s.hub.TriggerUpdateAll(!req.Force, version.Version)
+	sent, skipped := s.hub.TriggerUpdateAll(!req.Force, version.AgentVersion)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"sent_count":     len(sent),
 		"node_ids":       sent,
 		"skipped_count":  skipped,
-		"target_version": version.Version,
+		"target_version": version.AgentVersion,
 	})
 }
 
@@ -1483,7 +1485,7 @@ func (s *Server) handleAgentLatest(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.resolveAgentBinary(name)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"version":   version.Version,
+			"version":   version.AgentVersion,
 			"available": false,
 		})
 		return
@@ -1492,13 +1494,13 @@ func (s *Server) handleAgentLatest(w http.ResponseWriter, r *http.Request) {
 	sum, agentVer, err := s.inspectHostedAgent(p, name)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"version":   version.Version,
+			"version":   version.AgentVersion,
 			"available": false,
 		})
 		return
 	}
 	if agentVer == "" {
-		agentVer = version.Version
+		agentVer = version.AgentVersion
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

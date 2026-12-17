@@ -28,7 +28,10 @@ jobs:
 
       - name: Build release binaries
         run: |
-          make release VERSION="${GITHUB_REF_NAME#v}" COMMIT="${GITHUB_SHA::7}"
+          AGENT_VER="$(sed -n 's/^AGENT_VERSION[[:space:]]*?=[[:space:]]*//p' Makefile | head -n 1 | tr -d '[:space:]')"
+          [ -n "${AGENT_VER}" ] || AGENT_VER="${GITHUB_REF_NAME#v}"
+          make release VERSION="${GITHUB_REF_NAME#v}" AGENT_VERSION="${AGENT_VER}" COMMIT="${GITHUB_SHA::7}"
+          printf '%s\n' "${AGENT_VER}" > bin/agent-version.txt
           cp scripts/install.sh bin/install.sh
           cp scripts/install-agent.sh bin/install-agent.sh
           cd bin && sha256sum \
@@ -54,4 +57,5 @@ jobs:
             bin/pharos-agent-windows-amd64.exe
             bin/install.sh
             bin/install-agent.sh
+            bin/agent-version.txt
             bin/checksums.txt

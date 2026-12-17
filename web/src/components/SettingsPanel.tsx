@@ -556,10 +556,12 @@ export function SettingsPanel({
   const hostedAgentMap = new Map<string, HostedAgentInfo>(
     (updateInfo?.hosted_agents ?? []).map((ag) => [ag.name, ag]),
   )
-  const targetAgentVer = (checkResult?.latest_version || updateInfo?.current_version || '').replace(
-    /^v/,
-    '',
-  )
+  const targetAgentVer = (
+    checkResult?.latest_agent_version ||
+    updateInfo?.agent_version ||
+    updateInfo?.current_version ||
+    ''
+  ).replace(/^v/, '')
   const outdatedAgentTargets = agentCatalog
     .filter((item) => {
       const ag = hostedAgentMap.get(item.name)
@@ -889,7 +891,8 @@ export function SettingsPanel({
             description={
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
                 <span className="tabular">
-                  v{updateInfo?.current_version ?? sysInfo?.version ?? '—'}
+                  {t('主控')} v{updateInfo?.current_version ?? sysInfo?.version ?? '—'}
+                  {updateInfo?.agent_version ? ` · Agent v${updateInfo.agent_version}` : ''}
                   {updateInfo ? ` · ${updateInfo.os}/${updateInfo.arch}` : ''}
                 </span>
                 {checkResult &&

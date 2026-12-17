@@ -382,7 +382,7 @@ func (h *Hub) TriggerUpdateAll(onlyOutdated bool, currentVer string) (sent []str
 		}
 		if onlyOutdated && cleanCur != "" && la.hostInfo != nil {
 			agentVer := strings.TrimPrefix(strings.TrimSpace(la.hostInfo.AgentVersion), "v")
-			if agentVer != "" && agentVer == cleanCur {
+			if agentVer != "" && !compareSemver(cleanCur, agentVer) {
 				skipped++
 				continue
 			}

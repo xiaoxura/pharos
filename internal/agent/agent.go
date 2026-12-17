@@ -129,7 +129,7 @@ func (r *Runner) runSession(ctx context.Context) error {
 	}
 
 	// Send initial host info immediately so node appears online without waiting for public IP lookup.
-	hostInfo := r.collector.CollectHostInfo(ctx, version.Version)
+	hostInfo := r.collector.CollectHostInfo(ctx, version.AgentVersion)
 	if err := sendMsg(model.AgentMessage{
 		Type:     "hello",
 		HostInfo: &hostInfo,
@@ -173,7 +173,7 @@ func (r *Runner) runSession(ctx context.Context) error {
 		if cur.IPv4 == "" && cur.IPv6 == "" && cur.CountryCode == "" {
 			return
 		}
-		hi := r.collector.CollectHostInfo(sessionCtx, version.Version)
+		hi := r.collector.CollectHostInfo(sessionCtx, version.AgentVersion)
 		hi.PublicIPv4 = cur.IPv4
 		hi.PublicIPv6 = cur.IPv6
 		hi.GeoCountryCode = cur.CountryCode

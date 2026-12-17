@@ -238,6 +238,7 @@ export interface BootstrapStatus {
   authenticated: boolean
   username?: string
   version: string
+  agent_version?: string
 }
 
 export interface SiteSettings {
@@ -366,6 +367,7 @@ export interface HostedAgentInfo {
 
 export interface SystemUpdateInfo {
   current_version: string
+  agent_version?: string
   commit: string
   os: string
   arch: string
@@ -378,6 +380,9 @@ export interface SystemUpdateInfo {
 export interface SystemUpdateCheckResult {
   current_version: string
   latest_version: string
+  current_agent_version?: string
+  latest_agent_version?: string
+  agent_has_update?: boolean
   tag_name: string
   has_update: boolean
   release_url: string
