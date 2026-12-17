@@ -2197,6 +2197,9 @@ func (s *Server) mcpUpdateSettings(ctx context.Context, rawArgs json.RawMessage)
 		cfg.OfflineThresholdSec = *args.OfflineThresholdSec
 	}
 	if args.RetentionDays != nil {
+		if err := validateRetentionDays(*args.RetentionDays); err != nil {
+			return nil, err
+		}
 		cfg.RetentionDays = *args.RetentionDays
 	}
 	if err := s.store.UpdateSettings(ctx, cfg); err != nil {

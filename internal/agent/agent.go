@@ -84,6 +84,21 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 }
 
+// maxServerMessageBytes caps a single message from the controller. coder/websocket
+// defaults to 32 KiB, which a "probes" list exceeds at roughly 120-150 targets;
+// the read then fails, the agent reconnects, receives the same list again and
+// loops forever. The controller already accepts 1 MiB from agents.
+const maxServerMessageBytes = 4 << 20
+
+func dialServer(ctx context.Context, endpoint string, headers http.Header) (*websocket.Conn, *http.Response, error) {
+	conn, resp, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		return nil, resp, err
+	}
+	conn.SetReadLimit(maxServerMessageBytes)
+	return conn, resp, nil
+}
+
 func (r *Runner) runSession(ctx context.Context) error {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -93,9 +108,7 @@ func (r *Runner) runSession(ctx context.Context) error {
 	headers.Set("X-Agent-Token", r.cfg.Agent.Token)
 
 	endpoint := r.wsURL()
-	conn, resp, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{
-		HTTPHeader: headers,
-	})
+	conn, resp, err := dialServer(dialCtx, endpoint, headers)
 	if err != nil {
 		if resp != nil {
 			return fmt.Errorf("dial %s (http %d): %w", endpoint, resp.StatusCode, err)

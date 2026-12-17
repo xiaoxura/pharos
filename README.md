@@ -103,7 +103,7 @@ curl -fsSL https://raw.githubusercontent.com/xiaoxura/pharos/main/scripts/instal
 
 打开 `http://<你的服务器>:28080`：
 
-1. 首次访问自动进入初始化引导（脚本安装完成后会自动打印一次性 `setup_token`），创建管理员账号密码，并可选填写**对外访问地址**（如 `https://probe.example.com` 或 `http://1.2.3.4:28080`，后续可在后台「系统设置」随时修改）。
+1. 首次访问自动进入初始化引导，需填写一次性 `setup_token`（脚本安装完成后会自动打印，手动运行时见启动日志；也可用 `PHAROS_SETUP_TOKEN` 环境变量或配置项 `server.setup_token` 指定，设为 `disabled` 可关闭保护），创建管理员账号密码，并可选填写**对外访问地址**（如 `https://probe.example.com` 或 `http://1.2.3.4:28080`，后续可在后台「系统设置」随时修改）。
 2. 初始化完成后登录后台，在「节点管理」点击「添加节点」即可获取一键接入命令；如需在主控托管各平台子节点文件，可在「系统设置 -> 存储维护」中一键拉取全部或指定平台，也可手动上传。
 
 ### 2. 被监控节点一键安装（Linux systemd）

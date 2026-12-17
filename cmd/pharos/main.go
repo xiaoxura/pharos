@@ -130,19 +130,15 @@ func runServer(args []string) error {
 
 	init, _ := st.IsInitialized(ctx)
 	if !init {
-		setupToken := strings.TrimSpace(os.Getenv("PHAROS_SETUP_TOKEN"))
-		if setupToken == "" {
-			setupToken = strings.TrimSpace(cfg.Server.SetupToken)
-		}
-		if setupToken == "" && !isLoopbackListenHost(cfg.Server.Host) {
-			b := make([]byte, 12)
-			if _, err := rand.Read(b); err == nil {
-				setupToken = hex.EncodeToString(b)
-			}
+		setupToken, err := resolveSetupToken(os.Getenv("PHAROS_SETUP_TOKEN"), cfg.Server.SetupToken)
+		if err != nil {
+			return fmt.Errorf("generate setup token: %w", err)
 		}
 		if setupToken != "" {
 			srv.SetSetupToken(setupToken)
 			logger.Warn("first-run setup protection enabled; use this one-time setup token in the web setup wizard", "setup_token", setupToken)
+		} else {
+			logger.Warn("first-run setup protection DISABLED by setup_token=disabled; anyone who can reach this server can create the admin account")
 		}
 	}
 
@@ -349,11 +345,28 @@ func buildLogger(levelStr string, logFile string) (*slog.Logger, func()) {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})), closeFn
 }
 
-func isLoopbackListenHost(host string) bool {
-	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
-	if h == "localhost" {
-		return true
+// setupTokenDisabled is the explicit opt-out value for first-run setup protection.
+const setupTokenDisabled = "disabled"
+
+// resolveSetupToken picks the first-run setup token: PHAROS_SETUP_TOKEN wins over
+// server.setup_token; when neither is set a random one-time token is generated.
+// Protection is always on (even on loopback, which is the usual reverse-proxy
+// setup and still reachable from the internet through the proxy) unless the
+// operator explicitly sets the value to "disabled", in which case "" is returned.
+func resolveSetupToken(envVal, cfgVal string) (string, error) {
+	token := strings.TrimSpace(envVal)
+	if token == "" {
+		token = strings.TrimSpace(cfgVal)
 	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
+	if strings.EqualFold(token, setupTokenDisabled) {
+		return "", nil
+	}
+	if token != "" {
+		return token, nil
+	}
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }

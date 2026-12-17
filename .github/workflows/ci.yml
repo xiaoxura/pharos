@@ -47,3 +47,22 @@ jobs:
       - name: Typecheck and build
         working-directory: web
         run: pnpm exec tsc -b && pnpm build
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # release.yml copies these into the release; a missing (e.g. untracked) file
+      # would otherwise only fail at tag time and break the README one-liner.
+      - name: Check release scripts are tracked
+        run: |
+          for f in scripts/install.sh scripts/install-agent.sh; do
+            git ls-files --error-unmatch "$f" >/dev/null || { echo "::error file=$f::$f is not tracked by git"; exit 1; }
+          done
+
+      - name: Bash syntax check
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+
+      - name: ShellCheck (errors only)
+        run: shellcheck -S error scripts/*.sh

@@ -1008,18 +1008,24 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		SiteName            string  `json:"site_name"`
+		SiteName            *string `json:"site_name"`
 		SiteSubtitle        *string `json:"site_subtitle"`
 		PublicURL           *string `json:"public_url"`
-		PublicView          bool    `json:"public_view"`
+		PublicView          *bool   `json:"public_view"`
 		DefaultViewMode     *string `json:"default_view_mode"`
 		OfflineThresholdSec *int    `json:"offline_threshold_sec"`
-		RetentionDays       int     `json:"retention_days"`
+		RetentionDays       *int    `json:"retention_days"`
 		MCPEnabled          *bool   `json:"mcp_enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
+	}
+	if req.RetentionDays != nil {
+		if err := validateRetentionDays(*req.RetentionDays); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	current, err := s.store.GetSettings(r.Context())
 	if err != nil {
@@ -1027,13 +1033,13 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	next := store.SiteSettings{
-		SiteName:            req.SiteName,
+		SiteName:            current.SiteName,
 		SiteSubtitle:        current.SiteSubtitle,
 		PublicURL:           current.PublicURL,
-		PublicView:          req.PublicView,
+		PublicView:          current.PublicView,
 		DefaultViewMode:     current.DefaultViewMode,
 		OfflineThresholdSec: current.OfflineThresholdSec,
-		RetentionDays:       req.RetentionDays,
+		RetentionDays:       current.RetentionDays,
 		MCPEnabled:          current.MCPEnabled,
 		AlertEnabled:        current.AlertEnabled,
 		AlertCPU:            current.AlertCPU,
@@ -1050,11 +1056,20 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		NotifyTelegramToken: current.NotifyTelegramToken,
 		NotifyTelegramChat:  current.NotifyTelegramChat,
 	}
+	if req.SiteName != nil {
+		next.SiteName = *req.SiteName
+	}
 	if req.SiteSubtitle != nil {
 		next.SiteSubtitle = *req.SiteSubtitle
 	}
 	if req.PublicURL != nil {
 		next.PublicURL = *req.PublicURL
+	}
+	if req.PublicView != nil {
+		next.PublicView = *req.PublicView
+	}
+	if req.RetentionDays != nil {
+		next.RetentionDays = *req.RetentionDays
 	}
 	if req.DefaultViewMode != nil {
 		next.DefaultViewMode = *req.DefaultViewMode
@@ -1072,6 +1087,16 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	cfg, _ := s.store.GetSettings(r.Context())
 	s.hub.SetOfflineThreshold(cfg.OfflineThresholdSec)
 	writeJSON(w, http.StatusOK, cfg.SanitizedCopy())
+}
+
+// validateRetentionDays rejects out-of-range retention values instead of letting
+// the store silently clamp them (a missing/zero value would otherwise become 1 day
+// and the hourly janitor would delete almost all history).
+func validateRetentionDays(days int) error {
+	if days < 1 || days > 365 {
+		return fmt.Errorf("retention_days must be between 1 and 365, got %d", days)
+	}
+	return nil
 }
 
 func (s *Server) currentSessionToken(r *http.Request) string {

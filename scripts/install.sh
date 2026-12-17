@@ -262,7 +262,16 @@ sha256_file() {
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "${path}" | awk '{print tolower($1)}'
   else
-    echo ""
+    return 1
+  fi
+}
+
+# Downloads must be verified; refuse to continue (fail closed) when no SHA-256 tool exists.
+require_sha256_tool() {
+  if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    err_msg "错误：未找到 sha256sum 或 shasum，无法校验下载文件。请先安装 coreutils，或使用 --local 指定已校验的本地文件。" \
+            "Error: neither sha256sum nor shasum found; cannot verify downloads. Install coreutils or pass --local with a verified binary."
+    exit 1
   fi
 }
 
@@ -329,6 +338,7 @@ if [[ -n "${LOCAL_BIN}" ]]; then
   msg "正在使用本地文件安装主控：${LOCAL_BIN}" "Installing controller from local binary: ${LOCAL_BIN}"
   cp "${LOCAL_BIN}" "${TMP_BIN}"
 else
+  require_sha256_tool
   if ! fetch_checksums; then
     err_msg "错误：无法下载 checksums.txt，请检查网络或使用 --mirror / --local。" \
             "Error: failed to download checksums.txt. Check network or pass --mirror / --local."
@@ -346,8 +356,8 @@ else
             "Error: failed to download controller binary (try --mirror or --local)."
     exit 1
   fi
-  ACTUAL_SHA="$(sha256_file "${TMP_BIN}")"
-  if [[ -n "${ACTUAL_SHA}" && "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
+  ACTUAL_SHA="$(sha256_file "${TMP_BIN}")" || ACTUAL_SHA=""
+  if [[ -z "${ACTUAL_SHA}" || "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
     err_msg "错误：SHA-256 校验失败（期望 ${EXPECTED_SHA}，实际 ${ACTUAL_SHA}）。" \
             "Error: SHA-256 mismatch (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})."
     exit 1
@@ -405,6 +415,7 @@ fi
 # Optionally download all 5 platform agent binaries into pharos-data/agents/
 SYNCED_AGENTS=0
 if [[ "${WITH_AGENTS}" == "true" ]]; then
+  require_sha256_tool
   if fetch_checksums; then
     msg "正在拉取全部 5 个平台子节点二进制到 ${INSTALL_DIR}/pharos-data/agents/ ..." \
         "Downloading all 5 platform agent binaries to ${INSTALL_DIR}/pharos-data/agents/..."
@@ -417,8 +428,8 @@ if [[ "${WITH_AGENTS}" == "true" ]]; then
       ag_tmp="${TMP_DIR}/${ag}"
       ag_url="$(apply_mirror "${RELEASE_BASE}/${ag}")"
       if curl -fL --retry 2 --connect-timeout 15 --max-time 300 -o "${ag_tmp}" "${ag_url}"; then
-        actual="$(sha256_file "${ag_tmp}")"
-        if [[ -z "${actual}" || "${actual}" == "${ag_sha}" ]]; then
+        actual="$(sha256_file "${ag_tmp}")" || actual=""
+        if [[ -n "${actual}" && "${actual}" == "${ag_sha}" ]]; then
           install -m 0755 "${ag_tmp}" "${INSTALL_DIR}/pharos-data/agents/${ag}"
           SYNCED_AGENTS=$((SYNCED_AGENTS + 1))
           msg "  [完成] ${ag}" "  [ok]   ${ag}"
