@@ -641,7 +641,9 @@ func mcpToolCatalog() []mcpToolDef {
 					"traffic_limit_gb":    map[string]any{"type": "number", "description": "Monthly traffic quota in GiB (0 = unlimited)"},
 					"traffic_limit_bytes": map[string]any{"type": "integer", "description": "Exact monthly traffic quota in bytes (overrides traffic_limit_gb if set)"},
 					"traffic_mode":        map[string]any{"type": "string", "enum": []string{"both", "out", "in", "max"}, "description": "Traffic billing mode (default: both)"},
-					"traffic_reset_day":   map[string]any{"type": "integer", "minimum": 0, "maximum": 31, "description": "Day of month when traffic resets (1-31), or 0 for never reset / cumulative (default: 1)"},
+					"traffic_reset_day":         map[string]any{"type": "integer", "minimum": 0, "maximum": 31, "description": "Day of month when traffic resets or adds quota (1-31), or 0 for never reset / fixed cumulative (default: 1)"},
+					"traffic_monthly_add_gb":    map[string]any{"type": "number", "description": "When >0 with traffic_reset_day 1-31: never reset used traffic; add this GiB to quota each month on reset_day"},
+					"traffic_monthly_add_bytes": map[string]any{"type": "integer", "description": "Exact monthly rollover addition in bytes (overrides traffic_monthly_add_gb)"},
 					"billing_price":       map[string]any{"type": "number", "description": "Renewal price amount"},
 					"billing_currency":    map[string]any{"type": "string", "enum": []string{"CNY", "USD", "EUR", "HKD", "JPY"}, "description": "Currency code (default: CNY)"},
 					"billing_cycle":       map[string]any{"type": "string", "enum": []string{"", "monthly", "quarterly", "semiannual", "annual", "onetime"}, "description": "Billing renewal cycle"},
@@ -672,7 +674,9 @@ func mcpToolCatalog() []mcpToolDef {
 					"traffic_limit_gb":     map[string]any{"type": "number", "description": "Monthly traffic quota in GiB (0 = unlimited)"},
 					"traffic_limit_bytes":  map[string]any{"type": "integer"},
 					"traffic_mode":         map[string]any{"type": "string", "enum": []string{"both", "out", "in", "max"}},
-					"traffic_reset_day":    map[string]any{"type": "integer", "minimum": 0, "maximum": 31, "description": "1-31 for monthly reset, or 0 for never reset / cumulative"},
+					"traffic_reset_day":         map[string]any{"type": "integer", "minimum": 0, "maximum": 31, "description": "1-31 for monthly reset/rollover day, or 0 for never reset / fixed cumulative"},
+					"traffic_monthly_add_gb":    map[string]any{"type": "number", "description": "Monthly rollover quota addition in GiB (0 = standard monthly reset)"},
+					"traffic_monthly_add_bytes": map[string]any{"type": "integer"},
 					"calibrate_used_gb":    map[string]any{"type": "number", "description": "Calibrate current cycle traffic usage to this GiB value"},
 					"calibrate_used_bytes": map[string]any{"type": "integer"},
 					"reset_cycle_usage":    map[string]any{"type": "boolean", "description": "Reset current billing cycle usage counters to 0"},
@@ -767,7 +771,7 @@ func mcpToolCatalog() []mcpToolDef {
 		},
 		{
 			Name:        "create_probe",
-			Description: "Create a new network probe target (tcp, http, icmp, dns, or tls) and immediately push it to all online agents.",
+			Description: "Create a new network probe target (tcp, http, icmp, dns, or tls) and push it to all or selected online agents.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -776,6 +780,8 @@ func mcpToolCatalog() []mcpToolDef {
 					"target":        map[string]any{"type": "string", "description": "host:port for tcp/tls, URL for http, host/IP for icmp, host[@dns] for dns"},
 					"interval_sec":  map[string]any{"type": "integer", "minimum": 10, "maximum": 3600, "description": "Probe interval in seconds (default: 60)"},
 					"enabled":       map[string]any{"type": "boolean", "description": "Whether the probe is enabled (default: true)"},
+					"all_nodes":     map[string]any{"type": "boolean", "description": "Run on all nodes (default: true unless node_ids is provided)"},
+					"node_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Specific node IDs to run this probe on when all_nodes is false"},
 					"expect_status": map[string]any{"type": "integer", "minimum": 0, "maximum": 599, "description": "HTTP only: expected status code (0 accepts <400)"},
 					"keyword":       map[string]any{"type": "string", "description": "HTTP only: optional keyword required in response body"},
 				},
@@ -786,7 +792,7 @@ func mcpToolCatalog() []mcpToolDef {
 		},
 		{
 			Name:        "update_probe",
-			Description: "Update an existing network probe target (partial update) and broadcast the change to all online agents.",
+			Description: "Update an existing network probe target (partial update, including node assignment) and push changes to online agents.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -796,6 +802,8 @@ func mcpToolCatalog() []mcpToolDef {
 					"target":        map[string]any{"type": "string"},
 					"interval_sec":  map[string]any{"type": "integer", "minimum": 10, "maximum": 3600},
 					"enabled":       map[string]any{"type": "boolean"},
+					"all_nodes":     map[string]any{"type": "boolean", "description": "Set true for all nodes, or false with node_ids for specific nodes"},
+					"node_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Assigned node IDs when scoped to specific nodes"},
 					"expect_status": map[string]any{"type": "integer", "minimum": 0, "maximum": 599},
 					"keyword":       map[string]any{"type": "string"},
 				},
@@ -1672,10 +1680,12 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 		BandwidthInMbps   int      `json:"bandwidth_in_mbps"`
 		BandwidthOutMbps  int      `json:"bandwidth_out_mbps"`
 		SortOrder         int      `json:"sort_order"`
-		TrafficLimitGB    *float64 `json:"traffic_limit_gb"`
-		TrafficLimitBytes *uint64  `json:"traffic_limit_bytes"`
-		TrafficMode       string   `json:"traffic_mode"`
-		TrafficResetDay   *int     `json:"traffic_reset_day"`
+		TrafficLimitGB         *float64 `json:"traffic_limit_gb"`
+		TrafficLimitBytes      *uint64  `json:"traffic_limit_bytes"`
+		TrafficMode            string   `json:"traffic_mode"`
+		TrafficResetDay        *int     `json:"traffic_reset_day"`
+		TrafficMonthlyAddGB    *float64 `json:"traffic_monthly_add_gb"`
+		TrafficMonthlyAddBytes *uint64  `json:"traffic_monthly_add_bytes"`
 		BillingPrice      float64  `json:"billing_price"`
 		BillingCurrency   string   `json:"billing_currency"`
 		BillingCycle      string   `json:"billing_cycle"`
@@ -1703,20 +1713,28 @@ func (s *Server) mcpCreateNode(ctx context.Context, rawArgs json.RawMessage, bas
 		resetDay = *args.TrafficResetDay
 	}
 
+	var monthlyAddBytes uint64
+	if args.TrafficMonthlyAddBytes != nil {
+		monthlyAddBytes = *args.TrafficMonthlyAddBytes
+	} else if args.TrafficMonthlyAddGB != nil && *args.TrafficMonthlyAddGB > 0 {
+		monthlyAddBytes = uint64(*args.TrafficMonthlyAddGB * 1024 * 1024 * 1024)
+	}
+
 	node, err := s.store.CreateNode(ctx, store.NodeUpsertInput{
-		Name:         args.Name,
-		GroupName:    args.GroupName,
-		Region:       args.Region,
-		Tags:         args.Tags,
-		Note:         args.Note,
+		Name:             args.Name,
+		GroupName:        args.GroupName,
+		Region:           args.Region,
+		Tags:             args.Tags,
+		Note:             args.Note,
 		HideForGuest:     args.HideForGuest,
 		BandwidthInMbps:  args.BandwidthInMbps,
 		BandwidthOutMbps: args.BandwidthOutMbps,
 		SortOrder:        args.SortOrder,
 		Traffic: model.TrafficConfig{
-			LimitBytes: limitBytes,
-			Mode:       args.TrafficMode,
-			ResetDay:   resetDay,
+			LimitBytes:      limitBytes,
+			Mode:            args.TrafficMode,
+			ResetDay:        resetDay,
+			MonthlyAddBytes: monthlyAddBytes,
 		},
 		Billing: model.BillingInfo{
 			Price:     args.BillingPrice,
@@ -1748,10 +1766,12 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 		BandwidthInMbps    *int     `json:"bandwidth_in_mbps"`
 		BandwidthOutMbps   *int     `json:"bandwidth_out_mbps"`
 		SortOrder          *int     `json:"sort_order"`
-		TrafficLimitGB     *float64 `json:"traffic_limit_gb"`
-		TrafficLimitBytes  *uint64  `json:"traffic_limit_bytes"`
-		TrafficMode        *string  `json:"traffic_mode"`
-		TrafficResetDay    *int     `json:"traffic_reset_day"`
+		TrafficLimitGB         *float64 `json:"traffic_limit_gb"`
+		TrafficLimitBytes      *uint64  `json:"traffic_limit_bytes"`
+		TrafficMode            *string  `json:"traffic_mode"`
+		TrafficResetDay        *int     `json:"traffic_reset_day"`
+		TrafficMonthlyAddGB    *float64 `json:"traffic_monthly_add_gb"`
+		TrafficMonthlyAddBytes *uint64  `json:"traffic_monthly_add_bytes"`
 		CalibrateUsedGB    *float64 `json:"calibrate_used_gb"`
 		CalibrateUsedBytes *uint64  `json:"calibrate_used_bytes"`
 		ResetCycleUsage    bool     `json:"reset_cycle_usage"`
@@ -1785,9 +1805,10 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 		BandwidthOutMbps: existing.BandwidthOutMbps,
 		SortOrder:        existing.SortOrder,
 		Traffic: model.TrafficConfig{
-			LimitBytes: existing.Traffic.LimitBytes,
-			Mode:       existing.Traffic.Mode,
-			ResetDay:   existing.Traffic.ResetDay,
+			LimitBytes:      existing.Traffic.LimitBytes,
+			Mode:            existing.Traffic.Mode,
+			ResetDay:        existing.Traffic.ResetDay,
+			MonthlyAddBytes: existing.Traffic.MonthlyAddBytes,
 		},
 		Billing:         existing.Billing,
 		ResetCycleUsage: args.ResetCycleUsage,
@@ -1834,6 +1855,15 @@ func (s *Server) mcpUpdateNode(ctx context.Context, rawArgs json.RawMessage) (an
 	}
 	if args.TrafficResetDay != nil {
 		in.Traffic.ResetDay = *args.TrafficResetDay
+	}
+	if args.TrafficMonthlyAddBytes != nil {
+		in.Traffic.MonthlyAddBytes = *args.TrafficMonthlyAddBytes
+	} else if args.TrafficMonthlyAddGB != nil {
+		if *args.TrafficMonthlyAddGB <= 0 {
+			in.Traffic.MonthlyAddBytes = 0
+		} else {
+			in.Traffic.MonthlyAddBytes = uint64(*args.TrafficMonthlyAddGB * 1024 * 1024 * 1024)
+		}
 	}
 	if args.CalibrateUsedBytes != nil {
 		in.CalibrateUsedBytes = args.CalibrateUsedBytes
@@ -1992,13 +2022,15 @@ func (s *Server) mcpRotateNodeToken(ctx context.Context, rawArgs json.RawMessage
 
 func (s *Server) mcpCreateProbe(ctx context.Context, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		Name         string `json:"name"`
-		Type         string `json:"type"`
-		Target       string `json:"target"`
-		IntervalSec  int    `json:"interval_sec"`
-		Enabled      *bool  `json:"enabled"`
-		ExpectStatus int    `json:"expect_status"`
-		Keyword      string `json:"keyword"`
+		Name         string   `json:"name"`
+		Type         string   `json:"type"`
+		Target       string   `json:"target"`
+		IntervalSec  int      `json:"interval_sec"`
+		Enabled      *bool    `json:"enabled"`
+		AllNodes     *bool    `json:"all_nodes"`
+		NodeIDs      []string `json:"node_ids"`
+		ExpectStatus int      `json:"expect_status"`
+		Keyword      string   `json:"keyword"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -2007,10 +2039,16 @@ func (s *Server) mcpCreateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 	if args.Enabled != nil {
 		enabled = *args.Enabled
 	}
+	allNodes := true
+	if args.AllNodes != nil {
+		allNodes = *args.AllNodes
+	} else if len(args.NodeIDs) > 0 {
+		allNodes = false
+	}
 	if args.IntervalSec <= 0 {
 		args.IntervalSec = 60
 	}
-	p, err := s.store.CreateProbeTarget(ctx, args.Name, args.Type, args.Target, args.IntervalSec, enabled, args.ExpectStatus, args.Keyword)
+	p, err := s.store.CreateProbeTargetScoped(ctx, args.Name, args.Type, args.Target, args.IntervalSec, enabled, args.ExpectStatus, args.Keyword, allNodes, args.NodeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2020,14 +2058,16 @@ func (s *Server) mcpCreateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 
 func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (any, error) {
 	var args struct {
-		ProbeID      string  `json:"probe_id"`
-		Name         *string `json:"name"`
-		Type         *string `json:"type"`
-		Target       *string `json:"target"`
-		IntervalSec  *int    `json:"interval_sec"`
-		Enabled      *bool   `json:"enabled"`
-		ExpectStatus *int    `json:"expect_status"`
-		Keyword      *string `json:"keyword"`
+		ProbeID      string    `json:"probe_id"`
+		Name         *string   `json:"name"`
+		Type         *string   `json:"type"`
+		Target       *string   `json:"target"`
+		IntervalSec  *int      `json:"interval_sec"`
+		Enabled      *bool     `json:"enabled"`
+		AllNodes     *bool     `json:"all_nodes"`
+		NodeIDs      *[]string `json:"node_ids"`
+		ExpectStatus *int      `json:"expect_status"`
+		Keyword      *string   `json:"keyword"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
@@ -2057,6 +2097,8 @@ func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 	target := existing.Target
 	interval := existing.IntervalSec
 	enabled := existing.Enabled
+	allNodes := existing.AllNodes
+	nodeIDs := existing.NodeIDs
 	expectStatus := existing.ExpectStatus
 	keyword := existing.Keyword
 	if args.Name != nil {
@@ -2074,6 +2116,18 @@ func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 	if args.Enabled != nil {
 		enabled = *args.Enabled
 	}
+	if args.AllNodes != nil {
+		allNodes = *args.AllNodes
+		if allNodes {
+			nodeIDs = nil
+		}
+	}
+	if args.NodeIDs != nil {
+		nodeIDs = *args.NodeIDs
+		if args.AllNodes == nil {
+			allNodes = false
+		}
+	}
 	if args.ExpectStatus != nil {
 		expectStatus = *args.ExpectStatus
 	}
@@ -2081,7 +2135,7 @@ func (s *Server) mcpUpdateProbe(ctx context.Context, rawArgs json.RawMessage) (a
 		keyword = *args.Keyword
 	}
 
-	updated, err := s.store.UpdateProbeTarget(ctx, id, name, typ, target, interval, enabled, expectStatus, keyword)
+	updated, err := s.store.UpdateProbeTargetScoped(ctx, id, name, typ, target, interval, enabled, expectStatus, keyword, allNodes, nodeIDs)
 	if err != nil {
 		return nil, err
 	}

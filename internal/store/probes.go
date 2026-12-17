@@ -102,7 +102,34 @@ func validateProbeInput(name, ptype, target string) error {
 	return nil
 }
 
+func normalizeNodeIDs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (s *Store) CreateProbeTarget(ctx context.Context, name, ptype, target string, intervalSec int, enabled bool, expectStatus int, keyword string) (model.ProbeTarget, error) {
+	return s.CreateProbeTargetScoped(ctx, name, ptype, target, intervalSec, enabled, expectStatus, keyword, true, nil)
+}
+
+func (s *Store) CreateProbeTargetScoped(ctx context.Context, name, ptype, target string, intervalSec int, enabled bool, expectStatus int, keyword string, allNodes bool, nodeIDs []string) (model.ProbeTarget, error) {
 	name = strings.TrimSpace(name)
 	target = strings.TrimSpace(target)
 	keyword = strings.TrimSpace(keyword)
@@ -131,15 +158,43 @@ func (s *Store) CreateProbeTarget(ctx context.Context, name, ptype, target strin
 	if enabled {
 		en = 1
 	}
-	ptype = normalizeProbeType(ptype)
+	allInt := 0
+	if allNodes {
+		allInt = 1
+		nodeIDs = nil
+	} else {
+		nodeIDs = normalizeNodeIDs(nodeIDs)
+	}
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	_, err = s.db.ExecContext(ctx, `
-INSERT INTO probe_targets (id, name, type, target, interval_sec, enabled, expect_status, keyword, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, name, ptype, target, intervalSec, en, expectStatus, keyword, now.Unix(),
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.ProbeTarget{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO probe_targets (id, name, type, target, interval_sec, enabled, all_nodes, expect_status, keyword, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, name, ptype, target, intervalSec, en, allInt, expectStatus, keyword, now.Unix(),
 	)
 	if err != nil {
+		return model.ProbeTarget{}, err
+	}
+	var assigned []string
+	if !allNodes && len(nodeIDs) > 0 {
+		for _, nid := range nodeIDs {
+			res, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO probe_target_nodes (target_id, node_id)
+SELECT ?, id FROM nodes WHERE id = ?`, id, nid)
+			if err != nil {
+				return model.ProbeTarget{}, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				assigned = append(assigned, nid)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return model.ProbeTarget{}, err
 	}
 	return model.ProbeTarget{
@@ -149,6 +204,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		Target:       target,
 		IntervalSec:  intervalSec,
 		Enabled:      enabled,
+		AllNodes:     allNodes,
+		NodeIDs:      assigned,
 		ExpectStatus: expectStatus,
 		Keyword:      keyword,
 		CreatedAt:    now,
@@ -156,6 +213,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (s *Store) UpdateProbeTarget(ctx context.Context, id, name, ptype, target string, intervalSec int, enabled bool, expectStatus int, keyword string) (model.ProbeTarget, error) {
+	existing, err := s.GetProbeTarget(ctx, id)
+	if err != nil {
+		return model.ProbeTarget{}, err
+	}
+	return s.UpdateProbeTargetScoped(ctx, id, name, ptype, target, intervalSec, enabled, expectStatus, keyword, existing.AllNodes, existing.NodeIDs)
+}
+
+func (s *Store) UpdateProbeTargetScoped(ctx context.Context, id, name, ptype, target string, intervalSec int, enabled bool, expectStatus int, keyword string, allNodes bool, nodeIDs []string) (model.ProbeTarget, error) {
 	name = strings.TrimSpace(name)
 	target = strings.TrimSpace(target)
 	keyword = strings.TrimSpace(keyword)
@@ -179,12 +244,23 @@ func (s *Store) UpdateProbeTarget(ctx context.Context, id, name, ptype, target s
 	if enabled {
 		en = 1
 	}
-	ptype = normalizeProbeType(ptype)
+	allInt := 0
+	if allNodes {
+		allInt = 1
+		nodeIDs = nil
+	} else {
+		nodeIDs = normalizeNodeIDs(nodeIDs)
+	}
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	res, err := s.db.ExecContext(ctx, `
-UPDATE probe_targets SET name = ?, type = ?, target = ?, interval_sec = ?, enabled = ?, expect_status = ?, keyword = ? WHERE id = ?`,
-		name, ptype, target, intervalSec, en, expectStatus, keyword, id,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return model.ProbeTarget{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
+UPDATE probe_targets SET name = ?, type = ?, target = ?, interval_sec = ?, enabled = ?, all_nodes = ?, expect_status = ?, keyword = ? WHERE id = ?`,
+		name, ptype, target, intervalSec, en, allInt, expectStatus, keyword, id,
 	)
 	if err != nil {
 		return model.ProbeTarget{}, err
@@ -192,7 +268,98 @@ UPDATE probe_targets SET name = ?, type = ?, target = ?, interval_sec = ?, enabl
 	if n, _ := res.RowsAffected(); n == 0 {
 		return model.ProbeTarget{}, ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM probe_target_nodes WHERE target_id = ?`, id); err != nil {
+		return model.ProbeTarget{}, err
+	}
+	if !allNodes && len(nodeIDs) > 0 {
+		for _, nid := range nodeIDs {
+			if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO probe_target_nodes (target_id, node_id)
+SELECT ?, id FROM nodes WHERE id = ?`, id, nid); err != nil {
+				return model.ProbeTarget{}, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return model.ProbeTarget{}, err
+	}
 	return s.getProbeTargetLocked(ctx, id)
+}
+
+// SetNodeProbes updates probe-to-node assignments so that nodeID runs exactly the specified probeIDs.
+// If a currently global (all_nodes=1) probe is unchecked for nodeID, it transitions to scoped mode
+// containing all other existing nodes so other nodes are unaffected.
+func (s *Store) SetNodeProbes(ctx context.Context, nodeID string, probeIDs []string) error {
+	selected := make(map[string]bool, len(probeIDs))
+	for _, pid := range normalizeNodeIDs(probeIDs) {
+		selected[pid] = true
+	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM nodes WHERE id = ?`, nodeID).Scan(&exists); err != nil {
+		return ErrNotFound
+	}
+
+	type targetRow struct {
+		id       string
+		allNodes bool
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, all_nodes FROM probe_targets`)
+	if err != nil {
+		return err
+	}
+	var targets []targetRow
+	for rows.Next() {
+		var id string
+		var allInt int
+		if err := rows.Scan(&id, &allInt); err != nil {
+			rows.Close()
+			return err
+		}
+		targets = append(targets, targetRow{id: id, allNodes: allInt == 1})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, t := range targets {
+		want := selected[t.id]
+		if want {
+			if t.allNodes {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO probe_target_nodes (target_id, node_id) VALUES (?, ?)`, t.id, nodeID); err != nil {
+				return err
+			}
+		} else {
+			if t.allNodes {
+				if _, err := tx.ExecContext(ctx, `UPDATE probe_targets SET all_nodes = 0 WHERE id = ?`, t.id); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM probe_target_nodes WHERE target_id = ?`, t.id); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO probe_target_nodes (target_id, node_id)
+SELECT ?, id FROM nodes WHERE id != ?`, t.id, nodeID); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM probe_target_nodes WHERE target_id = ? AND node_id = ?`, t.id, nodeID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteProbeTarget(ctx context.Context, id string) error {
@@ -216,16 +383,34 @@ func (s *Store) GetProbeTarget(ctx context.Context, id string) (model.ProbeTarge
 
 func (s *Store) getProbeTargetLocked(ctx context.Context, id string) (model.ProbeTarget, error) {
 	var p model.ProbeTarget
-	var en int
+	var en, allInt int
 	var created int64
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, name, type, target, interval_sec, enabled, expect_status, keyword, created_at
-FROM probe_targets WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &p.ExpectStatus, &p.Keyword, &created)
+SELECT id, name, type, target, interval_sec, enabled, all_nodes, expect_status, keyword, created_at
+FROM probe_targets WHERE id = ?`, id).Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &allInt, &p.ExpectStatus, &p.Keyword, &created)
 	if err != nil {
 		return model.ProbeTarget{}, ErrNotFound
 	}
 	p.Enabled = en == 1
+	p.AllNodes = allInt == 1
 	p.CreatedAt = time.Unix(created, 0).UTC()
+	if !p.AllNodes {
+		rows, err := s.db.QueryContext(ctx, `SELECT node_id FROM probe_target_nodes WHERE target_id = ? ORDER BY node_id ASC`, id)
+		if err != nil {
+			return model.ProbeTarget{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var nid string
+			if err := rows.Scan(&nid); err != nil {
+				return model.ProbeTarget{}, err
+			}
+			p.NodeIDs = append(p.NodeIDs, nid)
+		}
+		if err := rows.Err(); err != nil {
+			return model.ProbeTarget{}, err
+		}
+	}
 	return p, nil
 }
 
@@ -235,8 +420,23 @@ func (s *Store) ListProbeTargets(ctx context.Context, onlyEnabled bool) ([]model
 	return s.listProbeTargetsLocked(ctx, onlyEnabled)
 }
 
+func (s *Store) ListProbeTargetsForNode(ctx context.Context, nodeID string, onlyEnabled bool) ([]model.ProbeTarget, error) {
+	all, err := s.ListProbeTargets(ctx, onlyEnabled)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.ProbeTarget, 0, len(all))
+	for _, p := range all {
+		if p.AppliesToNode(nodeID) {
+			p.NodeIDs = nil
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) listProbeTargetsLocked(ctx context.Context, onlyEnabled bool) ([]model.ProbeTarget, error) {
-	q := `SELECT id, name, type, target, interval_sec, enabled, expect_status, keyword, created_at FROM probe_targets`
+	q := `SELECT id, name, type, target, interval_sec, enabled, all_nodes, expect_status, keyword, created_at FROM probe_targets`
 	if onlyEnabled {
 		q += ` WHERE enabled = 1`
 	}
@@ -249,18 +449,42 @@ func (s *Store) listProbeTargetsLocked(ctx context.Context, onlyEnabled bool) ([
 	defer rows.Close()
 
 	list := make([]model.ProbeTarget, 0)
+	byID := make(map[string]int)
 	for rows.Next() {
 		var p model.ProbeTarget
-		var en int
+		var en, allInt int
 		var created int64
-		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &p.ExpectStatus, &p.Keyword, &created); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.Target, &p.IntervalSec, &en, &allInt, &p.ExpectStatus, &p.Keyword, &created); err != nil {
 			return nil, err
 		}
 		p.Enabled = en == 1
+		p.AllNodes = allInt == 1
 		p.CreatedAt = time.Unix(created, 0).UTC()
+		byID[p.ID] = len(list)
 		list = append(list, p)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return list, nil
+	}
+
+	mrows, err := s.db.QueryContext(ctx, `SELECT target_id, node_id FROM probe_target_nodes ORDER BY target_id ASC, node_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var tid, nid string
+		if err := mrows.Scan(&tid, &nid); err != nil {
+			return nil, err
+		}
+		if idx, ok := byID[tid]; ok && !list[idx].AllNodes {
+			list[idx].NodeIDs = append(list[idx].NodeIDs, nid)
+		}
+	}
+	return list, mrows.Err()
 }
 
 func (s *Store) InsertProbeResults(ctx context.Context, nodeID string, results []model.ProbeResult) error {
@@ -389,7 +613,7 @@ SELECT
 FROM probe_results
 WHERE node_id = ? AND target_id = ? AND ts >= ? AND ts <= ?`, nodeID, t.ID, fromUnix, toUnix).Scan(&totalCnt, &failCnt, &avgLat)
 
-		if !t.Enabled && totalCnt == 0 {
+		if (!t.Enabled || !t.AppliesToNode(nodeID)) && totalCnt == 0 {
 			continue
 		}
 
@@ -436,6 +660,7 @@ SELECT pr.node_id, pr.target_id, pt.name, COUNT(*), COALESCE(SUM(CASE WHEN pr.su
 FROM probe_results pr
 JOIN probe_targets pt ON pt.id = pr.target_id
 WHERE pr.ts >= ? AND pt.enabled = 1
+	AND (pt.all_nodes = 1 OR EXISTS (SELECT 1 FROM probe_target_nodes ptn WHERE ptn.target_id = pt.id AND ptn.node_id = pr.node_id))
 GROUP BY pr.node_id, pr.target_id, pt.name`, sinceUnix)
 	if err != nil {
 		return nil, err
@@ -477,6 +702,7 @@ JOIN (
 	GROUP BY node_id, target_id
 ) latest ON latest.node_id = pr.node_id AND latest.target_id = pr.target_id AND latest.max_ts = pr.ts
 WHERE pt.enabled = 1 AND pt.type = 'tls'
+	AND (pt.all_nodes = 1 OR EXISTS (SELECT 1 FROM probe_target_nodes ptn WHERE ptn.target_id = pt.id AND ptn.node_id = pr.node_id))
 ORDER BY pr.target_id ASC, pr.node_id ASC`, sinceUnix)
 	if err != nil {
 		return nil, err

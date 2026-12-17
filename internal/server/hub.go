@@ -160,11 +160,11 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 
 	h.logger.Info("agent connected", "node_id", nodeID)
 
-	// Push current active probe targets right after connect.
+	// Push current active probe targets assigned to this node right after connect.
 	go func() {
 		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if targets, err := h.store.ListProbeTargets(pctx, true); err == nil {
+		if targets, err := h.store.ListProbeTargetsForNode(pctx, nodeID, true); err == nil {
 			_ = la.writeMsg(pctx, model.ServerMessage{Type: "probes", Probes: targets})
 		}
 	}()
@@ -296,9 +296,9 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 	}
 }
 
-// BroadcastProbes pushes the latest enabled probe targets to all online agents.
+// BroadcastProbes pushes each online agent its latest assigned enabled probe targets.
 func (h *Hub) BroadcastProbes(ctx context.Context) {
-	targets, err := h.store.ListProbeTargets(ctx, true)
+	allTargets, err := h.store.ListProbeTargets(ctx, true)
 	if err != nil {
 		return
 	}
@@ -309,13 +309,20 @@ func (h *Hub) BroadcastProbes(ctx context.Context) {
 	}
 	h.mu.RUnlock()
 
-	msg := model.ServerMessage{Type: "probes", Probes: targets}
 	for _, la := range conns {
-		go func(a *liveAgent) {
+		nodeTargets := make([]model.ProbeTarget, 0, len(allTargets))
+		for _, t := range allTargets {
+			if t.AppliesToNode(la.nodeID) {
+				t.NodeIDs = nil
+				nodeTargets = append(nodeTargets, t)
+			}
+		}
+		msg := model.ServerMessage{Type: "probes", Probes: nodeTargets}
+		go func(a *liveAgent, m model.ServerMessage) {
 			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = a.writeMsg(pctx, msg)
-		}(la)
+			_ = a.writeMsg(pctx, m)
+		}(la, msg)
 	}
 }
 
@@ -615,6 +622,17 @@ func (h *Hub) LiveTraffic(nodeID string) (model.TrafficStats, bool) {
 		return model.TrafficStats{}, false
 	}
 	return ts.ToStats(time.Now()), true
+}
+
+func (h *Hub) LiveHostInfo(nodeID string) (*model.HostInfo, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	la, ok := h.agents[nodeID]
+	if !ok || la == nil || la.hostInfo == nil {
+		return nil, false
+	}
+	cp := *la.hostInfo
+	return &cp, true
 }
 
 // StartJanitor periodically cleans expired sessions and metrics older than retention_days,

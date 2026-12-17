@@ -20,26 +20,28 @@ const (
 
 // TrafficConfig holds per-node billing cycle & quota configuration.
 type TrafficConfig struct {
-	LimitBytes uint64 `json:"limit_bytes"` // 0 means unlimited
-	Mode       string `json:"mode"`        // both | out | in | max
-	ResetDay   int    `json:"reset_day"`   // 0 = never reset (cumulative), 1..31 = monthly reset day
+	LimitBytes      uint64 `json:"limit_bytes"`                 // 0 means unlimited
+	Mode            string `json:"mode"`                        // both | out | in | max
+	ResetDay        int    `json:"reset_day"`                   // 0 = never reset (cumulative), 1..31 = monthly reset/add day
+	MonthlyAddBytes uint64 `json:"monthly_add_bytes,omitempty"` // >0 with ResetDay>0: never reset used, add this quota on ResetDay each month
 }
 
 // TrafficStats represents current billing cycle (or cumulative) traffic usage for a node.
 type TrafficStats struct {
-	LimitBytes     uint64  `json:"limit_bytes"`
-	Mode           string  `json:"mode"`
-	ResetDay       int     `json:"reset_day"`
-	CycleStart     int64   `json:"cycle_start"`
-	NextResetAt    int64   `json:"next_reset_at"`
-	UsedIn         uint64  `json:"used_in"`
-	UsedOut        uint64  `json:"used_out"`
-	OffsetBytes    int64   `json:"offset_bytes"`
-	UsedTotal      uint64  `json:"used_total"`
-	RemainingBytes uint64  `json:"remaining_bytes"`
-	UsedPercent    float64 `json:"used_percent"`
-	BootIn         uint64  `json:"boot_in,omitempty"`
-	BootOut        uint64  `json:"boot_out,omitempty"`
+	LimitBytes      uint64  `json:"limit_bytes"`
+	Mode            string  `json:"mode"`
+	ResetDay        int     `json:"reset_day"`
+	MonthlyAddBytes uint64  `json:"monthly_add_bytes,omitempty"`
+	CycleStart      int64   `json:"cycle_start"`
+	NextResetAt     int64   `json:"next_reset_at"`
+	UsedIn          uint64  `json:"used_in"`
+	UsedOut         uint64  `json:"used_out"`
+	OffsetBytes     int64   `json:"offset_bytes"`
+	UsedTotal       uint64  `json:"used_total"`
+	RemainingBytes  uint64  `json:"remaining_bytes"`
+	UsedPercent     float64 `json:"used_percent"`
+	BootIn          uint64  `json:"boot_in,omitempty"`
+	BootOut         uint64  `json:"boot_out,omitempty"`
 }
 
 // BillingInfo stores optional VPS renewal & cost metadata.
@@ -59,9 +61,24 @@ type ProbeTarget struct {
 	Target       string    `json:"target"` // host:port for tcp/tls, URL for http, host/IP for icmp/dns
 	IntervalSec  int       `json:"interval_sec"`
 	Enabled      bool      `json:"enabled"`
+	AllNodes     bool      `json:"all_nodes"`
+	NodeIDs      []string  `json:"node_ids,omitempty"`
 	ExpectStatus int       `json:"expect_status,omitempty"` // HTTP: 0 accepts <400, otherwise exact code
 	Keyword      string    `json:"keyword,omitempty"`       // HTTP: optional response body keyword
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+// AppliesToNode reports whether this probe target should run on the given node.
+func (p ProbeTarget) AppliesToNode(nodeID string) bool {
+	if p.AllNodes {
+		return true
+	}
+	for _, id := range p.NodeIDs {
+		if id == nodeID {
+			return true
+		}
+	}
+	return false
 }
 
 // ProbeResult is a single probe measurement reported by an agent.

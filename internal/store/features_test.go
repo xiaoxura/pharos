@@ -271,3 +271,72 @@ func TestSQLiteBackupAndRestore(t *testing.T) {
 func writeFileForTest(path string, data []byte) error {
 	return os.WriteFile(path, data, 0o600)
 }
+
+func TestProbePerNodeScopingAndNodeAssignment(t *testing.T) {
+	st, ctx := newTestStore(t)
+	n1, err := st.CreateNode(ctx, NodeUpsertInput{Name: "hk-1"})
+	if err != nil {
+		t.Fatalf("create n1: %v", err)
+	}
+	n2, err := st.CreateNode(ctx, NodeUpsertInput{Name: "jp-1"})
+	if err != nil {
+		t.Fatalf("create n2: %v", err)
+	}
+
+	// Global probe applies to both nodes.
+	pGlobal, err := st.CreateProbeTarget(ctx, "GlobalCF", model.ProbeTypeTCP, "1.1.1.1:443", 60, true, 0, "")
+	if err != nil || !pGlobal.AllNodes {
+		t.Fatalf("create global probe: %+v err=%v", pGlobal, err)
+	}
+	// Scoped probe applies only to n1.
+	pOnlyN1, err := st.CreateProbeTargetScoped(ctx, "CN-CT", model.ProbeTypeTCP, "114.114.114.114:53", 60, true, 0, "", false, []string{n1.ID, "nonexistent-id"})
+	if err != nil || pOnlyN1.AllNodes || len(pOnlyN1.NodeIDs) != 1 || pOnlyN1.NodeIDs[0] != n1.ID {
+		t.Fatalf("create scoped probe: %+v err=%v", pOnlyN1, err)
+	}
+
+	list1, err := st.ListProbeTargetsForNode(ctx, n1.ID, true)
+	if err != nil || len(list1) != 2 {
+		t.Fatalf("expected 2 probes for n1, got %+v err=%v", list1, err)
+	}
+	list2, err := st.ListProbeTargetsForNode(ctx, n2.ID, true)
+	if err != nil || len(list2) != 1 || list2[0].ID != pGlobal.ID {
+		t.Fatalf("expected only global probe for n2, got %+v err=%v", list2, err)
+	}
+
+	// QueryNodeProbesRange must hide unassigned probe with 0 data on n2.
+	now := time.Now().Unix()
+	s2, err := st.QueryNodeProbesRange(ctx, n2.ID, now-3600, now+10, 1)
+	if err != nil || len(s2) != 1 || s2[0].TargetID != pGlobal.ID {
+		t.Fatalf("expected only global probe series on n2, got %+v err=%v", s2, err)
+	}
+
+	// Node-side assignment: uncheck pGlobal on n1, keep only pOnlyN1 -> pGlobal flips to scoped [n2].
+	if err := st.SetNodeProbes(ctx, n1.ID, []string{pOnlyN1.ID}); err != nil {
+		t.Fatalf("SetNodeProbes n1: %v", err)
+	}
+	gotGlobal, err := st.GetProbeTarget(ctx, pGlobal.ID)
+	if err != nil || gotGlobal.AllNodes || len(gotGlobal.NodeIDs) != 1 || gotGlobal.NodeIDs[0] != n2.ID {
+		t.Fatalf("expected pGlobal scoped to [n2], got %+v err=%v", gotGlobal, err)
+	}
+
+	// Insert probe result for pGlobal on n1 (stale) -> RecentProbeStats must ignore unassigned pair.
+	if err := st.InsertProbeResults(ctx, n1.ID, []model.ProbeResult{
+		{TargetID: pGlobal.ID, Timestamp: now - 10, LatencyMs: -1, Success: false},
+		{TargetID: pOnlyN1.ID, Timestamp: now - 10, LatencyMs: 12, Success: true},
+	}); err != nil {
+		t.Fatalf("insert results: %v", err)
+	}
+	stats, err := st.RecentProbeStats(ctx, now-120)
+	if err != nil || len(stats) != 1 || stats[0].TargetID != pOnlyN1.ID {
+		t.Fatalf("expected RecentProbeStats to exclude unassigned probe, got %+v err=%v", stats, err)
+	}
+
+	// Deleting n2 cleans up probe_target_nodes via cascade.
+	if err := st.DeleteNode(ctx, n2.ID); err != nil {
+		t.Fatalf("delete n2: %v", err)
+	}
+	gotGlobalAfter, err := st.GetProbeTarget(ctx, pGlobal.ID)
+	if err != nil || len(gotGlobalAfter.NodeIDs) != 0 {
+		t.Fatalf("expected empty NodeIDs after deleting n2, got %+v err=%v", gotGlobalAfter, err)
+	}
+}

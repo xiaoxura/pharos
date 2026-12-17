@@ -303,7 +303,7 @@ func TestAlertOfflineDoesNotFalselyResolveAndMCPPreservesProbeFields(t *testing.
 		t.Fatalf("expected CPU alert to remain firing while node is offline, active=%+v", active)
 	}
 
-	// MCP update_probe preserves expect_status and keyword when omitted.
+	// MCP update_probe preserves expect_status, keyword, and scope when omitted, and updates node_ids when provided.
 	p, err := st.CreateProbeTarget(ctx, "HTTPCheck", model.ProbeTypeHTTP, "https://example.com", 60, true, 204, "alive")
 	if err != nil {
 		t.Fatalf("create probe: %v", err)
@@ -314,8 +314,17 @@ func TestAlertOfflineDoesNotFalselyResolveAndMCPPreservesProbeFields(t *testing.
 		t.Fatalf("mcpUpdateProbe: %v", err)
 	}
 	updated := res.(model.ProbeTarget)
-	if updated.ExpectStatus != 204 || updated.Keyword != "alive" {
-		t.Fatalf("mcpUpdateProbe wiped HTTP check fields: %+v", updated)
+	if updated.ExpectStatus != 204 || updated.Keyword != "alive" || !updated.AllNodes {
+		t.Fatalf("mcpUpdateProbe wiped HTTP check or scope fields: %+v", updated)
+	}
+	scopeArgs, _ := json.Marshal(map[string]any{"probe_id": p.ID, "node_ids": []string{node.ID}})
+	resScoped, err := srv.mcpUpdateProbe(ctx, scopeArgs)
+	if err != nil {
+		t.Fatalf("mcpUpdateProbe scoped: %v", err)
+	}
+	scoped := resScoped.(model.ProbeTarget)
+	if scoped.AllNodes || len(scoped.NodeIDs) != 1 || scoped.NodeIDs[0] != node.ID {
+		t.Fatalf("expected scoped probe on node %s, got %+v", node.ID, scoped)
 	}
 
 	// Telegram transport error must not leak bot token.

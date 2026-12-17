@@ -259,10 +259,19 @@ CREATE TABLE IF NOT EXISTS probe_targets (
 	target TEXT NOT NULL,
 	interval_sec INTEGER NOT NULL DEFAULT 60,
 	enabled INTEGER NOT NULL DEFAULT 1,
+	all_nodes INTEGER NOT NULL DEFAULT 1,
 	expect_status INTEGER NOT NULL DEFAULT 0,
 	keyword TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS probe_target_nodes (
+	target_id TEXT NOT NULL REFERENCES probe_targets(id) ON DELETE CASCADE,
+	node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+	PRIMARY KEY (target_id, node_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_probe_target_nodes_node ON probe_target_nodes(node_id);
 
 CREATE TABLE IF NOT EXISTS probe_results (
 	node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -423,6 +432,7 @@ func (s *Store) ensureProbeColumns() error {
 	}
 	rows.Close()
 	for _, m := range []struct{ col, ddl string }{
+		{"all_nodes", "ALTER TABLE probe_targets ADD COLUMN all_nodes INTEGER NOT NULL DEFAULT 1"},
 		{"expect_status", "ALTER TABLE probe_targets ADD COLUMN expect_status INTEGER NOT NULL DEFAULT 0"},
 		{"keyword", "ALTER TABLE probe_targets ADD COLUMN keyword TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -489,6 +499,7 @@ func (s *Store) ensureNodeColumns() error {
 		{"traffic_limit", "ALTER TABLE nodes ADD COLUMN traffic_limit INTEGER NOT NULL DEFAULT 0"},
 		{"traffic_mode", "ALTER TABLE nodes ADD COLUMN traffic_mode TEXT NOT NULL DEFAULT 'both'"},
 		{"traffic_reset_day", "ALTER TABLE nodes ADD COLUMN traffic_reset_day INTEGER NOT NULL DEFAULT 1"},
+		{"traffic_monthly_add", "ALTER TABLE nodes ADD COLUMN traffic_monthly_add INTEGER NOT NULL DEFAULT 0"},
 		{"traffic_cycle_start", "ALTER TABLE nodes ADD COLUMN traffic_cycle_start INTEGER NOT NULL DEFAULT 0"},
 		{"traffic_used_in", "ALTER TABLE nodes ADD COLUMN traffic_used_in INTEGER NOT NULL DEFAULT 0"},
 		{"traffic_used_out", "ALTER TABLE nodes ADD COLUMN traffic_used_out INTEGER NOT NULL DEFAULT 0"},
@@ -1106,6 +1117,10 @@ func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node,
 	ts := now.Unix()
 	mode := NormalizeTrafficMode(in.Traffic.Mode)
 	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
+	monthlyAdd := in.Traffic.MonthlyAddBytes
+	if resetDay == 0 {
+		monthlyAdd = 0
+	}
 	cycleStartUnix := ts
 	if resetDay > 0 {
 		cycleStart, _ := CycleBounds(now, resetDay)
@@ -1136,14 +1151,14 @@ func (s *Store) CreateNode(ctx context.Context, in NodeUpsertInput) (model.Node,
 INSERT INTO nodes (
 	id, name, group_name, region, tags, note, hide_for_guest, bandwidth_in_mbps, bandwidth_out_mbps, token, sort_order,
 	host_info_json, last_seen_at, created_at, updated_at,
-	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_limit, traffic_mode, traffic_reset_day, traffic_monthly_add, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
 	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?, ?, ?, ?)`,
 		id, name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), normalizeTags(in.Tags),
 		strings.TrimSpace(in.Note), hideInt, bwIn, bwOut,
 		token, in.SortOrder, ts, ts,
-		in.Traffic.LimitBytes, mode, resetDay, cycleStartUnix, offset,
+		in.Traffic.LimitBytes, mode, resetDay, monthlyAdd, cycleStartUnix, offset,
 		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt, autoRenewInt,
 	)
 	if err != nil {
@@ -1169,10 +1184,10 @@ func (s *Store) UpdateNode(ctx context.Context, id string, in NodeUpsertInput) (
 
 	var cur TrafficState
 	err = tx.QueryRowContext(ctx, `
-SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_monthly_add, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out, traffic_version
 FROM nodes WHERE id = ?`, id).Scan(
-		&cur.LimitBytes, &cur.Mode, &cur.ResetDay, &cur.CycleStart,
+		&cur.LimitBytes, &cur.Mode, &cur.ResetDay, &cur.MonthlyAddBytes, &cur.CycleStart,
 		&cur.UsedIn, &cur.UsedOut, &cur.OffsetBytes, &cur.LastRawIn, &cur.LastRawOut, &cur.Version,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1186,18 +1201,26 @@ FROM nodes WHERE id = ?`, id).Scan(
 	prevMode := NormalizeTrafficMode(cur.Mode)
 	mode := NormalizeTrafficMode(in.Traffic.Mode)
 	resetDay := NormalizeResetDay(in.Traffic.ResetDay)
+	monthlyAdd := in.Traffic.MonthlyAddBytes
+	if resetDay == 0 {
+		monthlyAdd = 0
+	}
 	billing := normalizeBilling(in.Billing)
 
 	cur.LimitBytes = in.Traffic.LimitBytes
 	cur.Mode = mode
 	cur.ResetDay = resetDay
+	cur.MonthlyAddBytes = monthlyAdd
 	if resetDay == 0 {
 		if cur.CycleStart == 0 {
 			cur.CycleStart = now.Unix()
 		}
 	} else {
 		cycleStart, _ := CycleBounds(now, resetDay)
-		if cur.CycleStart == 0 || cur.CycleStart < cycleStart.Unix() {
+		if monthlyAdd > 0 {
+			// Rollover monthly-add mode: preserve existing usage and anchor cycleStart to current cycle.
+			cur.CycleStart = cycleStart.Unix()
+		} else if cur.CycleStart == 0 || cur.CycleStart < cycleStart.Unix() {
 			cur.CycleStart = cycleStart.Unix()
 			cur.UsedIn = 0
 			cur.UsedOut = 0
@@ -1239,14 +1262,14 @@ FROM nodes WHERE id = ?`, id).Scan(
 	res, err := tx.ExecContext(ctx, `
 UPDATE nodes
 SET name = ?, group_name = ?, region = ?, tags = ?, note = ?, hide_for_guest = ?, bandwidth_in_mbps = ?, bandwidth_out_mbps = ?, sort_order = ?, updated_at = ?,
-	traffic_limit = ?, traffic_mode = ?, traffic_reset_day = ?, traffic_cycle_start = ?,
+	traffic_limit = ?, traffic_mode = ?, traffic_reset_day = ?, traffic_monthly_add = ?, traffic_cycle_start = ?,
 	traffic_used_in = ?, traffic_used_out = ?, traffic_offset = ?, traffic_version = traffic_version + 1,
 	billing_price = ?, billing_currency = ?, billing_cycle = ?, expires_at = ?, billing_auto_renew = ?
 WHERE id = ?`,
 		name, strings.TrimSpace(in.GroupName), strings.TrimSpace(in.Region), normalizeTags(in.Tags),
 		strings.TrimSpace(in.Note), hideInt, bwIn, bwOut,
 		in.SortOrder, now.Unix(),
-		cur.LimitBytes, cur.Mode, cur.ResetDay, cur.CycleStart,
+		cur.LimitBytes, cur.Mode, cur.ResetDay, cur.MonthlyAddBytes, cur.CycleStart,
 		cur.UsedIn, cur.UsedOut, cur.OffsetBytes,
 		billing.Price, billing.Currency, billing.Cycle, billing.ExpiresAt, autoRenewInt, id,
 	)
@@ -1272,10 +1295,10 @@ func (s *Store) GetTrafficState(ctx context.Context, id string) (TrafficState, e
 func (s *Store) getTrafficStateLocked(ctx context.Context, id string) (TrafficState, error) {
 	var ts TrafficState
 	err := s.db.QueryRowContext(ctx, `
-SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+SELECT traffic_limit, traffic_mode, traffic_reset_day, traffic_monthly_add, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out, traffic_version
 FROM nodes WHERE id = ?`, id).Scan(
-		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
+		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.MonthlyAddBytes, &ts.CycleStart,
 		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut, &ts.Version,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1289,10 +1312,10 @@ func (s *Store) SaveTrafficState(ctx context.Context, id string, ts TrafficState
 	defer s.dbMu.RUnlock()
 	res, err := s.db.ExecContext(ctx, `
 UPDATE nodes
-SET traffic_cycle_start = ?, traffic_used_in = ?, traffic_used_out = ?,
+SET traffic_limit = ?, traffic_cycle_start = ?, traffic_used_in = ?, traffic_used_out = ?,
 	traffic_offset = ?, last_raw_net_in = ?, last_raw_net_out = ?
 WHERE id = ? AND traffic_version = ?`,
-		ts.CycleStart, ts.UsedIn, ts.UsedOut, ts.OffsetBytes, ts.LastRawIn, ts.LastRawOut, id, ts.Version,
+		ts.LimitBytes, ts.CycleStart, ts.UsedIn, ts.UsedOut, ts.OffsetBytes, ts.LastRawIn, ts.LastRawOut, id, ts.Version,
 	)
 	if err != nil {
 		return err
@@ -1330,8 +1353,9 @@ func (s *Store) DeleteNode(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	// Clean up alerts explicitly in case an existing DB's alerts table predates the FK constraint.
+	// Clean up alerts and probe assignments explicitly in case an existing DB predates FK constraints.
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM alerts WHERE node_id = ?`, id)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM probe_target_nodes WHERE node_id = ?`, id)
 	return nil
 }
 
@@ -1349,13 +1373,13 @@ func (s *Store) getNodeLocked(ctx context.Context, id string, includeToken bool)
 	var ts TrafficState
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, name, group_name, region, tags, note, hide_for_guest, bandwidth_in_mbps, bandwidth_out_mbps, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
-	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_limit, traffic_mode, traffic_reset_day, traffic_monthly_add, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
 	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
 FROM nodes WHERE id = ?`, id).Scan(
 		&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.BandwidthInMbps, &n.BandwidthOutMbps, &n.Token, &n.SortOrder,
 		&hostJSON, &lastSeen, &createdAt, &updatedAt,
-		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
+		&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.MonthlyAddBytes, &ts.CycleStart,
 		&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
 		&n.Billing.Price, &n.Billing.Currency, &n.Billing.Cycle, &n.Billing.ExpiresAt, &autoRenewInt,
 	)
@@ -1395,7 +1419,7 @@ func (s *Store) ListNodes(ctx context.Context, includeToken bool) ([]model.Node,
 	defer s.dbMu.RUnlock()
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, group_name, region, tags, note, hide_for_guest, bandwidth_in_mbps, bandwidth_out_mbps, token, sort_order, host_info_json, last_seen_at, created_at, updated_at,
-	traffic_limit, traffic_mode, traffic_reset_day, traffic_cycle_start,
+	traffic_limit, traffic_mode, traffic_reset_day, traffic_monthly_add, traffic_cycle_start,
 	traffic_used_in, traffic_used_out, traffic_offset, last_raw_net_in, last_raw_net_out,
 	billing_price, billing_currency, billing_cycle, expires_at, billing_auto_renew
 FROM nodes
@@ -1416,7 +1440,7 @@ ORDER BY sort_order ASC, created_at ASC`)
 		if err := rows.Scan(
 			&n.ID, &n.Name, &n.GroupName, &n.Region, &n.Tags, &n.Note, &hideInt, &n.BandwidthInMbps, &n.BandwidthOutMbps, &n.Token, &n.SortOrder,
 			&hostJSON, &lastSeen, &createdAt, &updatedAt,
-			&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.CycleStart,
+			&ts.LimitBytes, &ts.Mode, &ts.ResetDay, &ts.MonthlyAddBytes, &ts.CycleStart,
 			&ts.UsedIn, &ts.UsedOut, &ts.OffsetBytes, &ts.LastRawIn, &ts.LastRawOut,
 			&n.Billing.Price, &n.Billing.Currency, &n.Billing.Cycle, &n.Billing.ExpiresAt, &autoRenewInt,
 		); err != nil {

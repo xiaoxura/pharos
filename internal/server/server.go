@@ -680,6 +680,9 @@ func (s *Server) handleAdminListNodes(w http.ResponseWriter, r *http.Request) {
 		if live, ok := s.hub.LiveTraffic(n.ID); ok {
 			n.Traffic = live
 		}
+		if hi, ok := s.hub.LiveHostInfo(n.ID); ok {
+			n.HostInfo = hi
+		}
 		out = append(out, adminNode{
 			Node:   n,
 			Online: s.hub.IsOnline(n.ID),
@@ -699,15 +702,17 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		BandwidthInMbps    int     `json:"bandwidth_in_mbps"`
 		BandwidthOutMbps   int     `json:"bandwidth_out_mbps"`
 		SortOrder          int     `json:"sort_order"`
-		TrafficLimitBytes  uint64  `json:"traffic_limit_bytes"`
-		TrafficMode        string  `json:"traffic_mode"`
-		TrafficResetDay    *int    `json:"traffic_reset_day"`
-		CalibrateUsedBytes *uint64 `json:"calibrate_used_bytes"`
-		BillingPrice       float64 `json:"billing_price"`
-		BillingCurrency    string  `json:"billing_currency"`
-		BillingCycle       string  `json:"billing_cycle"`
-		ExpiresAt          int64   `json:"expires_at"`
-		BillingAutoRenew   bool    `json:"billing_auto_renew"`
+		TrafficLimitBytes      uint64  `json:"traffic_limit_bytes"`
+		TrafficMode            string  `json:"traffic_mode"`
+		TrafficResetDay        *int    `json:"traffic_reset_day"`
+		TrafficMonthlyAddBytes uint64  `json:"traffic_monthly_add_bytes"`
+		CalibrateUsedBytes     *uint64 `json:"calibrate_used_bytes"`
+		BillingPrice       float64   `json:"billing_price"`
+		BillingCurrency    string    `json:"billing_currency"`
+		BillingCycle       string    `json:"billing_cycle"`
+		ExpiresAt          int64     `json:"expires_at"`
+		BillingAutoRenew   bool      `json:"billing_auto_renew"`
+		ProbeIDs           *[]string `json:"probe_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
@@ -728,9 +733,10 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 		BandwidthOutMbps: req.BandwidthOutMbps,
 		SortOrder:        req.SortOrder,
 		Traffic: model.TrafficConfig{
-			LimitBytes: req.TrafficLimitBytes,
-			Mode:       req.TrafficMode,
-			ResetDay:   resetDay,
+			LimitBytes:      req.TrafficLimitBytes,
+			Mode:            req.TrafficMode,
+			ResetDay:        resetDay,
+			MonthlyAddBytes: req.TrafficMonthlyAddBytes,
 		},
 		Billing: model.BillingInfo{
 			Price:     req.BillingPrice,
@@ -744,6 +750,13 @@ func (s *Server) handleAdminCreateNode(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if req.ProbeIDs != nil {
+		if err := s.store.SetNodeProbes(r.Context(), node.ID, *req.ProbeIDs); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to assign probes")
+			return
+		}
+		s.hub.BroadcastProbes(r.Context())
 	}
 	writeJSON(w, http.StatusCreated, node)
 }
@@ -760,16 +773,18 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		BandwidthInMbps    int     `json:"bandwidth_in_mbps"`
 		BandwidthOutMbps   int     `json:"bandwidth_out_mbps"`
 		SortOrder          int     `json:"sort_order"`
-		TrafficLimitBytes  uint64  `json:"traffic_limit_bytes"`
-		TrafficMode        string  `json:"traffic_mode"`
-		TrafficResetDay    *int    `json:"traffic_reset_day"`
-		CalibrateUsedBytes *uint64 `json:"calibrate_used_bytes"`
+		TrafficLimitBytes      uint64  `json:"traffic_limit_bytes"`
+		TrafficMode            string  `json:"traffic_mode"`
+		TrafficResetDay        *int    `json:"traffic_reset_day"`
+		TrafficMonthlyAddBytes uint64  `json:"traffic_monthly_add_bytes"`
+		CalibrateUsedBytes     *uint64 `json:"calibrate_used_bytes"`
 		ResetCycleUsage    bool    `json:"reset_cycle_usage"`
-		BillingPrice       float64 `json:"billing_price"`
-		BillingCurrency    string  `json:"billing_currency"`
-		BillingCycle       string  `json:"billing_cycle"`
-		ExpiresAt          int64   `json:"expires_at"`
-		BillingAutoRenew   bool    `json:"billing_auto_renew"`
+		BillingPrice       float64   `json:"billing_price"`
+		BillingCurrency    string    `json:"billing_currency"`
+		BillingCycle       string    `json:"billing_cycle"`
+		ExpiresAt          int64     `json:"expires_at"`
+		BillingAutoRenew   bool      `json:"billing_auto_renew"`
+		ProbeIDs           *[]string `json:"probe_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
@@ -790,9 +805,10 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		BandwidthOutMbps: req.BandwidthOutMbps,
 		SortOrder:        req.SortOrder,
 		Traffic: model.TrafficConfig{
-			LimitBytes: req.TrafficLimitBytes,
-			Mode:       req.TrafficMode,
-			ResetDay:   resetDay,
+			LimitBytes:      req.TrafficLimitBytes,
+			Mode:            req.TrafficMode,
+			ResetDay:        resetDay,
+			MonthlyAddBytes: req.TrafficMonthlyAddBytes,
 		},
 		Billing: model.BillingInfo{
 			Price:     req.BillingPrice,
@@ -813,6 +829,13 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.ReloadTraffic(r.Context(), id)
+	if req.ProbeIDs != nil {
+		if err := s.store.SetNodeProbes(r.Context(), id, *req.ProbeIDs); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to update probe assignments")
+			return
+		}
+		s.hub.BroadcastProbes(r.Context())
+	}
 	writeJSON(w, http.StatusOK, node)
 }
 
@@ -890,13 +913,15 @@ func (s *Server) handleAdminListProbes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name         string `json:"name"`
-		Type         string `json:"type"`
-		Target       string `json:"target"`
-		IntervalSec  int    `json:"interval_sec"`
-		Enabled      *bool  `json:"enabled"`
-		ExpectStatus int    `json:"expect_status"`
-		Keyword      string `json:"keyword"`
+		Name         string   `json:"name"`
+		Type         string   `json:"type"`
+		Target       string   `json:"target"`
+		IntervalSec  int      `json:"interval_sec"`
+		Enabled      *bool    `json:"enabled"`
+		AllNodes     *bool    `json:"all_nodes"`
+		NodeIDs      []string `json:"node_ids"`
+		ExpectStatus int      `json:"expect_status"`
+		Keyword      string   `json:"keyword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
@@ -906,7 +931,13 @@ func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) 
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	p, err := s.store.CreateProbeTarget(r.Context(), req.Name, req.Type, req.Target, req.IntervalSec, enabled, req.ExpectStatus, req.Keyword)
+	allNodes := true
+	if req.AllNodes != nil {
+		allNodes = *req.AllNodes
+	} else if len(req.NodeIDs) > 0 {
+		allNodes = false
+	}
+	p, err := s.store.CreateProbeTargetScoped(r.Context(), req.Name, req.Type, req.Target, req.IntervalSec, enabled, req.ExpectStatus, req.Keyword, allNodes, req.NodeIDs)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -918,19 +949,27 @@ func (s *Server) handleAdminCreateProbe(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminUpdateProbe(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name         string `json:"name"`
-		Type         string `json:"type"`
-		Target       string `json:"target"`
-		IntervalSec  int    `json:"interval_sec"`
-		Enabled      bool   `json:"enabled"`
-		ExpectStatus int    `json:"expect_status"`
-		Keyword      string `json:"keyword"`
+		Name         string   `json:"name"`
+		Type         string   `json:"type"`
+		Target       string   `json:"target"`
+		IntervalSec  int      `json:"interval_sec"`
+		Enabled      bool     `json:"enabled"`
+		AllNodes     *bool    `json:"all_nodes"`
+		NodeIDs      []string `json:"node_ids"`
+		ExpectStatus int      `json:"expect_status"`
+		Keyword      string   `json:"keyword"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
-	p, err := s.store.UpdateProbeTarget(r.Context(), id, req.Name, req.Type, req.Target, req.IntervalSec, req.Enabled, req.ExpectStatus, req.Keyword)
+	allNodes := true
+	if req.AllNodes != nil {
+		allNodes = *req.AllNodes
+	} else if len(req.NodeIDs) > 0 {
+		allNodes = false
+	}
+	p, err := s.store.UpdateProbeTargetScoped(r.Context(), id, req.Name, req.Type, req.Target, req.IntervalSec, req.Enabled, req.ExpectStatus, req.Keyword, allNodes, req.NodeIDs)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "probe not found")
 		return
