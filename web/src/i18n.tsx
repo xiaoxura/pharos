@@ -899,6 +899,23 @@ export const EN: Record<string, string> = {
   '当前无活跃告警': 'No active alerts',
   '所有节点与拨测任务运行正常，触发告警后会在此实时展示':
     'All nodes and probes are healthy; firing alerts will appear here in real time',
+  'GitHub 加速镜像': 'GitHub Mirror',
+  '国内服务器可选择加速镜像，主控更新与托管 Agent 拉取共用此配置':
+    'Choose a mirror for mainland China servers; shared by controller updates and hosted agent sync',
+  '下载最新 Release 并严格校验 SHA-256 与二进制自检，完成后自动平滑重启':
+    'Downloads the latest Release, verifies SHA-256 and binary self-check, then restarts gracefully',
+  '同步已托管 Agent': 'Sync Hosted Agents',
+  '正在校验 SHA-256 与主控二进制...': 'Verifying SHA-256 & controller binary...',
+  '正在原子替换二进制并准备重启...': 'Applying binary & scheduling restart...',
+  '正在同步托管 Agent ({0}/{1}) {2} · {3} / {4}': 'Syncing hosted agent ({0}/{1}) {2} · {3} / {4}',
+  '正在同步托管 Agent ({0}/{1}) {2}...': 'Syncing hosted agent ({0}/{1}) {2}...',
+  '正在下载 {0} · {1} / {2}': 'Downloading {0} · {1} / {2}',
+  '正在下载 {0} · {1}': 'Downloading {0} · {1}',
+  '正在连接下载 {0}...': 'Connecting to download {0}...',
+  '主控更新进度': 'Controller update progress',
+  '上传完成，正在校验并原子替换重启...': 'Upload complete, verifying & restarting...',
+  '正在上传 {0} · {1} / {2}': 'Uploading {0} · {1} / {2}',
+  '上传更新进度': 'Upload progress',
 }
 
 interface I18nContextValue {

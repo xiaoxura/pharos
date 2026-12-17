@@ -8,6 +8,7 @@ import type {
   BackupsResponse,
   BillingCycle,
   BootstrapStatus,
+  ControllerUpdateProgressEvent,
   CustomRange,
   HostedAgentInfo,
   Incident,
@@ -28,6 +29,7 @@ import type {
   SystemUpdateInfo,
   TimeRange,
   TrafficMode,
+  UploadProgressInfo,
 } from './types'
 
 let unauthorizedHandler: (() => void) | null = null
@@ -42,6 +44,44 @@ function shouldNotifyUnauthorized(url: string, status: number): boolean {
   return true
 }
 
+function extractResponseError(status: number, text: string): string {
+  const trimmed = text.trim()
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: unknown }
+      if (parsed && typeof parsed === 'object' && parsed.error) {
+        return String(parsed.error)
+      }
+    } catch {
+      // Non-JSON response (often an HTML error page from Nginx / OpenResty / Cloudflare)
+    }
+  }
+  const looksHTML = /<!doctype|<html|<head|<body|<title|<center/i.test(trimmed)
+  if (looksHTML || status === 502 || status === 503 || status === 504 || status === 413) {
+    if (status === 504) {
+      return '网关超时 (HTTP 504)：下载耗时过长或当前镜像响应超时，建议切换其他镜像源重试'
+    }
+    if (status === 502) {
+      return '网关错误 (HTTP 502)：服务正在重启或上游代理异常，请稍后重试'
+    }
+    if (status === 503) {
+      return '服务暂不可用 (HTTP 503)，请稍后重试'
+    }
+    if (status === 413) {
+      return '上传文件过大 (HTTP 413)，请检查反向代理 client_max_body_size 配置'
+    }
+    const titleMatch = trimmed.match(/<title[^>]*>([^<]+)<\/title>/i)
+    if (titleMatch?.[1]?.trim()) {
+      return `HTTP ${status}: ${titleMatch[1].trim()}`
+    }
+    return `HTTP ${status}`
+  }
+  if (trimmed) {
+    return trimmed.length > 220 ? `${trimmed.slice(0, 220)}…` : trimmed
+  }
+  return `HTTP ${status}`
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const { headers: initHeaders, credentials, ...restInit } = init ?? {}
   const res = await fetch(url, {
@@ -53,25 +93,14 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     },
   })
   const text = await res.text()
-  let data: unknown = null
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = { error: text }
-    }
-  }
   if (!res.ok) {
     if (shouldNotifyUnauthorized(url, res.status)) {
       unauthorizedHandler?.()
     }
-    const errMsg =
-      typeof data === 'object' && data !== null && 'error' in data
-        ? String((data as { error: unknown }).error)
-        : `HTTP ${res.status}`
-    throw new Error(errMsg)
+    throw new Error(extractResponseError(res.status, text))
   }
-  return data as T
+  if (!text) return null as T
+  return JSON.parse(text) as T
 }
 
 export interface NodeUpsertPayload {
@@ -388,10 +417,92 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  adminUpdateUpload: (file: File) => {
+  adminUpdateFromGitHubStream: async (
+    payload: {
+      mirror?: string
+      sync_agents?: boolean
+      force?: boolean
+    },
+    onEvent?: (ev: ControllerUpdateProgressEvent) => void,
+  ): Promise<SystemUpdateApplyResult> => {
+    const res = await fetch('/api/admin/system/update/github?stream=1', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/x-ndjson',
+      },
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) {
+      if (shouldNotifyUnauthorized('/api/admin/system/update/github', res.status)) {
+        unauthorizedHandler?.()
+      }
+      const text = await res.text()
+      throw new Error(extractResponseError(res.status, text))
+    }
+
+    const ct = res.headers.get('content-type') || ''
+    if (!ct.includes('ndjson') || !res.body) {
+      return (await res.json()) as SystemUpdateApplyResult
+    }
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    let finalResult: SystemUpdateApplyResult | null = null
+    let streamError: string | null = null
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim()
+      if (!trimmed) return
+      const ev = JSON.parse(trimmed) as ControllerUpdateProgressEvent
+      onEvent?.(ev)
+      if (ev.type === 'done') {
+        finalResult = {
+          ok: Boolean(ev.ok),
+          from_version: ev.from_version ?? '',
+          to_version: ev.to_version ?? '',
+          synced_agents: ev.synced_agents ?? [],
+          restarting: Boolean(ev.restarting),
+        }
+      } else if (ev.type === 'error') {
+        streamError = ev.error || '在线更新失败'
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let idx = buf.indexOf('\n')
+      while (idx >= 0) {
+        const line = buf.slice(0, idx)
+        buf = buf.slice(idx + 1)
+        handleLine(line)
+        idx = buf.indexOf('\n')
+      }
+    }
+    if (buf.trim()) {
+      handleLine(buf)
+    }
+    if (streamError) {
+      throw new Error(streamError)
+    }
+    if (!finalResult) {
+      throw new Error('更新连接提前中断，请稍后刷新检查版本')
+    }
+    return finalResult
+  },
+
+  adminUpdateUpload: (file: File, onProgress?: (info: UploadProgressInfo) => void) => {
     const form = new FormData()
     form.append('file', file)
-    return uploadForm<SystemUpdateApplyResult>('/api/admin/system/update/upload', form)
+    return uploadFormWithProgress<SystemUpdateApplyResult>(
+      '/api/admin/system/update/upload',
+      form,
+      onProgress,
+    )
   },
 
   adminUploadAgentBinary: (file: File, name: string) => {
@@ -421,17 +532,11 @@ export const api = {
       body: JSON.stringify(payload),
     })
     if (!res.ok) {
-      const text = await res.text()
-      let msg = `请求失败 (${res.status})`
-      if (text) {
-        try {
-          const parsed = JSON.parse(text) as { error?: string }
-          if (parsed.error) msg = parsed.error
-        } catch {
-          msg = text
-        }
+      if (shouldNotifyUnauthorized('/api/admin/system/agents/sync', res.status)) {
+        unauthorizedHandler?.()
       }
-      throw new Error(msg)
+      const text = await res.text()
+      throw new Error(extractResponseError(res.status, text))
     }
 
     const ct = res.headers.get('content-type') || ''
@@ -501,23 +606,58 @@ async function uploadForm<T>(url: string, form: FormData): Promise<T> {
     body: form,
   })
   const text = await res.text()
-  let data: unknown = null
-  if (text) {
-    try {
-      data = JSON.parse(text)
-    } catch {
-      data = { error: text }
-    }
-  }
   if (!res.ok) {
     if (shouldNotifyUnauthorized(url, res.status)) {
       unauthorizedHandler?.()
     }
-    const msg =
-      typeof data === 'object' && data !== null && 'error' in data
-        ? String((data as { error: unknown }).error)
-        : `HTTP ${res.status}`
-    throw new Error(msg)
+    throw new Error(extractResponseError(res.status, text))
   }
-  return data as T
+  return JSON.parse(text) as T
+}
+
+function uploadFormWithProgress<T>(
+  url: string,
+  form: FormData,
+  onProgress?: (info: UploadProgressInfo) => void,
+): Promise<T> {
+  if (!onProgress) {
+    return uploadForm<T>(url, form)
+  }
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', url, true)
+    xhr.withCredentials = true
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        const pct = Math.min(100, Math.round((e.loaded / e.total) * 100))
+        onProgress({
+          loaded: e.loaded,
+          total: e.total,
+          percent: pct,
+          stage: pct >= 100 ? 'verifying' : 'uploading',
+        })
+      }
+    }
+    xhr.upload.onload = () => {
+      onProgress({ loaded: 1, total: 1, percent: 100, stage: 'verifying' })
+    }
+    xhr.onerror = () => reject(new Error('网络错误，上传中断'))
+    xhr.onabort = () => reject(new Error('上传已取消'))
+    xhr.onload = () => {
+      const text = xhr.responseText || ''
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (shouldNotifyUnauthorized(url, xhr.status)) {
+          unauthorizedHandler?.()
+        }
+        reject(new Error(extractResponseError(xhr.status, text)))
+        return
+      }
+      try {
+        resolve(JSON.parse(text) as T)
+      } catch {
+        reject(new Error('服务器返回格式异常'))
+      }
+    }
+    xhr.send(form)
+  })
 }

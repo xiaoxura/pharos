@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -473,6 +474,21 @@ func downloadVerifiedToTemp(ctx context.Context, client *http.Client, rawURL, ex
 	return downloadVerifiedToTempWithProgress(ctx, client, rawURL, expectedSHA, dir, pattern, maxBytes, nil)
 }
 
+func formatDownloadStatusError(statusCode int) error {
+	switch statusCode {
+	case http.StatusGatewayTimeout:
+		return errors.New("HTTP 504 网关超时（镜像响应超时，建议切换其他镜像源或直连重试）")
+	case http.StatusBadGateway:
+		return errors.New("HTTP 502 网关错误（镜像节点异常，建议切换其他镜像源重试）")
+	case http.StatusServiceUnavailable:
+		return errors.New("HTTP 503 服务暂不可用（镜像节点过载，请稍后或切换镜像重试）")
+	case http.StatusTooManyRequests:
+		return errors.New("HTTP 429 请求过于频繁（当前镜像或 GitHub 触发限流，请切换镜像重试）")
+	default:
+		return fmt.Errorf("下载返回 HTTP %d", statusCode)
+	}
+}
+
 func downloadVerifiedToTempWithProgress(ctx context.Context, client *http.Client, rawURL, expectedSHA, dir, pattern string, maxBytes int64, onProgress downloadProgressFunc) (string, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -485,7 +501,7 @@ func downloadVerifiedToTempWithProgress(ctx context.Context, client *http.Client
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+		return "", "", formatDownloadStatusError(resp.StatusCode)
 	}
 
 	tmp, err := os.CreateTemp(dir, pattern)
@@ -595,6 +611,23 @@ func atomicReplaceExecutable(exePath, newBinPath string) error {
 	return nil
 }
 
+type controllerUpdateEvent struct {
+	Type         string   `json:"type"`
+	Stage        string   `json:"stage,omitempty"`
+	Name         string   `json:"name,omitempty"`
+	Index        int      `json:"index,omitempty"`
+	Total        int      `json:"total,omitempty"`
+	Downloaded   int64    `json:"downloaded,omitempty"`
+	TotalBytes   int64    `json:"total_bytes,omitempty"`
+	Percent      int      `json:"percent,omitempty"`
+	OK           bool     `json:"ok,omitempty"`
+	FromVersion  string   `json:"from_version,omitempty"`
+	ToVersion    string   `json:"to_version,omitempty"`
+	SyncedAgents []string `json:"synced_agents,omitempty"`
+	Restarting   bool     `json:"restarting,omitempty"`
+	Error        string   `json:"error,omitempty"`
+}
+
 func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Request) {
 	exePath, canUpdate, reason := canSelfUpdateExecutable()
 	if !canUpdate {
@@ -625,37 +658,79 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 	}
 	defer selfUpdateInProgress.Store(false)
 
+	wantStream := r.URL.Query().Get("stream") == "1" || strings.Contains(r.Header.Get("Accept"), "application/x-ndjson")
+	var flusher http.Flusher
+	var emitMu sync.Mutex
+	if wantStream {
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			flusher = f
+			flusher.Flush()
+		}
+	}
+	emit := func(ev controllerUpdateEvent) {
+		if !wantStream {
+			return
+		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		b, err := json.Marshal(ev)
+		if err != nil {
+			return
+		}
+		_, _ = w.Write(append(b, '\n'))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	fail := func(code int, msg string) {
+		if wantStream {
+			emit(controllerUpdateEvent{Type: "error", Error: msg})
+			return
+		}
+		writeError(w, code, msg)
+	}
+
 	relBase := "https://github.com/" + defaultPharosGitHubRepo + "/releases/latest/download"
 	client := &http.Client{Timeout: 180 * time.Second}
 
+	emit(controllerUpdateEvent{Type: "stage", Stage: "checksums"})
 	// Fetch checksums.txt (via mirror if specified)
 	csReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, applyMirror(mirrorPrefix, relBase+"/checksums.txt"), nil)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
 	csReq.Header.Set("User-Agent", "pharos/"+version.Version)
 	csResp, err := client.Do(csReq)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("下载 checksums.txt 失败: %v", err))
+		fail(http.StatusBadGateway, fmt.Sprintf("下载 checksums.txt 失败: %v", err))
 		return
 	}
 	checksums := parseChecksumsMap(csResp.Body)
 	_ = csResp.Body.Close()
 	if csResp.StatusCode != http.StatusOK || len(checksums) == 0 {
-		writeError(w, http.StatusBadGateway, "无法获取有效的 Release checksums.txt")
+		if csResp.StatusCode != http.StatusOK {
+			fail(http.StatusBadGateway, fmt.Sprintf("获取校验清单失败：%v", formatDownloadStatusError(csResp.StatusCode)))
+		} else {
+			fail(http.StatusBadGateway, "无法获取有效的 Release checksums.txt")
+		}
 		return
 	}
 
 	assetName := fmt.Sprintf("pharos-linux-%s", runtime.GOARCH)
 	wantSHA := checksums[assetName]
 	if wantSHA == "" {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("checksums.txt 中未找到 %s", assetName))
+		fail(http.StatusBadGateway, fmt.Sprintf("checksums.txt 中未找到 %s", assetName))
 		return
 	}
 
+	emit(controllerUpdateEvent{Type: "progress", Stage: "downloading", Name: assetName, Percent: 0})
 	exeDir := filepath.Dir(exePath)
-	tmpPath, _, err := downloadVerifiedToTemp(
+	tmpPath, _, err := downloadVerifiedToTempWithProgress(
 		r.Context(),
 		client,
 		applyMirror(mirrorPrefix, relBase+"/"+assetName),
@@ -663,9 +738,23 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 		exeDir,
 		".pharos-update-*",
 		maxControllerUploadSize,
+		func(downloaded, total int64) {
+			pct := 0
+			if total > 0 {
+				pct = int(min(100, downloaded*100/total))
+			}
+			emit(controllerUpdateEvent{
+				Type:       "progress",
+				Stage:      "downloading",
+				Name:       assetName,
+				Downloaded: downloaded,
+				TotalBytes: total,
+				Percent:    pct,
+			})
+		},
 	)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("下载主控二进制失败: %v", err))
+		fail(http.StatusBadGateway, fmt.Sprintf("下载主控二进制失败: %v", err))
 		return
 	}
 	defer func() {
@@ -674,13 +763,14 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 		}
 	}()
 
+	emit(controllerUpdateEvent{Type: "stage", Stage: "verifying", Name: assetName, Percent: 100})
 	detectedVer, err := verifyControllerBinary(r.Context(), tmpPath)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		fail(http.StatusBadRequest, err.Error())
 		return
 	}
 	if !req.Force && !compareSemver(detectedVer, version.Version) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("当前已是最新版本 v%s（远端 v%s）", version.Version, detectedVer))
+		fail(http.StatusBadRequest, fmt.Sprintf("当前已是最新版本 v%s（远端 v%s）", version.Version, detectedVer))
 		return
 	}
 
@@ -697,6 +787,7 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 				targetSet[h.Name] = true
 			}
 		}
+		pendingAgents := make([]string, 0, len(targetSet))
 		for _, agName := range allAgentTargets {
 			if !targetSet[agName] {
 				continue
@@ -709,7 +800,20 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 			if curSHA, _, err := s.inspectHostedAgent(dest, agName); err == nil && strings.EqualFold(curSHA, agSHA) {
 				continue
 			}
-			agTmp, _, err := downloadVerifiedToTemp(
+			pendingAgents = append(pendingAgents, agName)
+		}
+		for idx, agName := range pendingAgents {
+			agSHA := checksums[agName]
+			dest := filepath.Join(s.agentsDir, agName)
+			emit(controllerUpdateEvent{
+				Type:    "progress",
+				Stage:   "syncing_agent",
+				Name:    agName,
+				Index:   idx + 1,
+				Total:   len(pendingAgents),
+				Percent: 0,
+			})
+			agTmp, _, err := downloadVerifiedToTempWithProgress(
 				r.Context(),
 				client,
 				applyMirror(mirrorPrefix, relBase+"/"+agName),
@@ -717,6 +821,22 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 				s.agentsDir,
 				".agent-sync-*",
 				maxAgentUploadSize,
+				func(downloaded, total int64) {
+					pct := 0
+					if total > 0 {
+						pct = int(min(100, downloaded*100/total))
+					}
+					emit(controllerUpdateEvent{
+						Type:       "progress",
+						Stage:      "syncing_agent",
+						Name:       agName,
+						Index:      idx + 1,
+						Total:      len(pendingAgents),
+						Downloaded: downloaded,
+						TotalBytes: total,
+						Percent:    pct,
+					})
+				},
 			)
 			if err != nil {
 				continue
@@ -734,8 +854,9 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	emit(controllerUpdateEvent{Type: "stage", Stage: "applying", Name: assetName, Percent: 100})
 	if err := atomicReplaceExecutable(exePath, tmpPath); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		fail(http.StatusInternalServerError, err.Error())
 		return
 	}
 	tmpPath = "" // renamed successfully
@@ -743,15 +864,26 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 	s.logger.Info("controller binary updated from GitHub, scheduling graceful restart",
 		"from", version.Version, "to", detectedVer, "synced_agents", syncedAgents)
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"from_version":  version.Version,
-		"to_version":    detectedVer,
-		"synced_agents": syncedAgents,
-		"restarting":    true,
-	})
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
+	if wantStream {
+		emit(controllerUpdateEvent{
+			Type:         "done",
+			OK:           true,
+			FromVersion:  version.Version,
+			ToVersion:    detectedVer,
+			SyncedAgents: syncedAgents,
+			Restarting:   true,
+		})
+	} else {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"from_version":  version.Version,
+			"to_version":    detectedVer,
+			"synced_agents": syncedAgents,
+			"restarting":    true,
+		})
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 	}
 	go func() {
 		time.Sleep(450 * time.Millisecond)

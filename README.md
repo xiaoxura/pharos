@@ -8,11 +8,11 @@
   <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-Lightweight Go server probe & VPS monitoring dashboard: zero-CGO dual binaries in a single monorepo (`pharos` controller + lightweight `pharos-agent`), real-time hardware and network telemetry, managed node groups, monthly traffic quotas, network latency/packet-loss probing, VPS billing tracker, built-in MCP Server for AI Agent ops, and a minimalist Oink UI frontend embedded via `go:embed`.
+Lightweight Go server probe & VPS monitoring dashboard: zero-CGO dual binaries in a single monorepo (`pharos` controller + lightweight `pharos-agent`), real-time hardware and network telemetry, managed node groups, monthly traffic quotas, network latency/packet-loss probing, VPS billing tracker, built-in MCP Server for AI Agent ops, and a minimalist web console embedded via `go:embed`.
 
 ```mermaid
 flowchart LR
-    Web["Web Console (Oink UI + ECharts)"] -->|HTTP / WS| Server["pharos Controller (SQLite WAL)"]
+    Web["Web Console"] -->|HTTP / WS| Server["pharos Controller (SQLite WAL)"]
     AI["AI Agent (MCP Client)"] -->|Streamable HTTP / pharos mcp| Server
     Agent["pharos-agent (Monitored Node)"] -->|WS Metrics + Probe Push| Server
 ```
@@ -22,8 +22,8 @@ flowchart LR
 - **Single Monorepo, Dual Zero-CGO Binaries**
   - `pharos`: Single controller binary with embedded web UI, pure-Go SQLite (`modernc.org/sqlite`), self-hosted install scripts, plus built-in `server`, `agent`, `mcp`, and `update` subcommands.
   - `pharos-agent`: Ultra-lightweight standalone agent without SQLite or web assets — ideal for low-spec VPS instances.
-- **Minimalist UI & Navigation (Oink UI)**
-  - Crafted with Oink UI and `Maple Mono NF CN`, featuring Light / Warm Dark themes, Card / Table views, unified pagination across all data views, and a `Ctrl+K` / `⌘K` global command palette.
+- **Minimalist UI & Navigation**
+  - Clean responsive interface featuring Light / Warm Dark themes, Card / Table views, unified pagination across all data views, and a `Ctrl+K` / `⌘K` global command palette.
   - Built-in offline SVG flags for 80+ countries/regions with automatic GeoIP lookup (bypassing proxy environment variables).
   - Full client-side URL routing (`/`, `/nodes/:id`, `/admin/*`) so refreshing or sharing links preserves the exact view.
 - **Node Group Management**
@@ -302,3 +302,8 @@ server:
 - By default, client IP is resolved from `X-Forwarded-For` **right-to-left**, skipping trusted proxies and picking the first untrusted hop (client-spoofed leftmost entries are ignored). Ensure Nginx sets `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (Caddy sets it automatically).
 - `X-Real-IP` / `CF-Connecting-IP` are **ignored by default** unless `client_ip_header` is explicitly configured.
 - Forward `X-Forwarded-Proto` and `Host` (or `X-Forwarded-Host`) for `Secure` cookies and same-origin checks, and enable WebSocket Upgrade + disable proxy buffering on `/api/agent/ws` and `/api/stream`.
+
+## Frontend & Tech Stack
+
+- **Backend**: Pure Go (zero CGO) with `modernc.org/sqlite` (WAL mode) and embedded static assets via `go:embed`.
+- **Frontend**: Built with React, TypeScript, **Oink UI**, **ECharts**, and `Maple Mono NF CN`.

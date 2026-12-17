@@ -159,6 +159,23 @@ export function SettingsPanel({
   const [savingMirror, setSavingMirror] = useState(false)
   const [syncAgentsOnUpdate, setSyncAgentsOnUpdate] = useState(true)
   const [updatingController, setUpdatingController] = useState(false)
+  const [controllerUpdateMode, setControllerUpdateMode] = useState<'github' | 'upload' | null>(null)
+  const [controllerUpdateProgress, setControllerUpdateProgress] = useState<{
+    stage: 'checksums' | 'downloading' | 'verifying' | 'syncing_agent' | 'applying'
+    name: string
+    index?: number
+    total?: number
+    downloaded: number
+    totalBytes: number
+    percent: number
+  } | null>(null)
+  const [controllerUploadProgress, setControllerUploadProgress] = useState<{
+    fileName: string
+    loaded: number
+    total: number
+    percent: number
+    stage: 'uploading' | 'verifying'
+  } | null>(null)
   const [confirmGitHubUpdate, setConfirmGitHubUpdate] = useState(false)
   const [controllerFile, setControllerFile] = useState<File | null>(null)
   const [confirmUploadUpdate, setConfirmUploadUpdate] = useState(false)
@@ -459,39 +476,91 @@ export function SettingsPanel({
   }
 
   async function handleGitHubUpdate() {
+    setConfirmGitHubUpdate(false)
     setUpdatingController(true)
+    setControllerUpdateMode('github')
+    setControllerUpdateProgress({
+      stage: 'checksums',
+      name: '',
+      downloaded: 0,
+      totalBytes: 0,
+      percent: 0,
+    })
     try {
-      const res = await api.adminUpdateFromGitHub({
-        mirror: updateMirror.trim(),
-        sync_agents: syncAgentsOnUpdate,
-        force: true,
-      })
-      setConfirmGitHubUpdate(false)
+      const res = await api.adminUpdateFromGitHubStream(
+        {
+          mirror: updateMirror.trim(),
+          sync_agents: syncAgentsOnUpdate,
+          force: true,
+        },
+        (ev) => {
+          if (ev.type === 'stage' && ev.stage) {
+            setControllerUpdateProgress((prev) => ({
+              stage: ev.stage!,
+              name: ev.name ?? prev?.name ?? '',
+              index: ev.index ?? prev?.index,
+              total: ev.total ?? prev?.total,
+              downloaded: ev.downloaded ?? prev?.downloaded ?? 0,
+              totalBytes: ev.total_bytes ?? prev?.totalBytes ?? 0,
+              percent: ev.percent ?? (ev.stage === 'checksums' ? 5 : 100),
+            }))
+          } else if (ev.type === 'progress' && ev.stage) {
+            setControllerUpdateProgress({
+              stage: ev.stage,
+              name: ev.name ?? '',
+              index: ev.index,
+              total: ev.total,
+              downloaded: ev.downloaded ?? 0,
+              totalBytes: ev.total_bytes ?? 0,
+              percent: ev.percent ?? 0,
+            })
+          }
+        },
+      )
       toast.success(tf('主控已更新至 v{0}，正在重启...', res.to_version))
       waitForRestartAndReload(res.to_version)
     } catch (err) {
       toast.danger(err instanceof Error ? err.message : t('在线更新失败'))
-      setConfirmGitHubUpdate(false)
     } finally {
       setUpdatingController(false)
+      setControllerUpdateMode(null)
+      setControllerUpdateProgress(null)
     }
   }
 
   async function handleUploadControllerUpdate() {
     if (!controllerFile) return
+    const file = controllerFile
+    setConfirmUploadUpdate(false)
     setUpdatingController(true)
+    setControllerUpdateMode('upload')
+    setControllerUploadProgress({
+      fileName: file.name,
+      loaded: 0,
+      total: file.size,
+      percent: 0,
+      stage: 'uploading',
+    })
     try {
-      const res = await api.adminUpdateUpload(controllerFile)
-      setConfirmUploadUpdate(false)
+      const res = await api.adminUpdateUpload(file, (info) => {
+        setControllerUploadProgress({
+          fileName: file.name,
+          loaded: info.loaded,
+          total: info.total || file.size,
+          percent: info.percent,
+          stage: info.stage,
+        })
+      })
       setControllerFile(null)
       toast.success(tf('主控已更新至 v{0}，正在重启...', res.to_version))
       waitForRestartAndReload(res.to_version)
     } catch (err) {
       toast.danger(err instanceof Error ? err.message : t('上传更新失败'))
-      setConfirmUploadUpdate(false)
       setControllerFile(null)
     } finally {
       setUpdatingController(false)
+      setControllerUpdateMode(null)
+      setControllerUploadProgress(null)
     }
   }
 
@@ -1074,16 +1143,17 @@ export function SettingsPanel({
           </Row>
 
           <Row
-            label={t('从 GitHub 在线更新')}
-            description={t('下载最新 Release 并严格校验 SHA-256 与二进制自检，国内服务器可填写 https:// 加速镜像前缀')}
-            controlWidth={420}
+            label={t('GitHub 加速镜像')}
+            description={t('国内服务器可选择加速镜像，主控更新与托管 Agent 拉取共用此配置')}
+            controlWidth={380}
             stack="auto"
           >
-            <div className="space-y-2 w-full sm:min-w-[360px]">
-              <div className="flex items-center gap-2 w-full">
+            <div className="space-y-2 w-full">
+              <div className="flex items-center justify-end gap-2 w-full">
                 <div className="flex-1 min-w-0">
                   <Select
                     size="sm"
+                    block
                     value={
                       customMirrorMode
                         ? MIRROR_CUSTOM_VALUE
@@ -1120,6 +1190,7 @@ export function SettingsPanel({
                   type="button"
                   variant={mirrorDirty ? 'primary' : 'outline'}
                   size="sm"
+                  className="shrink-0 whitespace-nowrap"
                   loading={savingMirror}
                   onClick={() => void handleSaveMirror()}
                 >
@@ -1136,37 +1207,146 @@ export function SettingsPanel({
                   clearable
                 />
               )}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-2 text-xs ph-text-2">
-                  <Switch
-                    size="sm"
-                    checked={syncAgentsOnUpdate}
-                    onChange={setSyncAgentsOnUpdate}
-                    aria-label={t('同步已托管 Agent 到主控')}
-                  />
-                  <span>{t('同步已托管 Agent 到主控')}</span>
-                </div>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  disabled={!updateInfo?.can_self_update || updatingController}
-                  loading={updatingController && confirmGitHubUpdate}
-                  onClick={() => setConfirmGitHubUpdate(true)}
-                >
-                  <ArrowUpCircle className="w-3.5 h-3.5" />
-                  {t('在线拉取更新')}
-                </Button>
+            </div>
+          </Row>
+
+          <Row
+            label={t('从 GitHub 在线更新')}
+            description={
+              <div className="space-y-2">
+                <div>{t('下载最新 Release 并严格校验 SHA-256 与二进制自检，完成后自动平滑重启')}</div>
+                {controllerUpdateProgress && (
+                  <div className="space-y-1 pt-0.5 max-w-md">
+                    <div className="flex items-center justify-between gap-2 text-[11px] ph-text-2 tabular">
+                      <span className="truncate">
+                        {controllerUpdateProgress.stage === 'checksums'
+                          ? t('正在获取校验清单 checksums.txt...')
+                          : controllerUpdateProgress.stage === 'verifying'
+                            ? t('正在校验 SHA-256 与主控二进制...')
+                            : controllerUpdateProgress.stage === 'applying'
+                              ? t('正在原子替换二进制并准备重启...')
+                              : controllerUpdateProgress.stage === 'syncing_agent'
+                                ? controllerUpdateProgress.totalBytes > 0
+                                  ? tf(
+                                      '正在同步托管 Agent ({0}/{1}) {2} · {3} / {4}',
+                                      controllerUpdateProgress.index ?? 1,
+                                      controllerUpdateProgress.total ?? 1,
+                                      controllerUpdateProgress.name,
+                                      formatBytes(controllerUpdateProgress.downloaded),
+                                      formatBytes(controllerUpdateProgress.totalBytes),
+                                    )
+                                  : tf(
+                                      '正在同步托管 Agent ({0}/{1}) {2}...',
+                                      controllerUpdateProgress.index ?? 1,
+                                      controllerUpdateProgress.total ?? 1,
+                                      controllerUpdateProgress.name,
+                                    )
+                                : controllerUpdateProgress.totalBytes > 0
+                                  ? tf(
+                                      '正在下载 {0} · {1} / {2}',
+                                      controllerUpdateProgress.name,
+                                      formatBytes(controllerUpdateProgress.downloaded),
+                                      formatBytes(controllerUpdateProgress.totalBytes),
+                                    )
+                                  : controllerUpdateProgress.downloaded > 0
+                                    ? tf(
+                                        '正在下载 {0} · {1}',
+                                        controllerUpdateProgress.name,
+                                        formatBytes(controllerUpdateProgress.downloaded),
+                                      )
+                                    : tf('正在连接下载 {0}...', controllerUpdateProgress.name)}
+                      </span>
+                      <span className="shrink-0 font-medium">
+                        {controllerUpdateProgress.stage === 'checksums'
+                          ? ''
+                          : `${controllerUpdateProgress.percent}%`}
+                      </span>
+                    </div>
+                    <Progress
+                      size="sm"
+                      value={
+                        controllerUpdateProgress.stage === 'checksums'
+                          ? 10
+                          : controllerUpdateProgress.stage === 'verifying' ||
+                              controllerUpdateProgress.stage === 'applying'
+                            ? 100
+                            : controllerUpdateProgress.totalBytes > 0
+                              ? controllerUpdateProgress.percent
+                              : 15
+                      }
+                      tone="accent"
+                      noDoneState
+                      label={t('主控更新进度')}
+                    />
+                  </div>
+                )}
               </div>
+            }
+            controlWidth={380}
+            stack="auto"
+          >
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-3 w-full">
+              <label className="inline-flex items-center gap-2 text-xs ph-text-2 whitespace-nowrap cursor-pointer">
+                <Switch
+                  size="sm"
+                  checked={syncAgentsOnUpdate}
+                  onChange={setSyncAgentsOnUpdate}
+                  disabled={updatingController}
+                  aria-label={t('同步已托管 Agent 到主控')}
+                />
+                <span>{t('同步已托管 Agent')}</span>
+              </label>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="shrink-0 whitespace-nowrap"
+                disabled={!updateInfo?.can_self_update || updatingController}
+                loading={updatingController && controllerUpdateMode === 'github'}
+                onClick={() => setConfirmGitHubUpdate(true)}
+              >
+                <ArrowUpCircle className="w-3.5 h-3.5" />
+                {t('在线拉取更新')}
+              </Button>
             </div>
           </Row>
 
           <Row
             label={t('上传二进制热更新')}
-            description={tf(
-              '适合国内主控无法直连 GitHub 的场景：直接上传 {0}，校验通过后原子替换并平滑重启（旧文件备份为 .prev）',
-              expectedControllerAsset,
-            )}
+            description={
+              <div className="space-y-2">
+                <div>
+                  {tf(
+                    '适合国内主控无法直连 GitHub 的场景：直接上传 {0}，校验通过后原子替换并平滑重启（旧文件备份为 .prev）',
+                    expectedControllerAsset,
+                  )}
+                </div>
+                {controllerUploadProgress && (
+                  <div className="space-y-1 pt-0.5 max-w-md">
+                    <div className="flex items-center justify-between gap-2 text-[11px] ph-text-2 tabular">
+                      <span className="truncate">
+                        {controllerUploadProgress.stage === 'verifying'
+                          ? t('上传完成，正在校验并原子替换重启...')
+                          : tf(
+                              '正在上传 {0} · {1} / {2}',
+                              controllerUploadProgress.fileName,
+                              formatBytes(controllerUploadProgress.loaded),
+                              formatBytes(controllerUploadProgress.total),
+                            )}
+                      </span>
+                      <span className="shrink-0 font-medium">{controllerUploadProgress.percent}%</span>
+                    </div>
+                    <Progress
+                      size="sm"
+                      value={controllerUploadProgress.percent}
+                      tone="accent"
+                      noDoneState
+                      label={t('上传更新进度')}
+                    />
+                  </div>
+                )}
+              </div>
+            }
           >
             <input
               ref={controllerFileRef}
@@ -1186,6 +1366,8 @@ export function SettingsPanel({
               type="button"
               variant="outline"
               size="sm"
+              className="whitespace-nowrap"
+              loading={updatingController && controllerUpdateMode === 'upload'}
               disabled={!updateInfo?.can_self_update || updatingController}
               onClick={() => controllerFileRef.current?.click()}
             >

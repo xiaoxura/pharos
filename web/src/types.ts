@@ -409,6 +409,30 @@ export interface SystemUpdateApplyResult {
   restarting: boolean
 }
 
+export interface ControllerUpdateProgressEvent {
+  type: 'stage' | 'progress' | 'done' | 'error'
+  stage?: 'checksums' | 'downloading' | 'verifying' | 'syncing_agent' | 'applying'
+  name?: string
+  index?: number
+  total?: number
+  downloaded?: number
+  total_bytes?: number
+  percent?: number
+  ok?: boolean
+  from_version?: string
+  to_version?: string
+  synced_agents?: string[]
+  restarting?: boolean
+  error?: string
+}
+
+export interface UploadProgressInfo {
+  loaded: number
+  total: number
+  percent: number
+  stage: 'uploading' | 'verifying'
+}
+
 export interface AgentBinaryUploadResult {
   ok: boolean
   name: string

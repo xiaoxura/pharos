@@ -8,11 +8,11 @@
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
-轻量级 Go 服务器探针与 VPS 监控面板：单仓库零 CGO 双二进制（`pharos` 主控 + 轻量 `pharos-agent`）、实时硬件与网络监控、节点分组管理、月流量配额统计、网络延迟/丢包探针、VPS 账单管理、内置 MCP Server（AI Agent 运维）以及基于 Oink UI 的极简前端内嵌（`go:embed`）。
+轻量级 Go 服务器探针与 VPS 监控面板：单仓库零 CGO 双二进制（`pharos` 主控 + 轻量 `pharos-agent`）、实时硬件与网络监控、节点分组管理、月流量配额统计、网络延迟/丢包探针、VPS 账单管理、内置 MCP Server（AI Agent 运维）以及内嵌极简 Web 控制台（`go:embed`）。
 
 ```mermaid
 flowchart LR
-    Web["Web 控制台 (Oink UI + ECharts)"] -->|HTTP / WS| Server["pharos 主控 (SQLite WAL)"]
+    Web["Web 控制台"] -->|HTTP / WS| Server["pharos 主控 (SQLite WAL)"]
     AI["AI Agent (MCP Client)"] -->|Streamable HTTP / pharos mcp| Server
     Agent["pharos-agent (Linux 节点)"] -->|WS 指标上报 + 探针下发| Server
 ```
@@ -22,8 +22,8 @@ flowchart LR
 - **单仓库双二进制（零 CGO）**
   - `pharos`：主控端单二进制，内嵌前端静态资源、纯 Go SQLite（`modernc.org/sqlite`）与安装脚本托管，同时包含 `server`、`agent`、`mcp`、`update` 子命令。
   - `pharos-agent`：独立轻量被监控端二进制，不含 SQLite 与前端资源，适合低配 VPS。
-- **极简界面与交互（Oink UI）**
-  - 全站基于 Oink UI 与 `Maple Mono NF CN` 字体，支持亮色 / 暖暗色主题、卡片 / 表格双视图切换、全站统一数据分页与 `Ctrl+K` / `⌘K` 全局命令面板。
+- **极简界面与交互**
+  - 支持亮色 / 暖暗色主题、卡片 / 表格双视图切换、全站统一数据分页与 `Ctrl+K` / `⌘K` 全局命令面板。
   - 内置 80+ 国家/地区离线矢量国旗，支持按公网 IP 直连识别节点归属地（自动绕过代理环境变量）。
   - 完整前端 URL 路由（`/`、`/nodes/:id`、`/admin/*`），刷新页面或直接分享链接均可保持当前视图。
 - **节点分组管理**
@@ -306,3 +306,8 @@ server:
 - 客户端 IP 默认取自 `X-Forwarded-For`，**从右往左**跳过受信代理，取第一个不受信的地址。最左侧的值可能是客户端伪造的，不会被采信。Nginx 需要 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`，Caddy 默认已设置。
 - `X-Real-IP` / `CF-Connecting-IP` 默认**不采信**，只在配置 `client_ip_header` 后使用；如果代理不覆盖这个头，客户端就能随意伪造。
 - 还需转发 `X-Forwarded-Proto` 和 `Host`（或 `X-Forwarded-Host`），否则 `Secure` Cookie 与同源校验会判断错误。WebSocket 路径 `/api/agent/ws` 和 SSE 路径 `/api/stream` 需要开启 Upgrade 并关闭缓冲。
+
+## 前端与技术栈说明
+
+- **后端**：纯 Go（零 CGO），基于 `modernc.org/sqlite`（WAL 模式）并通过 `go:embed` 内嵌静态资源。
+- **前端**：基于 React、TypeScript、**Oink UI**、**ECharts** 与 `Maple Mono NF CN` 构建。
