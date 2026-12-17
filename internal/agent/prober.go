@@ -187,9 +187,7 @@ func executeProbe(parent context.Context, t model.ProbeTarget) model.ProbeResult
 }
 
 func probeTCP(ctx context.Context, addr string) error {
-	if !strings.Contains(addr, ":") {
-		addr = net.JoinHostPort(addr, "443")
-	}
+	addr = ensureHostPort(addr, "443")
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -346,9 +344,10 @@ func probeICMP(ctx context.Context, target string) (float64, error) {
 	case "windows":
 		args = []string{"-n", "1", "-w", "4000", target}
 	case "darwin":
-		args = []string{"-c", "1", "-W", "4000", "--", target}
+		args = []string{"-c", "1", "-W", "4000", target}
 	default:
-		args = []string{"-c", "1", "-W", "4", "--", target}
+		// Omit "--" so BusyBox/Alpine ping works alongside iputils ping; target is already validated above.
+		args = []string{"-c", "1", "-W", "4", target}
 	}
 	start := time.Now()
 	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()

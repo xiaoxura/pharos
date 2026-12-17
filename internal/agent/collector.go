@@ -41,15 +41,24 @@ type Collector struct {
 	prevIfaceTime time.Time
 	smartCache    []model.SmartDetail
 	lastSmart     time.Time
+	includeIfaces []string
+	ignoreIfaces  []string
 }
 
 func NewCollector() *Collector {
-	c := &Collector{}
+	return NewCollectorWithOptions(nil, nil)
+}
+
+func NewCollectorWithOptions(includeIfaces, ignoreIfaces []string) *Collector {
+	c := &Collector{
+		includeIfaces: normalizeIfacePatterns(includeIfaces),
+		ignoreIfaces:  normalizeIfacePatterns(ignoreIfaces),
+	}
 	// Prime CPU, network & disk I/O baselines so the first reported sample has real deltas.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = cpu.PercentWithContext(ctx, 0, false)
-	if inB, outB, ok := readNetBytes(ctx); ok {
+	if inB, outB, ok := c.readNetBytes(ctx); ok {
 		c.prevNetIn = inB
 		c.prevNetOut = outB
 		c.prevNetTime = time.Now()
@@ -164,7 +173,7 @@ func (c *Collector) Collect(ctx context.Context) model.MetricSnapshot {
 		snap.Load15 = round2(avg.Load15)
 	}
 
-	if inB, outB, ok := readNetBytes(ctx); ok {
+	if inB, outB, ok := c.readNetBytes(ctx); ok {
 		snap.NetInTotal = inB
 		snap.NetOutTotal = outB
 		if c.hasNetPrev {
@@ -258,11 +267,55 @@ func isIgnoredMount(mp string) bool {
 		strings.HasPrefix(mp, "/var/lib/containerd/")
 }
 
-func readNetBytes(ctx context.Context) (inBytes uint64, outBytes uint64, ok bool) {
+func normalizeIfacePatterns(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func matchIfacePatterns(name string, patterns []string) bool {
+	for _, p := range patterns {
+		if strings.HasSuffix(p, "*") {
+			if strings.HasPrefix(name, strings.TrimSuffix(p, "*")) {
+				return true
+			}
+		} else if name == p {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Collector) readNetBytes(ctx context.Context) (inBytes uint64, outBytes uint64, ok bool) {
 	stats, err := gnet.IOCountersWithContext(ctx, true)
 	if err != nil {
 		return 0, 0, false
 	}
+	inB, outB := sumNetCounters(stats, c.includeIfaces, c.ignoreIfaces)
+	return inB, outB, true
+}
+
+func sumNetCounters(stats []gnet.IOCountersStat, include, ignore []string) (inBytes uint64, outBytes uint64) {
+	if len(include) > 0 {
+		for _, st := range stats {
+			name := strings.ToLower(st.Name)
+			if name == "lo" || strings.HasPrefix(name, "loopback") {
+				continue
+			}
+			if !matchIfacePatterns(name, include) || matchIfacePatterns(name, ignore) {
+				continue
+			}
+			inBytes += st.BytesRecv
+			outBytes += st.BytesSent
+		}
+		return inBytes, outBytes
+	}
+
 	var allIn, allOut uint64
 	var filtIn, filtOut uint64
 	var hasPhysical bool
@@ -270,6 +323,9 @@ func readNetBytes(ctx context.Context) (inBytes uint64, outBytes uint64, ok bool
 	for _, st := range stats {
 		name := strings.ToLower(st.Name)
 		if name == "lo" || strings.HasPrefix(name, "loopback") {
+			continue
+		}
+		if matchIfacePatterns(name, ignore) {
 			continue
 		}
 		allIn += st.BytesRecv
@@ -282,15 +338,17 @@ func readNetBytes(ctx context.Context) (inBytes uint64, outBytes uint64, ok bool
 		filtOut += st.BytesSent
 	}
 	if hasPhysical {
-		return filtIn, filtOut, true
+		return filtIn, filtOut
 	}
-	return allIn, allOut, true
+	return allIn, allOut
 }
 
 func isVirtualIface(name string) bool {
 	prefixes := []string{
-		"veth", "docker", "br-", "virbr", "flannel", "cni", "cali", "kube",
-		"tun", "tap", "utun", "wg", "tailscale", "flclash", "clash", "mihomo", "sing", "meta",
+		"veth", "docker", "br-", "virbr", "flannel", "cni", "cali", "kube", "cilium",
+		"podman", "lxc", "lxd", "incus", "vnet", "macvtap", "dummy", "ifb", "ip6tnl", "sit", "gre",
+		"tun", "tap", "utun", "wg", "tailscale", "zt", "warp", "cloudflare", "nebula",
+		"flclash", "clash", "mihomo", "sing", "meta",
 	}
 	for _, p := range prefixes {
 		if strings.HasPrefix(name, p) {

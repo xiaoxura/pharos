@@ -30,7 +30,7 @@ type Runner struct {
 func NewRunner(cfg config.AgentConfig, logger *slog.Logger) *Runner {
 	return &Runner{
 		cfg:       cfg,
-		collector: NewCollector(),
+		collector: NewCollectorWithOptions(cfg.Report.NetInterfaces, cfg.Report.IgnoreInterfaces),
 		logger:    logger,
 	}
 }

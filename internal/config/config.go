@@ -39,7 +39,9 @@ type AgentConfig struct {
 		AutoUpdate bool   `yaml:"auto_update"`
 	} `yaml:"agent"`
 	Report struct {
-		IntervalSec int `yaml:"interval_sec"`
+		IntervalSec      int      `yaml:"interval_sec"`
+		NetInterfaces    []string `yaml:"net_interfaces,omitempty"`
+		IgnoreInterfaces []string `yaml:"ignore_interfaces,omitempty"`
 	} `yaml:"report"`
 }
 
