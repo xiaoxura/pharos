@@ -4,167 +4,169 @@
 
 <h1 align="center">Pharos</h1>
 
-轻量级 Go 服务器探针与 VPS 监控面板：单仓库零 CGO 双二进制（`pharos` 主控 + 轻量 `pharos-agent`）、实时硬件与网络监控、月流量配额统计、网络延迟/丢包探针、VPS 账单管理、内置 MCP Server（AI Agent 运维）以及基于 Oink UI 的极简前端内嵌（`go:embed`）。
+<p align="center">
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+Lightweight Go server probe & VPS monitoring dashboard: zero-CGO dual binaries in a single monorepo (`pharos` controller + lightweight `pharos-agent`), real-time hardware and network telemetry, managed node groups, monthly traffic quotas, network latency/packet-loss probing, VPS billing tracker, built-in MCP Server for AI Agent ops, and a minimalist Oink UI frontend embedded via `go:embed`.
 
 ```mermaid
 flowchart LR
-    Web["Web 控制台 (Oink UI + ECharts)"] -->|HTTP / WS| Server["pharos 主控 (SQLite WAL)"]
+    Web["Web Console (Oink UI + ECharts)"] -->|HTTP / WS| Server["pharos Controller (SQLite WAL)"]
     AI["AI Agent (MCP Client)"] -->|Streamable HTTP / pharos mcp| Server
-    Agent["pharos-agent (Linux 节点)"] -->|WS 指标上报 + 探针下发| Server
+    Agent["pharos-agent (Monitored Node)"] -->|WS Metrics + Probe Push| Server
 ```
 
-## 核心特性
+## Key Features
 
-- **单仓库双二进制（零 CGO）**
-  - `pharos`：主控端单二进制，内嵌前端静态资源、纯 Go SQLite（`modernc.org/sqlite`）与安装脚本托管，同时包含 `server`、`agent`、`mcp` 子命令。
-  - `pharos-agent`：独立轻量被监控端二进制，不含 SQLite 与前端资源，适合低配 VPS。
-- **极简界面与交互（Oink UI）**
-  - 全站基于 Oink UI 与 `Maple Mono NF CN` 字体，支持亮色 / 暖暗色主题、卡片 / 表格双视图切换与 `Ctrl+K` / `⌘K` 全局命令面板。
-  - 内置 80+ 国家/地区离线矢量国旗，支持按公网 IP 直连识别节点归属地（自动绕过代理环境变量）。
-  - 完整前端 URL 路由（`/`、`/nodes/:id`、`/admin/*`），刷新页面或直接分享链接均可保持当前视图。
-- **实时监控与历史趋势**
-  - 采集 CPU、内存 / Swap、磁盘容量、磁盘整盘 I/O 读写速率、主机硬件温度（Linux `hwmon`）、系统负载、实时上下行速率、TCP/UDP 连接数与进程数。
-  - 支持 `1h` / `6h` / `24h` / `7d` 历史曲线查看，数据保留天数可在后台配置。
-- **VPS 月流量配额与周期校准**
-  - 支持每节点独立设置月流量上限（GB/TB）、4 种计费口径（双向合计 / 仅出站 / 仅入站 / 单向最大值）、自定义每月重置日（1–31 日）、重启安全的增量累加，以及手动校准或清零当前周期流量。
-- **网络延迟与丢包探针**
-  - 支持在后台配置 TCPing（`host:port`）与 HTTP(S) 探测目标，通过 WebSocket 实时下发至所有在线 Agent 执行并汇总延迟与丢包率曲线。
-- **账单与到期管理**
-  - 记录节点续费周期、价格、多币种（CNY/USD/EUR/HKD/JPY）与到期日期；公网 IP、账单、备注等隐私字段对未登录访客自动脱敏。
-- **内置 MCP Server（AI Agent 运维）**
-  - 原生提供 Streamable HTTP 端点（`POST /mcp`）与零依赖本地 stdio 桥接命令（`pharos mcp`），支持 `read`（只读巡检）与 `admin`（完整管理）分级 Token。
-- **一键 `systemd` 安装与多源无缝更新**
-  - 主控与 Agent 版本号独立维护，仅更新主控或前端时不触发节点误报；主控内置 `/install-agent.sh` 与 `/downloads/pharos-agent-linux-{arch}`，支持后台一键拉取（带实时字节进度条）或上传托管各平台二进制。
-  - 安装脚本内置多条可用 GitHub 镜像自动回退；Agent 支持按节点配置更新源（`auto` / `controller` / `github`），海外节点直连 GitHub、国内节点走主控，且支持每 6 小时自动更新、后台按源推送与服务器命令行 `pharos update` / `pharos-agent update` 手动更新（升级前校验 SHA-256 与 ELF 头并原子热替换）。
-- **告警与通知**
-  - 全局阈值告警：节点离线、CPU / 内存 / 磁盘 / 温度超限（支持连续触发防抖避免毛刺误报）、周期流量超限、账单临期/到期、近 10 分钟拨测丢包率超限、TLS 证书临期；恢复时自动标记并推送恢复通知。
-  - 通知渠道极简：Webhook 支持自动适配通用 JSON / 飞书 / 钉钉 / 企业微信 / Bark / Discord 格式，另支持 Telegram Bot（Token + Chat ID），留空则只记录告警；后台支持未保存直接发送测试通知。
-  - 告警历史保留触发与恢复记录，支持删除单条或清空已恢复记录；维护窗口期间自动暂停全部告警评估与通知。
-- **事件公告与维护窗口**
-  - 后台「事件公告」支持事件 / 公告 / 维护窗口的启停、级别与时间范围；监控首页顶部同步展示最新公告。
-- **Fine-grained 运维巡检**
-  - Agent 每 10 秒附带细粒度巡检快照（仅管理员可见，公开访客自动脱敏）：每核 CPU、多磁盘挂载点、多网卡实时速率、Top 进程、监听端口、Docker 容器状态（读取本机 `/var/run/docker.sock`）、systemd 失败服务、Linux md RAID 状态与可选 SMART 健康（检测到 `smartctl` 时）。
-- **扩展拨测与历史分析**
-  - 拨测类型支持 TCP、HTTP（可校验期望状态码与响应关键词）、ICMP Ping、DNS 解析（支持 `域名@DNS服务器`）、TLS 证书有效期（记录剩余天数）。
-  - 历史趋势支持 `1h / 6h / 24h / 7d / 30d` 与自定义起止时间；监控首页支持多节点同指标对比；`/metrics` 暴露 Prometheus 指标（`public_view` 开启时无需额外认证，否则需管理员会话或 MCP Token）。
-- **备份恢复与数据导出**
-  - 自动每 24 小时将 SQLite 在线快照备份到 `pharos-data/backups/`（保留最近 7 份），支持立即创建、下载当前 `.db` 快照，以及上传 `.db` 备份原子恢复（自动保留 `.pre-restore` 副本并让 Agent 重新连接）。
-  - 支持脱敏 JSON 配置导出、节点/流量/账单 CSV 导出、按节点与时间范围导出指标历史 CSV。
-- **PWA、移动端与多语言**
-  - 提供 Web App Manifest 与 Service Worker，可添加到桌面/主屏幕；移动端自适应布局与可横向滚动导航。
-  - 界面支持中文 / English 即时切换（记住语言偏好）。
-- **跨平台 Agent 与 HTTPS**
-  - `make build-agents` 产出 `linux` / `darwin`（amd64、arm64）与 `windows/amd64` 轻量 Agent；主控可选配置证书直出 HTTPS 或内置 ACME（Let's Encrypt）自动证书。
-- **系统设置与维护工具**
-  - 支持配置对外访问地址（`public_url`，自动拼接 Agent 一键安装命令与 MCP 地址）、站点副标题、默认视图、离线判定阈值热更新、管理员账号密码修改、注销其他会话、数据库统计、手动清理压缩与脱敏 JSON 配置导出。
+- **Single Monorepo, Dual Zero-CGO Binaries**
+  - `pharos`: Single controller binary with embedded web UI, pure-Go SQLite (`modernc.org/sqlite`), self-hosted install scripts, plus built-in `server`, `agent`, `mcp`, and `update` subcommands.
+  - `pharos-agent`: Ultra-lightweight standalone agent without SQLite or web assets — ideal for low-spec VPS instances.
+- **Minimalist UI & Navigation (Oink UI)**
+  - Crafted with Oink UI and `Maple Mono NF CN`, featuring Light / Warm Dark themes, Card / Table views, unified pagination across all data views, and a `Ctrl+K` / `⌘K` global command palette.
+  - Built-in offline SVG flags for 80+ countries/regions with automatic GeoIP lookup (bypassing proxy environment variables).
+  - Full client-side URL routing (`/`, `/nodes/:id`, `/admin/*`) so refreshing or sharing links preserves the exact view.
+- **Node Group Management**
+  - First-class node group manager: create, rename (atomically syncing member nodes), customize display sort order, assign members via checklist, safely delete (ungroups nodes without deleting them), batch-assign selected nodes in Admin Console, and filter by group with live counts on both the public dashboard and console.
+- **Real-Time Metrics & Historical Trends**
+  - Collects CPU, Memory / Swap, Disk usage & whole-disk I/O throughput, hardware temperatures (Linux `hwmon`), load averages, live RX/TX network speeds, TCP/UDP connections, and process count.
+  - Interactive `1h` / `6h` / `24h` / `7d` / `30d` and custom time-range charts with configurable retention days.
+- **VPS Monthly Traffic Quotas & Calibration**
+  - Per-node monthly traffic limits (GB/TB), 4 billing modes (`both` / `out` / `in` / `max`), custom monthly reset day (1–31), reboot-safe delta accumulation, and manual usage calibration or cycle reset.
+- **Network Latency & Packet-Loss Probing**
+  - Supports **TCPing** (`host:port`), **HTTP(S)** (with expected status code & response keyword checks), **ICMP Ping**, **DNS** (`domain@server`), and **TLS certificate expiry** probes, plus one-click preset imports pushed in real time over WebSocket to all or selected nodes.
+- **Billing & Expiry Tracking**
+  - Track renewal cycle, price, multi-currency totals (`CNY`/`USD`/`EUR`/`HKD`/`JPY`), and expiration dates. Sensitive fields (public IPs, pricing, notes, credentials) are automatically stripped for unauthenticated guests.
+- **Built-in MCP Server (AI Agent Ops)**
+  - Native Streamable HTTP endpoint (`POST /mcp`) and zero-dependency local stdio bridge (`pharos mcp`) with scoped `read` and `admin` API tokens.
+- **One-Click `systemd` Install & Multi-Source Seamless Updates**
+  - Independent versioning for Controller (`pharos`) and Agent (`pharos-agent`) so controller/UI releases never trigger false agent update prompts.
+  - Built-in `/install-agent.sh` and `/downloads/pharos-agent-*` hosting with streaming byte-level pull progress, SHA-256 skip-if-current, and manual binary upload.
+  - Automatic fallback across multiple verified GitHub mirror prefixes; per-node update source (`auto` / `controller` / `github`), 6-hour auto-update, on-demand source-specific push from Admin Console, and CLI `pharos update` / `pharos-agent update` with SHA-256 + ELF header verification and atomic hot-swap.
+- **Alerts & Notifications**
+  - Tabbed Alerts console (**Active**, **History**, **Rules & Notifications**) covering node offline, CPU / Memory / Disk / Temperature (with consecutive hold-count debounce), traffic quota, billing expiry, 10-minute probe packet loss, and TLS certificate expiry — with automatic recovery notifications.
+  - Webhook adapters for Generic JSON, Feishu, DingTalk, WeCom, Bark, and Discord, plus Telegram Bot (`Token` + `Chat ID`), with one-click test delivery before saving.
+  - Maintenance windows automatically suppress alert evaluation and notifications.
+- **Incidents & Maintenance Notices**
+  - Publish incidents, announcements, and scheduled maintenance windows with severity levels and time ranges displayed at the top of the dashboard.
+- **Fine-Grained Host Inspection (Admin Only)**
+  - Every 10 seconds, agents attach detailed inspection snapshots (stripped for public guests): per-core CPU, mountpoints, per-interface live NIC rates, top processes, listening ports, Docker containers (via `/var/run/docker.sock`), failed systemd units, Linux md RAID status, and optional SMART health (when `smartctl` is present).
+- **Multi-Node Comparison & Prometheus Metrics**
+  - Side-by-side multi-node metric comparison on the dashboard and Prometheus `/metrics` exposition (open when `public_view` is enabled; requires admin session or MCP token otherwise).
+- **Backup, Restore & Data Export**
+  - Automated 24-hour online SQLite snapshots to `pharos-data/backups/` (keeping the latest 7), manual backup/download, atomic `.db` restore (keeping a `.pre-restore` safety copy), plus redacted JSON config export and CSV exports for nodes, billing, and metric history.
+- **PWA, Mobile & Bilingual UI**
+  - Web App Manifest & Service Worker for home-screen installation, responsive mobile layout, and instant English / 简体中文 UI switching.
+- **Cross-Platform Agents & HTTPS**
+  - `make build-agents` builds lightweight agents for `linux` / `darwin` (`amd64`, `arm64`) and `windows/amd64`. Controller supports custom TLS certificates or built-in ACME (Let's Encrypt).
 
-## 构建
+## Building from Source
 
-需要 Go 与 Node.js（`pnpm`）：
+Requires Go and Node.js (`pnpm`):
 
 ```bash
-# 构建主控 bin/pharos（含前端构建）与本机轻量 bin/pharos-agent
+# Build controller bin/pharos (including frontend) and local lightweight bin/pharos-agent
 make build
 
-# 交叉编译 linux / darwin (amd64, arm64) 与 windows/amd64 的 Agent 二进制
+# Cross-compile agent binaries for linux / darwin (amd64, arm64) and windows/amd64
 make build-agents
 
-# 交叉编译全套 linux amd64/arm64 发行包（pharos + pharos-agent）
+# Cross-compile release binaries for linux amd64/arm64 (pharos + pharos-agent)
 make release
 
-# 运行单元测试
+# Run unit tests
 make test
 ```
 
-## 快速启动
+## Quick Start
 
-### 1. 一键安装主控端（Linux systemd）
+### 1. One-Click Controller Install (Linux systemd)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xiaoxura/pharos/main/scripts/install.sh | sudo bash
 ```
 
-运行脚本时会交互提示选择 **中文 / English** 以及是否顺带将 **全部 5 个平台的子节点二进制**（Linux / macOS / Windows）拉取到主控托管目录。常用参数：
+The installer interactively prompts for **English / 中文** and whether to pre-fetch **all 5 platform agent binaries** (Linux / macOS / Windows) into the controller's hosted directory. Common flags:
 
-- `--lang zh|en`：非交互指定脚本语言。
-- `--port 28080` / `--host 0.0.0.0` / `--dir /opt/pharos`：自定义监听端口、地址与安装目录（升级时自动保留已有 `config.yml` 与数据）。
-- `--with-agents` / `--no-agents`：显式指定是否同步拉取全部 5 个平台子节点二进制到 `pharos-data/agents/`。
-- `--mirror https://<代理前缀>|auto|none`：GitHub 下载加速镜像前缀（默认 `auto`：直连失败时自动回退内置的 `gh-proxy.org` 等多条公益镜像；传 `none` 强制仅直连）。
-- `--local /path/to/pharos-linux-amd64`：离线或手动上传主控二进制后一键安装/原地升级。
-- `--uninstall`（加 `--purge` 连同数据一并清理）：停止并卸载 `pharos` 服务。
+- `--lang en|zh`: Select installer language non-interactively.
+- `--port 28080` / `--host 0.0.0.0` / `--dir /opt/pharos`: Customize listen port, bind host, and install directory (upgrades preserve existing `config.yml` and data).
+- `--with-agents` / `--no-agents`: Explicitly control whether all 5 platform agent binaries are synced to `pharos-data/agents/`.
+- `--mirror https://<prefix>|auto|none`: GitHub download mirror prefix (default `auto`: falls back to built-in public mirrors if direct download fails; pass `none` for direct GitHub only).
+- `--local /path/to/pharos-linux-amd64`: Offline install or in-place upgrade from a local binary.
+- `--uninstall` (add `--purge` to also remove data): Stop and remove the `pharos` service.
 
-如需直接手动运行：
+To run manually instead of `systemd`:
 
 ```bash
 ./bin/pharos server
-# 常用参数：
+# Common flags:
 # ./bin/pharos server --host 0.0.0.0 --port 28080 --config ./config.yml --data-dir ./pharos-data
 ```
 
-打开 `http://<你的服务器>:28080`：
+Open `http://<your-server>:28080`:
 
-1. 首次访问自动进入初始化引导，需填写一次性 `setup_token`（脚本安装完成后会自动打印，手动运行时见启动日志；也可用 `PHAROS_SETUP_TOKEN` 环境变量或配置项 `server.setup_token` 指定，设为 `disabled` 可关闭保护），创建管理员账号密码，并可选填写**对外访问地址**（如 `https://probe.example.com` 或 `http://1.2.3.4:28080`，后续可在后台「系统设置」随时修改）。
-2. 初始化完成后登录后台，在「节点管理」点击「添加节点」即可获取一键接入命令；如需在主控托管各平台子节点文件，可在「系统设置 -> 存储维护」中一键拉取全部或指定平台，也可手动上传。
+1. Complete the first-run setup wizard using the one-time `setup_token` printed by the installer or server startup log (can also be set via `PHAROS_SETUP_TOKEN` or `server.setup_token`; set to `disabled` to bypass). Create your admin account and optionally configure your **Public URL** (e.g. `https://probe.example.com` or `http://1.2.3.4:28080`).
+2. Sign in to Admin Console → **Nodes** → **Add Node** to get the one-click deploy command. To host agent binaries directly from your controller, pull or upload them under **Settings → Storage**.
 
-### 2. 被监控节点一键安装（Linux systemd）
+### 2. One-Click Agent Install (Linux systemd)
 
-在目标 Linux（`amd64` / `arm64`）服务器上执行后台「接入」弹窗生成的命令：
+Run the command generated by Admin Console → **Deploy** on each target Linux (`amd64` / `arm64`) server:
 
 ```bash
-curl -fsSL http://<主控地址>:28080/install-agent.sh | sudo bash -s -- \
-  --host <主控地址> --port 28080 --id <节点ID> --token <节点Token>
+curl -fsSL http://<controller>:28080/install-agent.sh | sudo bash -s -- \
+  --host <controller> --port 28080 --id <node-id> --token <node-token>
 ```
 
-常用安装脚本参数：
+Common flags:
 
-- `--tls`：主控启用 HTTPS 时开启（使用 `wss://` 连接）。
-- `--interval 2`：指标上报间隔（秒，范围 1–300）。
-- `--source auto|controller|github`：指定下载源并写入 `config.yml` 的 `agent.update_source`（海外节点推荐 `github`，国内节点推荐 `controller` 或 `auto`）。
-- `--mirror https://<代理前缀>|auto|none`：GitHub 回退下载加速镜像前缀（默认 `auto` 自动回退内置镜像；自定义地址也会写入 `agent.update_mirror`）。
-- `--auto-update` / `--no-auto-update`：显式开启或关闭 Agent 自动更新（省略时若在交互式终端中会提示选择，非交互环境默认关闭）。
-- `--uninstall`：停止并卸载 `pharos-agent` 服务与 `/opt/pharos-agent` 目录。
+- `--tls`: Enable `wss://` when the controller is behind HTTPS.
+- `--interval 2`: Metric reporting interval in seconds (1–300).
+- `--source auto|controller|github`: Set download source and persist `agent.update_source` in `config.yml` (`github` recommended for overseas nodes; `controller` or `auto` for mainland China / intranet nodes).
+- `--mirror https://<prefix>|auto|none`: GitHub mirror fallback prefix (default `auto`; custom URLs are also saved to `agent.update_mirror`).
+- `--auto-update` / `--no-auto-update`: Enable or disable background auto-updates (prompts interactively when omitted in a TTY; defaults to disabled in non-interactive shells).
+- `--uninstall`: Stop and remove the `pharos-agent` service and `/opt/pharos-agent`.
 
-> **自托管跨架构分发**：若希望国内节点直接从主控下载而不依赖 GitHub，可在后台「系统设置 → 存储维护」中一键拉取（支持配置镜像前缀并显示实时进度条）或手动上传各平台二进制到 `pharos-data/agents/`。
+> **Self-Hosted Distribution**: To serve agent binaries directly from your controller without relying on GitHub from monitored nodes, pull (with mirror support and live byte progress) or upload platform binaries under **Settings → Storage** (`pharos-data/agents/`).
 
-### 3. 手动运行 Agent
+### 3. Running the Agent Manually
 
-除 `systemd` 外，也可直接使用独立二进制或主控内置子命令运行：
+Outside of `systemd`, you can run the standalone agent binary or the controller's built-in subcommand:
 
 ```bash
-# 独立轻量二进制
-./bin/pharos-agent --host 127.0.0.1 --port 28080 --id <节点ID> --token <节点Token>
+# Standalone lightweight binary
+./bin/pharos-agent --host 127.0.0.1 --port 28080 --id <node-id> --token <node-token>
 
-# 或使用主控二进制内置子命令
+# Or via the controller binary's built-in agent subcommand
 ./bin/pharos agent --config /path/to/agent.yml
 ```
 
-### 4. 命令行手动更新（主控 / 节点）
+### 4. Manual CLI Updates (Controller & Agent)
 
-通过一键安装脚本部署后会自动创建 `/usr/local/bin/pharos`（主控）与 `/usr/local/bin/pharos-agent`（节点）软链接，可直接在服务器上手动触发更新（带终端进度条、SHA-256 与 ELF 校验，替换后自动重启对应 `systemd` 服务）：
+One-click installations create `/usr/local/bin/pharos` (controller) and `/usr/local/bin/pharos-agent` (agent) symlinks so you can trigger verified updates directly on any server (with terminal progress bar, SHA-256 & ELF checks, and automatic `systemd` restart):
 
 ```bash
-# 1) 更新主控端（默认 --mirror auto，直连失败自动回退内置 GitHub 镜像）
+# 1) Update controller (defaults to --mirror auto with built-in mirror fallback)
 sudo pharos update
-sudo pharos update --mirror https://gh-proxy.org/   # 指定镜像前缀
-sudo pharos update --mirror none                     # 强制仅直连 GitHub
-sudo pharos update --version v0.1.9 --force          # 指定版本 / 强制重装
-sudo pharos update --no-restart                      # 仅替换二进制，不重启服务
+sudo pharos update --mirror https://gh-proxy.org/   # Custom mirror prefix
+sudo pharos update --mirror none                     # Direct GitHub only
+sudo pharos update --version v0.1.10 --force         # Pin version / force reinstall
+sudo pharos update --no-restart                      # Replace binary without restarting service
 
-# 2) 更新被监控节点（默认读取 config.yml 中的 agent.update_source）
+# 2) Update agent (reads agent.update_source from config.yml by default)
 sudo pharos-agent update
-sudo pharos-agent update --source github             # 海外节点强制走 GitHub Releases
-sudo pharos-agent update --source controller         # 国内节点强制走主控（明文 HTTP 主控需加 --allow-http）
-sudo pharos-agent update --source github --mirror https://gh-proxy.org/  # 通过指定镜像更新
-sudo pharos-agent update --force --no-restart        # 强制重装同版本 / 不重启服务
+sudo pharos-agent update --source github             # Force GitHub Releases (great for overseas nodes)
+sudo pharos-agent update --source controller         # Force controller download (add --allow-http for plain HTTP)
+sudo pharos-agent update --source github --mirror https://gh-proxy.org/  # Custom mirror
+sudo pharos-agent update --force --no-restart        # Force reinstall / skip restart
 ```
 
-> **关于旧版本文件占用**：每次更新仅保留固定名称的上一版回滚副本（主控为 `pharos.prev`、节点为 `pharos-agent.bak`），下一次更新会直接覆盖同名文件，临时下载文件也会自动清理，不会随更新次数不断累积占用磁盘。
+> **Rollback Backup Disk Usage**: Each update keeps only a single fixed-name rollback copy (`pharos.prev` for controller, `pharos-agent.bak` for agent). Subsequent updates overwrite the same file and clean up temporary downloads automatically, so old versions never accumulate on disk.
 
-## 配置与数据目录
+## Configuration & Data Layout
 
-Pharos 采用极简 YAML 配置（仅保留启动必需字段，不含数据库连接串；所有业务配置均在后台维护并持久化于 SQLite）：
+Pharos uses minimal YAML files (startup settings only — no database connection strings; all runtime settings live in SQLite and are managed in the Admin Console):
 
-**主控最小配置**（参考 [configs/server.example.yml](configs/server.example.yml)）：
+**Minimal Controller Config** (see [configs/server.example.yml](configs/server.example.yml)):
 
 ```yaml
 server:
@@ -175,7 +177,7 @@ log:
   level: info
 ```
 
-**Agent 最小配置**（参考 [configs/agent.example.yml](configs/agent.example.yml)）：
+**Minimal Agent Config** (see [configs/agent.example.yml](configs/agent.example.yml)):
 
 ```yaml
 server:
@@ -194,33 +196,33 @@ report:
   interval_sec: 2
 ```
 
-主控启动时会自动在二进制同级目录（或 `--data-dir` 指定路径）创建分类目录：
+On startup, the controller automatically creates categorized data directories next to the binary (or under `--data-dir`):
 
 ```text
 pharos-data/
-├── db/       # SQLite 数据库（pharos.db，WAL 模式，权限 0700）
-├── logs/     # 运行日志（server.log，目录 0700 / 文件 0600）
-├── agents/   # 主控自托管的跨架构 pharos-agent-linux-{arch} 二进制
-├── backups/  # 自动/手动 SQLite 备份（保留最近 7 份）
-├── certs/    # ACME 证书缓存
-├── exports/  # 导出文件目录
-└── tmp/      # 临时目录
+├── db/       # SQLite database (pharos.db, WAL mode, 0700)
+├── logs/     # Server logs (server.log, dir 0700 / file 0600)
+├── agents/   # Self-hosted cross-platform pharos-agent binaries
+├── backups/  # Automatic/manual SQLite snapshots (latest 7 kept)
+├── certs/    # ACME TLS certificate cache
+├── exports/  # Generated exports
+└── tmp/      # Temporary staging files
 ```
 
-## MCP 接入（AI Agent 运维）
+## MCP Integration (AI Agent Ops)
 
-Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）的服务端，允许 Claude、Cursor、Windsurf 或其他 MCP 客户端直接查询节点状态、分析历史趋势或管理节点与探针。
+Pharos includes a built-in MCP server (`2025-06-18` / `2025-03-26` / `2024-11-05`) allowing Claude, Cursor, Windsurf, or any MCP client to inspect cluster health, analyze trends, or manage nodes and probes.
 
-### 启用与签发 Token
+### Enable & Issue Tokens
 
-1. 登录后台进入 **MCP 接口**（`/admin/mcp`），开启 MCP 开关。
-2. 创建 API Token（格式为 `phm_...`，仅在创建时展示明文，数据库仅存 SHA-256 哈希）：
-   - `read`：只读权限，适合日常巡检、容量分析与故障排查。
-   - `admin`：完整管理权限，可创建/修改/删除节点、轮换 Token、管理网络探针与站点设置（危险操作强制要求 `confirm: true`）。
+1. Open Admin Console → **MCP** (`/admin/mcp`) and enable the MCP server.
+2. Create an API Token (`phm_...`, displayed once; only SHA-256 hash is stored):
+   - `read`: Read-only access for monitoring, capacity checks, and diagnostics.
+   - `admin`: Full management access to nodes, tokens, probes, incidents, and settings (destructive actions require `confirm: true`).
 
-### 方式一：Streamable HTTP 直连（推荐）
+### Option 1: Streamable HTTP (Recommended)
 
-直接指向主控 `/mcp` 端点，使用 `Authorization: Bearer <TOKEN>`（或 `X-API-Key`）鉴权：
+Connect directly to `/mcp` with `Authorization: Bearer <TOKEN>` (or `X-API-Key`):
 
 ```json
 {
@@ -235,9 +237,9 @@ Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）�
 }
 ```
 
-### 方式二：本地 CLI stdio 桥接（零 Node.js 依赖）
+### Option 2: Local CLI stdio Bridge (Zero Node.js Dependency)
 
-对于仅支持 stdio 的客户端，可直接使用 `pharos mcp` 子命令作为本地桥接（也支持环境变量 `PHAROS_URL` 与 `PHAROS_MCP_TOKEN`）：
+For stdio-only clients, use the built-in `pharos mcp` subcommand (also supports `PHAROS_URL` and `PHAROS_MCP_TOKEN` env vars):
 
 ```json
 {
@@ -254,49 +256,49 @@ Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）�
 }
 ```
 
-### 内置能力一览
+### Built-in MCP Capabilities
 
-| 类别 | 权限 | 名称 | 说明 |
+| Category | Scope | Name | Description |
 | --- | --- | --- | --- |
-| 只读工具 (7) | `read` | `get_cluster_summary` | 集群总览、在线率、费用汇总与自动告警（离线/流量 ≥80%/临期/丢包） |
-| | `read` | `list_nodes` | 按分组、地区、在线状态或关键词列出节点实时状态与流量/账单 |
-| | `read` | `get_node_detail` | 查询单个节点完整规格、流量配额、账单与近 1 小时探针摘要 |
-| | `read` | `get_node_metrics` | 查询节点 `1h/6h/24h/7d` 历史性能指标与均值/峰值统计 |
-| | `read` | `get_node_probes` | 查询节点各探测目标的延迟与丢包率历史统计 |
-| | `read` | `list_probes` | 列出全部已配置的 TCPing / HTTP 探测目标 |
-| | `read` | `get_settings` | 获取站点配置与当前版本 |
-| 管理工具 (9) | `admin` | `create_node` / `update_node` / `delete_node` | 创建、局部更新（含流量校准/清零）或删除节点 |
-| | `admin` | `get_node_deploy_command` / `rotate_node_token` | 获取节点一键部署命令或轮换 Agent 认证密钥 |
-| | `admin` | `create_probe` / `update_probe` / `delete_probe` | 管理网络探测目标并即时广播给所有在线 Agent |
-| | `admin` | `update_settings` | 局部更新站点名称、副标题、对外地址、公开可见性、阈值与保留天数 |
-| 只读资源 (3) | `read` | `pharos://summary`、`pharos://nodes`、`pharos://probes` | 直接作为上下文读取的实时 JSON 快照 |
-| 提示词 (1) | `read` | `cluster_health_audit` | 一键执行全集群健康、流量、续费与网络延迟巡检（支持 `range` 参数） |
+| Read Tools | `read` | `get_cluster_summary` | Cluster health overview, online ratio, monthly spend & automatic warnings |
+| | `read` | `list_nodes` | Filter nodes by group, region, online state, or keyword with live metrics & billing |
+| | `read` | `get_node_detail` | Full node specs, IPs, traffic quota, billing & 1h probe summary |
+| | `read` | `get_node_metrics` | Query `1h/6h/24h/7d/30d` metric history with averages & peaks |
+| | `read` | `get_node_probes` | Latency (ms) & packet-loss stats per probe target |
+| | `read` | `list_probes` | List configured TCP / HTTP / ICMP / DNS / TLS probe targets |
+| | `read` | `list_alerts` / `list_incidents` / `get_settings` | Active & historical alerts, incidents/maintenance windows & site settings |
+| Admin Tools | `admin` | `create_node` / `update_node` / `delete_node` | Create, patch (including traffic calibration/reset), or delete nodes |
+| | `admin` | `get_node_deploy_command` / `rotate_node_token` / `trigger_node_update` | Get install scripts, rotate agent tokens, or push online agent updates |
+| | `admin` | `create_probe` / `update_probe` / `delete_probe` | Manage network probes and broadcast immediately to online agents |
+| | `admin` | `create_incident` / `update_incident` / `delete_incident` | Create, update, or close incidents & maintenance windows |
+| | `admin` | `update_settings` | Update site name, subtitle, public URL, visibility, thresholds & retention |
+| Resources (3) | `read` | `pharos://summary`, `pharos://nodes`, `pharos://probes` | Live JSON snapshots readable directly as context |
+| Prompt (1) | `read` | `cluster_health_audit` | One-click full-cluster health, quota, renewal & latency audit (`range` param) |
 
-## 安全机制
+## Security
 
-- **访客隐私脱敏**：未登录公开看板自动剥离节点公网 IPv4/IPv6、续费价格、到期时间、管理员备注与 Agent 凭证。
-- **凭证安全存储**：管理员密码采用 `bcrypt` 哈希；Web 会话 Token 与 MCP API Token 均仅以 SHA-256 哈希落库；Agent WebSocket 鉴权仅接受 HTTP Header（不接受 URL query 传递密钥）并采用常量时间比对。
-- **防爆破与同源防护**：登录与密码修改接口内置按 IP 的滑动窗口限流（5 分钟内连续失败 10 次触发 `429`）；管理接口强制校验同源 `Origin` / `Sec-Fetch-Site`，会话 Cookie 启用 `HttpOnly`、`SameSite=Lax` 与 HTTPS 下自动 `Secure`。
-- **更新与安装校验**：Agent 自动更新仅允许 HTTPS（或本地回环）来源与受信 GitHub 域名，并在覆盖前校验 SHA-256 与 ELF 魔数；`install-agent.sh` 对全部参数执行严格正则校验，生成的 systemd unit 默认开启 `NoNewPrivileges=true` 与 `PrivateTmp=true`。
-- **巡检隐私与恢复安全**：进程、端口、容器、服务等巡检详情仅随管理员会话返回，公开访客拿到的节点快照不含此类数据；`/metrics` 按公开只读 / 管理员会话 / MCP Token 鉴权；数据库恢复前校验 SQLite 魔数、完整性与必需数据表，失败自动回滚。
-- **生产部署建议**：公网部署时建议在 Nginx / Caddy 等反向代理前启用 HTTPS，并在后台填写对应的 `https://` 对外访问地址。反代部署务必配置 `trusted_proxies`（见下节）。
+- **Guest Privacy Redaction**: Unauthenticated public views strip public IPv4/IPv6 addresses, pricing, expiry dates, admin notes, fine-grained inspection data, and agent credentials.
+- **Credential Hygiene**: Admin passwords use `bcrypt`; Web session tokens and MCP API tokens are stored strictly as SHA-256 hashes; Agent WebSocket auth accepts HTTP headers only (never URL queries) with constant-time comparison.
+- **Brute-Force & CSRF Protection**: Per-IP sliding-window rate limiter on login and password changes (10 consecutive failures in 5 minutes returns `429`); strict same-origin `Origin` / `Sec-Fetch-Site` validation on admin mutations; `HttpOnly`, `SameSite=Lax`, and automatic `Secure` cookies over HTTPS.
+- **Verified Updates & Hardened Units**: Auto-updates allow HTTPS (or loopback) sources and trusted GitHub domains only, verifying SHA-256 and ELF magic before atomic replacement; `install-agent.sh` validates all inputs strictly and enables `NoNewPrivileges=true` and `PrivateTmp=true` in the systemd unit.
+- **Safe Database Restore**: Uploads are validated for SQLite header magic, integrity, and required schema tables before atomic swap, with automatic rollback on error.
 
-### 反向代理配置
+### Reverse Proxy Configuration
 
-主控只信任 `server.trusted_proxies` 中列出的代理发来的转发头。未配置时所有访客在主控看来都是代理的 IP：任何人连续输错 10 次密码就会把所有人（包括管理员）锁在外面 5 分钟，HTTPS 下的会话 Cookie 也拿不到 `Secure` 标志。
+The controller only trusts forwarded headers from proxies listed in `server.trusted_proxies`. Without this configured, all visitors appear as the proxy's IP — 10 failed logins from anyone would lock everyone out for 5 minutes, and HTTPS cookies would miss the `Secure` flag.
 
 ```yaml
 server:
-  host: 127.0.0.1          # 只通过反代访问
+  host: 127.0.0.1          # Listen on loopback behind reverse proxy
   port: 28080
   trusted_proxies:
     - 127.0.0.1
     - ::1
-  # 可选：仅当代理总是用真实客户端 IP 覆盖该头时才填写
+  # Optional: only set if your proxy ALWAYS overwrites this header with the real client IP
   # client_ip_header: X-Real-IP          # Nginx: proxy_set_header X-Real-IP $remote_addr;
-  # client_ip_header: CF-Connecting-IP   # 前面是 Cloudflare，且 trusted_proxies 含 Cloudflare 网段
+  # client_ip_header: CF-Connecting-IP   # Behind Cloudflare with Cloudflare CIDRs in trusted_proxies
 ```
 
-- 客户端 IP 默认取自 `X-Forwarded-For`，**从右往左**跳过受信代理，取第一个不受信的地址。最左侧的值可能是客户端伪造的，不会被采信。Nginx 需要 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`，Caddy 默认已设置。
-- `X-Real-IP` / `CF-Connecting-IP` 默认**不采信**，只在配置 `client_ip_header` 后使用；如果代理不覆盖这个头，客户端就能随意伪造。
-- 还需转发 `X-Forwarded-Proto` 和 `Host`（或 `X-Forwarded-Host`），否则 `Secure` Cookie 与同源校验会判断错误。WebSocket 路径 `/api/agent/ws` 和 SSE 路径 `/api/stream` 需要开启 Upgrade 并关闭缓冲。
+- By default, client IP is resolved from `X-Forwarded-For` **right-to-left**, skipping trusted proxies and picking the first untrusted hop (client-spoofed leftmost entries are ignored). Ensure Nginx sets `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (Caddy sets it automatically).
+- `X-Real-IP` / `CF-Connecting-IP` are **ignored by default** unless `client_ip_header` is explicitly configured.
+- Forward `X-Forwarded-Proto` and `Host` (or `X-Forwarded-Host`) for `Secure` cookies and same-origin checks, and enable WebSocket Upgrade + disable proxy buffering on `/api/agent/ws` and `/api/stream`.
