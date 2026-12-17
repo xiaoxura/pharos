@@ -4,6 +4,7 @@ import { useI18n } from '../i18n'
 
 export function LangToggle() {
   const { lang, toggleLang, t } = useI18n()
+  const label = lang === 'zh' ? 'Switch to English' : '切换到中文'
   return (
     <Button
       type="button"
@@ -11,13 +12,10 @@ export function LangToggle() {
       size="sm"
       iconOnly
       onClick={toggleLang}
-      title={t('语言')}
+      title={label}
       aria-label={t('语言')}
     >
-      <span className="inline-flex items-center gap-1 text-[11px] tabular">
-        <Languages className="w-3.5 h-3.5" />
-        <span className="hidden sm:inline">{lang === 'zh' ? '中' : 'EN'}</span>
-      </span>
+      <Languages className="w-3.5 h-3.5" />
     </Button>
   )
 }

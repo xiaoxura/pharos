@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Activity, ArrowDown, ArrowUp, ArrowUpDown, Check, EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, EyeOff, Globe, Lock, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   Alert,
   Badge,
@@ -93,6 +93,7 @@ export function NodeFormModal({ open, node, probes, groups = [], onClose, onSave
   const [availableProbes, setAvailableProbes] = useState<ProbeTarget[]>([])
   const [selectedProbeIds, setSelectedProbeIds] = useState<string[]>([])
   const [probesDirty, setProbesDirty] = useState(false)
+  const [probesExpanded, setProbesExpanded] = useState(false)
 
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -211,6 +212,7 @@ export function NodeFormModal({ open, node, probes, groups = [], onClose, onSave
       setBillingAutoRenew(false)
       setExpiresDate(null)
     }
+    setProbesExpanded(false)
     setError('')
   }, [open, node])
 
@@ -830,80 +832,105 @@ export function NodeFormModal({ open, node, probes, groups = [], onClose, onSave
           </div>
         </div>
 
-        {/* Section 4: Network probes */}
+        {/* Section 4: Network probes (collapsed by default) */}
         {availableProbes.length > 0 && (
           <div className="space-y-2.5 pt-4 border-t ph-border">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-1.5 text-xs font-medium ph-text">
+              <button
+                type="button"
+                onClick={() => setProbesExpanded((v) => !v)}
+                aria-expanded={probesExpanded}
+                className="inline-flex items-center gap-1.5 text-xs font-medium ph-text hover:text-[var(--ok-accent-deep)] transition-colors cursor-pointer"
+              >
                 <Activity className="w-3.5 h-3.5 ph-text-3" />
                 <span>{t('网络拨测任务')}</span>
                 <span className="text-[11px] font-normal ph-text-3 tabular">
                   {tf('{0} / {1}', selectedProbeIds.length, availableProbes.length)}
                 </span>
-              </div>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 ph-text-3 transition-transform duration-150 ${
+                    probesExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
               <div className="flex items-center gap-2 text-[11px]">
+                {probesExpanded && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProbesDirty(true)
+                        setSelectedProbeIds(availableProbes.map((p) => p.id))
+                      }}
+                      className="text-[var(--ok-accent-deep)] hover:underline cursor-pointer"
+                    >
+                      {t('全选')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProbesDirty(true)
+                        setSelectedProbeIds([])
+                      }}
+                      className="ph-text-3 hover:ph-text cursor-pointer"
+                    >
+                      {t('清空')}
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setProbesDirty(true)
-                    setSelectedProbeIds(availableProbes.map((p) => p.id))
-                  }}
-                  className="text-[var(--ok-accent-deep)] hover:underline cursor-pointer"
-                >
-                  {t('全选')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProbesDirty(true)
-                    setSelectedProbeIds([])
-                  }}
+                  onClick={() => setProbesExpanded((v) => !v)}
                   className="ph-text-3 hover:ph-text cursor-pointer"
                 >
-                  {t('清空')}
+                  {probesExpanded ? t('收起') : t('展开')}
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
-              {availableProbes.map((p) => {
-                const checked = selectedProbeIds.includes(p.id)
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => toggleProbe(p.id)}
-                    aria-pressed={checked}
-                    className={`flex items-center gap-2 px-2.5 py-2 rounded-[var(--ok-r-2)] border text-left transition-colors cursor-pointer ${
-                      checked
-                        ? 'border-[var(--ok-accent)] bg-[color-mix(in_srgb,var(--ok-accent)_8%,transparent)]'
-                        : 'ph-border hover:bg-[var(--ok-hover)]'
-                    }`}
-                  >
-                    <span
-                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
-                        checked
-                          ? 'bg-[var(--ok-accent)] border-[var(--ok-accent)] text-[var(--ok-on-accent)]'
-                          : 'border-[var(--ok-line-2)]'
-                      }`}
-                    >
-                      {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs ph-text">
-                      {p.name}
-                      {!p.enabled && (
-                        <span className="ml-1 text-[10px] ph-text-3">({t('停用')})</span>
-                      )}
-                    </span>
-                    <Badge tone="neutral" className="shrink-0">
-                      {p.type.toUpperCase()}
-                    </Badge>
-                  </button>
-                )
-              })}
-            </div>
-            <p className="text-[11px] ph-text-3">
-              {t('仅勾选的拨测任务会下发到此节点执行，保存后立即同步给在线 Agent')}
-            </p>
+            {probesExpanded && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                  {availableProbes.map((p) => {
+                    const checked = selectedProbeIds.includes(p.id)
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => toggleProbe(p.id)}
+                        aria-pressed={checked}
+                        className={`flex items-center gap-2 px-2.5 py-2 rounded-[var(--ok-r-2)] border text-left transition-colors cursor-pointer ${
+                          checked
+                            ? 'border-[var(--ok-accent)] bg-[color-mix(in_srgb,var(--ok-accent)_8%,transparent)]'
+                            : 'ph-border hover:bg-[var(--ok-hover)]'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                            checked
+                              ? 'bg-[var(--ok-accent)] border-[var(--ok-accent)] text-[var(--ok-on-accent)]'
+                              : 'border-[var(--ok-line-2)]'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-xs ph-text">
+                          {p.name}
+                          {!p.enabled && (
+                            <span className="ml-1 text-[10px] ph-text-3">({t('停用')})</span>
+                          )}
+                        </span>
+                        <Badge tone="neutral" className="shrink-0">
+                          {p.type.toUpperCase()}
+                        </Badge>
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="text-[11px] ph-text-3">
+                  {t('仅勾选的拨测任务会下发到此节点执行，保存后立即同步给在线 Agent')}
+                </p>
+              </>
+            )}
           </div>
         )}
 

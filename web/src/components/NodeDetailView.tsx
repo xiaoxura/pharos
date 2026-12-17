@@ -74,6 +74,7 @@ export function NodeDetailView({
   const [customTo, setCustomTo] = useState(() => toLocalInput(Date.now()))
   const [points, setPoints] = useState<MetricSnapshot[]>([])
   const [probes, setProbes] = useState<ProbeSeries[]>([])
+  const [hiddenProbeIds, setHiddenProbeIds] = useState<string[]>([])
   const [detailNode, setDetailNode] = useState<NodeOverview | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -179,6 +180,38 @@ export function NodeDetailView({
       series,
     }
   }, [probes, range])
+
+  useEffect(() => {
+    const valid = new Set(probes.map((p) => p.target_id))
+    setHiddenProbeIds((prev) => {
+      const next = prev.filter((id) => valid.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [probes])
+
+  const hiddenProbeSet = useMemo(() => new Set(hiddenProbeIds), [hiddenProbeIds])
+
+  const visibleProbeSeries = useMemo(() => {
+    const kept = probeChart.series.filter((_, idx) => {
+      const targetId = probes[idx]?.target_id
+      return !targetId || !hiddenProbeSet.has(targetId)
+    })
+    return kept.length > 0 ? kept : probeChart.series
+  }, [probeChart.series, probes, hiddenProbeSet])
+
+  function toggleProbeVisibility(targetId: string) {
+    if (probes.length <= 1) return
+    setHiddenProbeIds((prev) => {
+      if (prev.includes(targetId)) {
+        return prev.filter((id) => id !== targetId)
+      }
+      // Keep at least one probe visible in the chart
+      if (prev.length + 1 >= probes.length) {
+        return prev
+      }
+      return [...prev, targetId]
+    })
+  }
 
   const hi = node.host_info
   const latest = node.latest
@@ -864,49 +897,83 @@ export function NodeDetailView({
 
       {/* Network Latency & Packet Loss Probes */}
       {probes.length > 0 && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {probes.map((s, idx) => (
-              <div
-                key={s.target_id}
-                className="ph-card px-3 py-1.5 flex items-center gap-2 text-xs tabular"
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: PROBE_COLORS[idx % PROBE_COLORS.length] }}
-                />
-                <span className="font-medium ph-text">{s.target_name}</span>
-                <span className="ph-text-2">
-                  {s.avg_latency > 0 ? `${s.avg_latency.toFixed(1)} ms` : '-'}
-                </span>
-                <span
-                  style={{
-                    color:
-                      s.loss_percent > 5
-                        ? 'var(--ok-danger-text)'
-                        : s.loss_percent > 0
-                          ? 'var(--ok-warning-text)'
-                          : 'var(--ok-text-3)',
-                  }}
+        <div className="space-y-2.5 sm:space-y-3">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-1.5 sm:gap-2">
+            {probes.map((s, idx) => {
+              const isHidden = hiddenProbeSet.has(s.target_id)
+              const canToggle = probes.length > 1
+              const color = PROBE_COLORS[idx % PROBE_COLORS.length]
+              return (
+                <button
+                  key={s.target_id}
+                  type="button"
+                  disabled={!canToggle}
+                  onClick={() => toggleProbeVisibility(s.target_id)}
+                  aria-pressed={!isHidden}
+                  title={canToggle ? t('点击切换在图表中的显示状态') : undefined}
+                  className={`ph-card px-2.5 py-2 sm:px-3 sm:py-1.5 text-left flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 text-xs tabular transition-all min-w-0 ${
+                    canToggle ? 'cursor-pointer hover:border-[var(--ok-line-2)]' : 'cursor-default'
+                  } ${isHidden ? 'opacity-45' : ''}`}
                 >
-                  {t('丢包')} {s.loss_percent.toFixed(1)}%
-                </span>
-                {s.latest_detail && (
-                  <span className="ph-text-3 max-w-40 truncate" title={s.latest_detail}>
-                    {s.latest_detail}
-                  </span>
-                )}
-              </div>
-            ))}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: color }}
+                    />
+                    <span
+                      className={`font-medium ph-text truncate ${isHidden ? 'line-through' : ''}`}
+                    >
+                      {s.target_name}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs pl-3.5 sm:pl-0 min-w-0">
+                    <span className="ph-text-2 whitespace-nowrap">
+                      {s.avg_latency > 0 ? `${s.avg_latency.toFixed(1)} ms` : '-'}
+                    </span>
+                    <span
+                      className="whitespace-nowrap"
+                      style={{
+                        color:
+                          s.loss_percent > 5
+                            ? 'var(--ok-danger-text)'
+                            : s.loss_percent > 0
+                              ? 'var(--ok-warning-text)'
+                              : 'var(--ok-text-3)',
+                      }}
+                    >
+                      {t('丢包')} {s.loss_percent.toFixed(1)}%
+                    </span>
+                    {s.latest_detail && (
+                      <span
+                        className="hidden sm:inline ph-text-3 max-w-40 truncate"
+                        title={s.latest_detail}
+                      >
+                        {s.latest_detail}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              )
+            })}
+            {hiddenProbeIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setHiddenProbeIds([])}
+                className="col-span-2 sm:col-span-1 px-2.5 py-1.5 rounded-[var(--ok-r-2)] text-xs text-[var(--ok-accent-deep)] hover:bg-[var(--ok-hover)] transition-colors cursor-pointer whitespace-nowrap text-center"
+              >
+                {t('全部显示')}
+              </button>
+            )}
           </div>
 
           <MetricChart
             title={t('网络延迟与拨测趋势')}
-            subtitle={t('毫秒延迟（断点表示超时 / 丢包）')}
+            subtitle={t('毫秒延迟（点击上方地址可切换显隐，断点表示超时 / 丢包）')}
             labels={probeChart.labels}
             yFormatter={(v) => `${v}ms`}
             tooltipFormatter={(v) => `${v.toFixed(1)} ms`}
-            series={probeChart.series}
+            series={visibleProbeSeries}
+            hideLegend
           />
         </div>
       )}

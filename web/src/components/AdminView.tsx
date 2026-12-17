@@ -1214,16 +1214,6 @@ export function AdminView({
                               variant="outline"
                               size="sm"
                               className="flex-1"
-                              onClick={() => setInspectNode(n)}
-                            >
-                              <Terminal className="w-3 h-3" />
-                              {t('接入')}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="flex-1"
                               onClick={() => openEdit(n)}
                             >
                               <Pencil className="w-3 h-3" />
@@ -1244,6 +1234,13 @@ export function AdminView({
                                 </Button>
                               }
                             >
+                              <MenuItem
+                                icon={<Terminal className="w-3.5 h-3.5" />}
+                                onSelect={() => setInspectNode(n)}
+                              >
+                                {t('接入')}
+                              </MenuItem>
+                              <MenuSeparator />
                               <MenuItem
                                 icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
                                 disabled={!n.online}
@@ -1374,19 +1371,18 @@ export function AdminView({
                             <td className="py-3.5 px-4 text-xs ph-text-2">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <RegionBadge code={n.region || n.host_info?.geo_country_code} />
+                                <BandwidthBadge
+                                  inMbps={n.bandwidth_in_mbps}
+                                  outMbps={n.bandwidth_out_mbps}
+                                />
                                 {n.group_name && <span>{n.group_name}</span>}
-                                {!(n.region || n.host_info?.geo_country_code) && !n.group_name && (
-                                  <span className="ph-text-3">-</span>
-                                )}
+                                {!(n.region || n.host_info?.geo_country_code) &&
+                                  (n.bandwidth_in_mbps ?? 0) <= 0 &&
+                                  (n.bandwidth_out_mbps ?? 0) <= 0 &&
+                                  !n.group_name && <span className="ph-text-3">-</span>}
                               </div>
-                              {((n.bandwidth_in_mbps ?? 0) > 0 ||
-                                (n.bandwidth_out_mbps ?? 0) > 0 ||
-                                splitTags(n.tags).length > 0) && (
+                              {splitTags(n.tags).length > 0 && (
                                 <div className="mt-1 flex flex-wrap items-center gap-1">
-                                  <BandwidthBadge
-                                    inMbps={n.bandwidth_in_mbps}
-                                    outMbps={n.bandwidth_out_mbps}
-                                  />
                                   {splitTags(n.tags).map((tag) => (
                                     <span
                                       key={tag}
@@ -1486,15 +1482,6 @@ export function AdminView({
                                   type="button"
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => setInspectNode(n)}
-                                >
-                                  <Terminal className="w-3 h-3" />
-                                  {t('接入')}
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
                                   onClick={() => openEdit(n)}
                                 >
                                   <Pencil className="w-3 h-3" />
@@ -1515,6 +1502,13 @@ export function AdminView({
                                     </Button>
                                   }
                                 >
+                                  <MenuItem
+                                    icon={<Terminal className="w-3.5 h-3.5" />}
+                                    onSelect={() => setInspectNode(n)}
+                                  >
+                                    {t('接入')}
+                                  </MenuItem>
+                                  <MenuSeparator />
                                   <MenuItem
                                     icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
                                     disabled={!n.online}

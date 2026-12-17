@@ -81,7 +81,7 @@ export function TablePagination({
         <span className="tabular whitespace-nowrap">
           {tf('第 {0}-{1} 条，共 {2} 条', start, end, total)}
         </span>
-        <div className="w-[108px]">
+        <div className="min-w-[126px]">
           <Select
             size="sm"
             block

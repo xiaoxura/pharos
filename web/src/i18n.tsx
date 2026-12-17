@@ -916,6 +916,12 @@ export const EN: Record<string, string> = {
   '上传完成，正在校验并原子替换重启...': 'Upload complete, verifying & restarting...',
   '正在上传 {0} · {1} / {2}': 'Uploading {0} · {1} / {2}',
   '上传更新进度': 'Upload progress',
+  '展开': 'Expand',
+  '收起': 'Collapse',
+  '全部显示': 'Show All',
+  '点击切换在图表中的显示状态': 'Click to toggle visibility on chart',
+  '毫秒延迟（点击上方地址可切换显隐，断点表示超时 / 丢包）':
+    'Latency in ms (click targets above to toggle, gaps indicate timeout / packet loss)',
 }
 
 interface I18nContextValue {
