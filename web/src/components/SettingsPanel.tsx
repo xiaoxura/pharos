@@ -401,7 +401,11 @@ export function SettingsPanel({
     try {
       const res = await api.adminUploadAgentBinary(file, matchedTarget)
       setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
-      toast.success(tf('已上传托管 {0}（{1}）', res.name, formatBytes(res.size_bytes)))
+      toast.success(
+        res.version
+          ? tf('已上传托管 {0} v{1}（{2}）', res.name, res.version, formatBytes(res.size_bytes))
+          : tf('已上传托管 {0}（{1}）', res.name, formatBytes(res.size_bytes)),
+      )
     } catch (err) {
       toast.danger(err instanceof Error ? err.message : t('上传 Agent 二进制失败'))
     } finally {
@@ -874,19 +878,37 @@ export function SettingsPanel({
               <Package className="w-4 h-4 ph-text-3" />
             </Row>
           ) : (
-            updateInfo.hosted_agents.map((ag: HostedAgentInfo) => (
-              <Row
-                key={ag.name}
-                label={<span className="tabular font-mono text-xs">{ag.name}</span>}
-                description={
-                  <span className="tabular">
-                    SHA-256: {ag.sha256.slice(0, 12)}… · {new Date(ag.updated_at * 1000).toLocaleString()}
-                  </span>
-                }
-              >
-                <span className="text-xs ph-text-2 tabular">{formatBytes(ag.size_bytes)}</span>
-              </Row>
-            ))
+            updateInfo.hosted_agents.map((ag: HostedAgentInfo) => {
+              const curVer = updateInfo.current_version.replace(/^v/, '')
+              const agVer = (ag.version ?? '').replace(/^v/, '')
+              const isOutdated = Boolean(agVer && curVer && agVer !== curVer)
+              return (
+                <Row
+                  key={ag.name}
+                  label={
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="tabular font-mono text-xs">{ag.name}</span>
+                      {agVer ? (
+                        <Badge tone={isOutdated ? 'warning' : 'success'} variant="soft">
+                          {isOutdated ? tf('v{0} · 需更新', agVer) : `v${agVer}`}
+                        </Badge>
+                      ) : (
+                        <Badge tone="neutral" variant="soft">
+                          {t('版本未知')}
+                        </Badge>
+                      )}
+                    </div>
+                  }
+                  description={
+                    <span className="tabular">
+                      SHA-256: {ag.sha256.slice(0, 12)}… · {new Date(ag.updated_at * 1000).toLocaleString()}
+                    </span>
+                  }
+                >
+                  <span className="text-xs ph-text-2 tabular">{formatBytes(ag.size_bytes)}</span>
+                </Row>
+              )
+            })
           )}
         </Group>
       </div>

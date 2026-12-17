@@ -189,212 +189,214 @@ export function NodeDetailView({
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      <div className="space-y-3">
-        {/* Top row on mobile: back button + admin actions; desktop merges cleanly */}
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-          <div className="flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-3 min-w-0">
-            <div className="flex items-center justify-between gap-2 shrink-0">
-              <Button type="button" variant="outline" size="sm" onClick={onBack}>
-                <ArrowLeft className="w-3.5 h-3.5" />
-                {t('返回')}
+      {/* Top Action Bar: Back + Admin Actions + Time Range + Refresh */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-center justify-between gap-2 shrink-0">
+          <Button type="button" variant="outline" size="sm" onClick={onBack}>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            {t('返回')}
+          </Button>
+          {isAdmin && (
+            <div className="flex items-center gap-1.5 sm:hidden">
+              <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
+                <Terminal className="w-3.5 h-3.5" />
+                {t('接入')}
               </Button>
-              {isAdmin && (
-                <div className="flex items-center gap-1.5 sm:hidden">
-                  <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
-                    <Terminal className="w-3.5 h-3.5" />
-                    {t('接入')}
-                  </Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
-                    <Pencil className="w-3.5 h-3.5" />
-                    {t('编辑配额')}
-                  </Button>
-                </div>
-              )}
+              <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
+                <Pencil className="w-3.5 h-3.5" />
+                {t('编辑')}
+              </Button>
             </div>
+          )}
+        </div>
 
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{
-                    backgroundColor: node.online ? 'var(--ok-success)' : 'var(--ok-text-3)',
-                  }}
-                />
-                <h2 className="text-base sm:text-lg font-medium ph-text break-words">{node.name}</h2>
-                <RegionBadge code={node.region} showName />
-                {node.group_name && <Badge tone="neutral">{node.group_name}</Badge>}
-                <BandwidthBadge
-                  inMbps={node.bandwidth_in_mbps}
-                  outMbps={node.bandwidth_out_mbps}
-                  variant="badge"
-                />
-                {node.hide_for_guest && (
-                  <Badge tone="warning">
-                    <EyeOff className="w-3 h-3" />
-                    {t('对游客隐藏')}
-                  </Badge>
-                )}
-                {splitTags(node.tags).map((tag) => (
-                  <Badge key={tag} tone="neutral">
-                    {tag}
-                  </Badge>
-                ))}
-              </div>
-              <p className="text-xs ph-text-2 mt-1 break-words">
-                {hi
-                  ? [
-                      isAdmin ? hi.hostname : '',
-                      `${hi.platform || hi.os} ${hi.platform_version} (${hi.arch})`.trim(),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : t('等待节点上报主机信息')}
-              </p>
-              {((isAdmin && (hi?.public_ipv4 || hi?.public_ipv6)) || expDays !== null || hasPrice || (node.uptime_30d ?? 0) > 0) && (
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2">
-                  {isAdmin && (hi?.public_ipv4 || hi?.public_ipv6) && (
+        <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto min-w-0">
+          {isAdmin && (
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
+              <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
+                <Terminal className="w-3.5 h-3.5" />
+                {t('接入')}
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
+                <Pencil className="w-3.5 h-3.5" />
+                {t('编辑')}
+              </Button>
+            </div>
+          )}
+          <div className="overflow-x-auto max-w-full min-w-0">
+            <Segmented
+              size="sm"
+              value={range}
+              onChange={(v) => setRange(v as TimeRange)}
+              options={[
+                {
+                  value: '1h',
+                  label: (
                     <>
-                      <span className="inline-flex items-center gap-1 text-[11px] ph-text-3">
-                        <Lock className="w-3 h-3" />
-                        {t('公网 IP')}
-                      </span>
-                      {hi.public_ipv4 && (
-                        <button
-                          type="button"
-                          onClick={() => copyIP(hi.public_ipv4!)}
-                          className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer max-w-full"
-                          title={t('点击复制 IPv4')}
-                        >
-                          <span className="truncate">{hi.public_ipv4}</span>
-                          <Copy className="w-3 h-3 ph-text-3 shrink-0" />
-                        </button>
-                      )}
-                      {hi.public_ipv6 && (
-                        <button
-                          type="button"
-                          onClick={() => copyIP(hi.public_ipv6!)}
-                          className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer max-w-full"
-                          title={t('点击复制 IPv6')}
-                        >
-                          <span className="truncate">{hi.public_ipv6}</span>
-                          <Copy className="w-3 h-3 ph-text-3 shrink-0" />
-                        </button>
-                      )}
+                      <span className="sm:hidden">1h</span>
+                      <span className="hidden sm:inline">{t('1 小时')}</span>
                     </>
-                  )}
-                  {hasPrice && node.billing && (
-                    <Badge tone="neutral">
-                      {`${currencySymbol(node.billing.currency)}${node.billing.price}${node.billing.cycle ? `/${t(billingCycleLabel(node.billing.cycle))}` : ''}`}
-                    </Badge>
-                  )}
-                  {expDays !== null && (
-                    <Badge
-                      tone={expDays <= 0 ? 'danger' : expDays <= 7 ? 'warning' : 'neutral'}
-                      title={`${formatFullDate(node.billing?.expires_at)}${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
-                    >
-                      {node.billing?.auto_renew && <RefreshCw className="w-3 h-3 shrink-0" />}
-                      <span className="sm:hidden">
-                        {expDays <= 0
-                          ? `${t('已到期')} · ${formatDateShort(node.billing?.expires_at)}`
-                          : `${tf('剩余 {0} 天', expDays)} · ${formatDateShort(node.billing?.expires_at)}`}
-                      </span>
-                      <span className="hidden sm:inline">
-                        {expDays <= 0
-                          ? `${t('已到期')} (${formatFullDate(node.billing?.expires_at)})`
-                          : `${tf('剩余 {0} 天', expDays)} (${formatFullDate(node.billing?.expires_at)})${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
-                      </span>
-                    </Badge>
-                  )}
-                  {(node.uptime_30d ?? 0) > 0 && (
-                    <Badge tone="success">{`${t('30 天可用率')} ${node.uptime_30d!.toFixed(2)}%`}</Badge>
-                  )}
-                </div>
-              )}
-            </div>
+                  ),
+                },
+                {
+                  value: '6h',
+                  label: (
+                    <>
+                      <span className="sm:hidden">6h</span>
+                      <span className="hidden sm:inline">{t('6 小时')}</span>
+                    </>
+                  ),
+                },
+                {
+                  value: '24h',
+                  label: (
+                    <>
+                      <span className="sm:hidden">24h</span>
+                      <span className="hidden sm:inline">{t('24 小时')}</span>
+                    </>
+                  ),
+                },
+                {
+                  value: '7d',
+                  label: (
+                    <>
+                      <span className="sm:hidden">7d</span>
+                      <span className="hidden sm:inline">{t('7 天')}</span>
+                    </>
+                  ),
+                },
+                {
+                  value: '30d',
+                  label: (
+                    <>
+                      <span className="sm:hidden">30d</span>
+                      <span className="hidden sm:inline">{t('30 天')}</span>
+                    </>
+                  ),
+                },
+                { value: 'custom', label: t('自定义') },
+              ]}
+            />
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            iconOnly
+            onClick={() => void loadMetrics()}
+            aria-label={t('刷新')}
+            title={t('刷新')}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </Button>
+        </div>
+      </div>
+
+      {/* Full-Width Node Identity Card */}
+      <div className="ph-card p-4 sm:p-5 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{
+                backgroundColor: node.online ? 'var(--ok-success)' : 'var(--ok-text-3)',
+              }}
+            />
+            <h2 className="text-base sm:text-lg font-medium ph-text break-words">{node.name}</h2>
+            <RegionBadge code={node.region} showName />
+            {node.group_name && <Badge tone="neutral">{node.group_name}</Badge>}
+            <BandwidthBadge
+              inMbps={node.bandwidth_in_mbps}
+              outMbps={node.bandwidth_out_mbps}
+              variant="badge"
+            />
+            {node.hide_for_guest && (
+              <Badge tone="warning">
+                <EyeOff className="w-3 h-3" />
+                {t('对游客隐藏')}
+              </Badge>
+            )}
+            {splitTags(node.tags).map((tag) => (
+              <Badge key={tag} tone="neutral">
+                {tag}
+              </Badge>
+            ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
-            {isAdmin && (
-              <div className="hidden sm:flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => onQuickDeploy?.(node.id)}>
-                  <Terminal className="w-3.5 h-3.5" />
-                  {t('接入')}
-                </Button>
-                <Button type="button" variant="outline" size="sm" onClick={() => onQuickEdit?.(node.id)}>
-                  <Pencil className="w-3.5 h-3.5" />
-                  {t('编辑配额')}
-                </Button>
-              </div>
-            )}
-            <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
-              <div className="overflow-x-auto max-w-full min-w-0">
-                <Segmented
-                  size="sm"
-                  value={range}
-                  onChange={(v) => setRange(v as TimeRange)}
-                  options={[
-                    {
-                      value: '1h',
-                      label: (
-                        <>
-                          <span className="sm:hidden">1h</span>
-                          <span className="hidden sm:inline">{t('1 小时')}</span>
-                        </>
-                      ),
-                    },
-                    {
-                      value: '6h',
-                      label: (
-                        <>
-                          <span className="sm:hidden">6h</span>
-                          <span className="hidden sm:inline">{t('6 小时')}</span>
-                        </>
-                      ),
-                    },
-                    {
-                      value: '24h',
-                      label: (
-                        <>
-                          <span className="sm:hidden">24h</span>
-                          <span className="hidden sm:inline">{t('24 小时')}</span>
-                        </>
-                      ),
-                    },
-                    {
-                      value: '7d',
-                      label: (
-                        <>
-                          <span className="sm:hidden">7d</span>
-                          <span className="hidden sm:inline">{t('7 天')}</span>
-                        </>
-                      ),
-                    },
-                    {
-                      value: '30d',
-                      label: (
-                        <>
-                          <span className="sm:hidden">30d</span>
-                          <span className="hidden sm:inline">{t('30 天')}</span>
-                        </>
-                      ),
-                    },
-                    { value: 'custom', label: t('自定义') },
-                  ]}
-                />
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                iconOnly
-                onClick={() => void loadMetrics()}
-                aria-label={t('刷新')}
-                title={t('刷新')}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </Button>
+          {(hasPrice || expDays !== null || (node.uptime_30d ?? 0) > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 md:justify-end shrink-0">
+              {hasPrice && node.billing && (
+                <Badge tone="neutral">
+                  {`${currencySymbol(node.billing.currency)}${node.billing.price}${node.billing.cycle ? `/${t(billingCycleLabel(node.billing.cycle))}` : ''}`}
+                </Badge>
+              )}
+              {expDays !== null && (
+                <Badge
+                  tone={expDays <= 0 ? 'danger' : expDays <= 7 ? 'warning' : 'neutral'}
+                  title={`${formatFullDate(node.billing?.expires_at)}${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                >
+                  {node.billing?.auto_renew && <RefreshCw className="w-3 h-3 shrink-0" />}
+                  <span className="sm:hidden">
+                    {expDays <= 0
+                      ? `${t('已到期')} · ${formatDateShort(node.billing?.expires_at)}`
+                      : `${tf('剩余 {0} 天', expDays)} · ${formatDateShort(node.billing?.expires_at)}`}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {expDays <= 0
+                      ? `${t('已到期')} (${formatFullDate(node.billing?.expires_at)})`
+                      : `${tf('剩余 {0} 天', expDays)} (${formatFullDate(node.billing?.expires_at)})${node.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
+                  </span>
+                </Badge>
+              )}
+              {(node.uptime_30d ?? 0) > 0 && (
+                <Badge tone="success">{`${t('30 天可用率')} ${node.uptime_30d!.toFixed(2)}%`}</Badge>
+              )}
             </div>
+          )}
+        </div>
+
+        <div className="pt-2.5 border-t ph-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+          <div className="ph-text-2 break-words min-w-0">
+            {hi
+              ? [
+                  isAdmin ? hi.hostname : '',
+                  `${hi.platform || hi.os} ${hi.platform_version} (${hi.arch})`.trim(),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : t('等待节点上报主机信息')}
           </div>
+
+          {isAdmin && (hi?.public_ipv4 || hi?.public_ipv6) && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:justify-end min-w-0">
+              <span className="inline-flex items-center gap-1 text-[11px] ph-text-3 shrink-0">
+                <Lock className="w-3 h-3" />
+                {t('公网 IP')}
+              </span>
+              {hi.public_ipv4 && (
+                <button
+                  type="button"
+                  onClick={() => copyIP(hi.public_ipv4!)}
+                  className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer max-w-full"
+                  title={t('点击复制 IPv4')}
+                >
+                  <span className="truncate">{hi.public_ipv4}</span>
+                  <Copy className="w-3 h-3 ph-text-3 shrink-0" />
+                </button>
+              )}
+              {hi.public_ipv6 && (
+                <button
+                  type="button"
+                  onClick={() => copyIP(hi.public_ipv6!)}
+                  className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] ph-text-2 tabular transition-colors cursor-pointer max-w-full"
+                  title={t('点击复制 IPv6')}
+                >
+                  <span className="truncate">{hi.public_ipv6}</span>
+                  <Copy className="w-3 h-3 ph-text-3 shrink-0" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,9 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
-  Bot,
   EyeOff,
   GitCompare,
   LayoutDashboard,
@@ -11,30 +9,19 @@ import {
   List,
   LogIn,
   LogOut,
-  Moon,
-  Pencil,
   Plus,
   RefreshCw,
-  Search,
   Server,
-  Settings,
-  ShieldCheck,
-  Sun,
-  Terminal,
 } from 'lucide-react'
 import {
   Badge,
   Button,
   Chip,
-  CommandPalette,
   EmptyState,
-  Kbd,
   Progress,
   Segmented,
   Select,
   toast,
-  useOink,
-  type CommandItem,
   type SelectOptions,
 } from 'oink-ui'
 import { api, setUnauthorizedHandler } from './api'
@@ -102,7 +89,6 @@ function metricTone(pct: number): 'accent' | 'warning' | 'danger' {
 }
 
 export function App() {
-  const { resolvedTheme, setTheme } = useOink()
   const { t, tf } = useI18n()
   const [boot, setBoot] = useState<BootstrapStatus | null>(null)
   const [bootError, setBootError] = useState('')
@@ -121,7 +107,6 @@ export function App() {
   })
   const [sortBy, setSortBy] = useState<SortKey>('default')
   const [showLoginModal, setShowLoginModal] = useState(false)
-  const [paletteOpen, setPaletteOpen] = useState(false)
 
   const navigate = useCallback((next: AppRoute, replace = false) => {
     pushRoute(next, replace)
@@ -134,18 +119,6 @@ export function App() {
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [])
-
-  // Global Ctrl+K / Cmd+K shortcut for CommandPalette
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPaletteOpen((v) => !v)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   function changeViewMode(m: ViewMode) {
@@ -477,90 +450,6 @@ export function App() {
     }
   }
 
-  // Global CommandPalette items
-  const commandItems = useMemo<CommandItem[]>(() => {
-    const items: CommandItem[] = []
-    for (const n of nodes) {
-      items.push({
-        id: `node-${n.id}`,
-        group: t('服务器节点'),
-        label: n.name,
-        description: `${n.online ? t('在线') : t('离线')}${n.region ? ` · ${n.region}` : ''}${n.group_name ? ` · ${n.group_name}` : ''}`,
-        icon: <Server className="w-4 h-4" />,
-        keywords: [n.id, n.region, n.group_name],
-        onSelect: () => navigate({ page: 'detail', nodeId: n.id }),
-      })
-    }
-    items.push({
-      id: 'nav-dashboard',
-      group: t('导航'),
-      label: t('监控首页'),
-      description: t('查看全部服务器实时状态'),
-      icon: <LayoutGrid className="w-4 h-4" />,
-      onSelect: () => navigate({ page: 'dashboard' }),
-    })
-    if (boot?.authenticated) {
-      items.push(
-        {
-          id: 'admin-nodes',
-          group: t('管理后台'),
-          label: t('节点管理'),
-          icon: <Server className="w-4 h-4" />,
-          onSelect: () =>
-            navigate({ page: 'admin', adminTab: 'nodes', settingsSection: 'general' }),
-        },
-        {
-          id: 'admin-probes',
-          group: t('管理后台'),
-          label: t('网络拨测'),
-          icon: <Activity className="w-4 h-4" />,
-          onSelect: () =>
-            navigate({ page: 'admin', adminTab: 'probes', settingsSection: 'general' }),
-        },
-        {
-          id: 'admin-alerts',
-          group: t('管理后台'),
-          label: t('告警'),
-          icon: <Activity className="w-4 h-4" />,
-          onSelect: () =>
-            navigate({ page: 'admin', adminTab: 'alerts', settingsSection: 'general' }),
-        },
-        {
-          id: 'admin-incidents',
-          group: t('管理后台'),
-          label: t('事件公告'),
-          icon: <ShieldCheck className="w-4 h-4" />,
-          onSelect: () =>
-            navigate({ page: 'admin', adminTab: 'incidents', settingsSection: 'general' }),
-        },
-        {
-          id: 'admin-mcp',
-          group: t('管理后台'),
-          label: t('MCP 接入'),
-          icon: <Bot className="w-4 h-4" />,
-          onSelect: () =>
-            navigate({ page: 'admin', adminTab: 'mcp', settingsSection: 'general' }),
-        },
-        {
-          id: 'admin-settings',
-          group: t('管理后台'),
-          label: t('系统设置'),
-          icon: <Settings className="w-4 h-4" />,
-          onSelect: () =>
-            navigate({ page: 'admin', adminTab: 'settings', settingsSection: 'general' }),
-        },
-      )
-    }
-    items.push({
-      id: 'toggle-theme',
-      group: t('外观'),
-      label: resolvedTheme === 'dark' ? t('切换到浅色模式') : t('切换到深色模式'),
-      icon: resolvedTheme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
-      onSelect: () => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark'),
-    })
-    return items
-  }, [nodes, boot?.authenticated, navigate, resolvedTheme, setTheme, t])
-
   // Stable settings object: avoids re-creating it on every render, which used
   // to reset unsaved edits in the SettingsPanel. Kept above every early
   // return so the hook order stays consistent between renders.
@@ -629,16 +518,6 @@ export function App() {
     )
   }
 
-  const palette = (
-    <CommandPalette
-      open={paletteOpen}
-      onOpenChange={setPaletteOpen}
-      items={commandItems}
-      placeholder={t('搜索节点、跳转控制台或切换主题...')}
-      emptyText={t('没有匹配的结果')}
-    />
-  )
-
   const lazyFallback = (
     <div className="min-h-[40vh] flex items-center justify-center text-xs ph-text-3">
       {t('加载中...')}
@@ -687,7 +566,6 @@ export function App() {
             onNodesChanged={() => void refreshNodes()}
           />
         </Suspense>
-        {palette}
       </>
     )
   }
@@ -734,30 +612,6 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
-            <div className="md:hidden">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                iconOnly
-                onClick={() => setPaletteOpen(true)}
-                title={t('搜索')}
-                aria-label={t('搜索')}
-              >
-                <Search className="w-4 h-4" />
-              </Button>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-full bg-[var(--ok-fill)] hover:bg-[var(--ok-fill-hover)] text-xs ph-text-2 transition-colors cursor-pointer"
-              title={`${t('搜索')} (Ctrl+K)`}
-            >
-              <Search className="w-3.5 h-3.5 ph-text-3" />
-              <span>{t('搜索')}</span>
-              <Kbd>Ctrl K</Kbd>
-            </button>
-
             <LangToggle />
             <ThemeToggle />
 
@@ -1023,7 +877,6 @@ export function App() {
                         <th className="py-3 px-3">{t('月流量')}</th>
                         <th className="py-3 px-3">{t('实时网速')}</th>
                         <th className="py-3 px-3">{t('负载 / 在线')}</th>
-                        {boot.authenticated && <th className="py-3 px-4 text-right">{t('快捷')}</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -1183,37 +1036,6 @@ export function App() {
                                 {n.online ? formatUptime(m?.uptime) : t('离线')}
                               </div>
                             </td>
-                            {boot.authenticated && (
-                              <td
-                                className="py-3 px-4 text-right"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div className="inline-flex items-center gap-1">
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    iconOnly
-                                    title={t('接入命令')}
-                                    aria-label={t('接入命令')}
-                                    onClick={() => void handleQuickDeploy(n.id)}
-                                  >
-                                    <Terminal className="w-3.5 h-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    iconOnly
-                                    title={t('编辑节点')}
-                                    aria-label={t('编辑节点')}
-                                    onClick={() => void handleQuickEdit(n.id)}
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </Button>
-                                </div>
-                              </td>
-                            )}
                           </tr>
                         )
                       })}
@@ -1270,35 +1092,6 @@ export function App() {
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {boot.authenticated && (
-                            <div
-                              className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                iconOnly
-                                title={t('接入命令')}
-                                aria-label={t('接入命令')}
-                                onClick={() => void handleQuickDeploy(n.id)}
-                              >
-                                <Terminal className="w-3.5 h-3.5" />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                iconOnly
-                                title={t('编辑节点与流量配额')}
-                                aria-label={t('编辑节点与流量配额')}
-                                onClick={() => void handleQuickEdit(n.id)}
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </Button>
-                            </div>
-                          )}
                           <RegionBadge code={n.region} />
                           <span className="text-[11px] ph-text-3 tabular">
                             {n.online ? formatUptime(m?.uptime) : t('离线')}
@@ -1505,8 +1298,6 @@ export function App() {
           }}
         />
       )}
-
-      {palette}
     </div>
   )
 }

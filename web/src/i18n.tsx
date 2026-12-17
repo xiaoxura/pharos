@@ -705,6 +705,9 @@ export const EN: Record<string, string> = {
   '下行 {0} / 上行 {1}': 'Inbound {0} / Outbound {1}',
   '下行带宽：{0}': 'Inbound bandwidth: {0}',
   '上行带宽：{0}': 'Outbound bandwidth: {0}',
+  '已上传托管 {0} v{1}（{2}）': 'Uploaded {0} v{1} ({2})',
+  'v{0} · 需更新': 'v{0} · Update needed',
+  '版本未知': 'Unknown version',
 }
 
 interface I18nContextValue {

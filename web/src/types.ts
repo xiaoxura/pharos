@@ -353,6 +353,7 @@ export interface BackupsResponse {
 
 export interface HostedAgentInfo {
   name: string
+  version?: string
   size_bytes: number
   sha256: string
   updated_at: number
@@ -392,6 +393,7 @@ export interface SystemUpdateApplyResult {
 export interface AgentBinaryUploadResult {
   ok: boolean
   name: string
+  version?: string
   size_bytes: number
   sha256: string
   hosted_agents: HostedAgentInfo[]
