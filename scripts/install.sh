@@ -11,10 +11,27 @@ VERSION="latest"
 HOST="0.0.0.0"
 PORT="28080"
 MIRROR=""
+ACTIVE_MIRROR=""
+ACTIVE_MIRROR_SET="false"
 LOCAL_BIN=""
 WITH_AGENTS=""
 UNINSTALL="false"
 PURGE="false"
+
+DEFAULT_MIRRORS=(
+  "https://gh-proxy.org/"
+  "https://gh-proxy.com/"
+  "https://hk.gh-proxy.org/"
+  "https://cdn.gh-proxy.org/"
+  "https://edgeone.gh-proxy.org/"
+  "https://v6.gh-proxy.org/"
+  "https://tvv.tw/"
+  "https://git.yylx.win/"
+  "https://gh.dpik.top/"
+  "https://wget.la/"
+  "https://ghfile.geekertao.top/"
+  "https://gh.nxnow.top/"
+)
 
 ALL_AGENTS=(
   "pharos-agent-linux-amd64"
@@ -39,7 +56,7 @@ Usage / 用法:
     --host <ADDR>           Listen host / 监听地址 (default: 0.0.0.0)
     --port <PORT>           Listen port / 监听端口 (default: 28080)
     --dir <PATH>            Install directory / 安装目录 (default: /opt/pharos)
-    --mirror <URL>          Optional HTTPS GitHub mirror prefix / 可选 GitHub 加速前缀
+    --mirror <URL|auto|none> GitHub mirror prefix (default: auto fallback) / 加速镜像前缀（默认自动回退内置镜像）
     --local <FILE>          Install or upgrade from a local pharos binary / 使用本地主控文件安装
     --with-agents           Download all 5 platform agent binaries into pharos-data/agents/
     --no-agents             Skip downloading agent binaries
@@ -199,11 +216,22 @@ if [[ "${VERSION}" != "latest" ]]; then
 fi
 
 if [[ -n "${MIRROR}" ]]; then
-  if [[ ! "${MIRROR}" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
-    err_msg "错误：--mirror 必须是合法的 https:// 前缀地址。" "Error: --mirror must be a valid https:// prefix URL."
-    exit 1
-  fi
-  MIRROR="${MIRROR%/}/"
+  case "${MIRROR}" in
+    auto|AUTO)
+      MIRROR="auto"
+      ;;
+    none|NONE|direct|DIRECT)
+      MIRROR="none"
+      ;;
+    *)
+      if [[ ! "${MIRROR}" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
+        err_msg "错误：--mirror 必须是合法的 https:// 前缀地址，或 auto / none。" \
+                "Error: --mirror must be a valid https:// prefix URL, auto, or none."
+        exit 1
+      fi
+      MIRROR="${MIRROR%/}/"
+      ;;
+  esac
 fi
 
 if [[ "$(uname -s)" != "Linux" ]]; then
@@ -288,13 +316,73 @@ lookup_checksum() {
   }' "${cs_file}"
 }
 
-apply_mirror() {
-  local raw="$1"
-  if [[ -n "${MIRROR}" ]]; then
-    printf '%s%s' "${MIRROR}" "${raw}"
-  else
-    printf '%s' "${raw}"
+MIRROR_CANDIDATES=()
+
+build_mirror_candidates() {
+  MIRROR_CANDIDATES=()
+  if [[ "${MIRROR}" == "none" ]]; then
+    MIRROR_CANDIDATES=("")
+    return 0
   fi
+  if [[ -n "${MIRROR}" && "${MIRROR}" != "auto" ]]; then
+    MIRROR_CANDIDATES=("${MIRROR}")
+    return 0
+  fi
+  if [[ "${ACTIVE_MIRROR_SET}" == "true" ]]; then
+    MIRROR_CANDIDATES+=("${ACTIVE_MIRROR}")
+  fi
+  if [[ "${ACTIVE_MIRROR_SET}" != "true" || "${ACTIVE_MIRROR}" != "" ]]; then
+    MIRROR_CANDIDATES+=("")
+  fi
+  local m
+  for m in "${DEFAULT_MIRRORS[@]}"; do
+    if [[ "${ACTIVE_MIRROR_SET}" == "true" && "${m}" == "${ACTIVE_MIRROR}" ]]; then
+      continue
+    fi
+    MIRROR_CANDIDATES+=("${m}")
+  done
+}
+
+download_github_file() {
+  local raw_url="$1"
+  local dest="$2"
+  local connect_timeout="$3"
+  local max_time="$4"
+  local expected_sha="${5:-}"
+
+  build_mirror_candidates
+  local prefix url actual
+  for prefix in "${MIRROR_CANDIDATES[@]}"; do
+    url="${prefix}${raw_url}"
+    rm -f "${dest}"
+    if curl -fsSL --retry 1 --connect-timeout "${connect_timeout}" --max-time "${max_time}" -o "${dest}" "${url}" 2>/dev/null; then
+      if [[ ! -s "${dest}" ]]; then
+        continue
+      fi
+      if [[ -n "${expected_sha}" ]]; then
+        actual="$(sha256_file "${dest}")" || actual=""
+        if [[ -z "${actual}" || "${actual}" != "${expected_sha}" ]]; then
+          if [[ -n "${prefix}" ]]; then
+            err_msg "  [警告] 镜像 ${prefix} 校验未通过，尝试下一线路..." \
+                    "  [warn] SHA-256 mismatch via ${prefix}, trying next source..."
+          else
+            err_msg "  [警告] 直连下载校验未通过，尝试镜像线路..." \
+                    "  [warn] SHA-256 mismatch via direct GitHub, trying mirrors..."
+          fi
+          continue
+        fi
+      fi
+      if [[ "${ACTIVE_MIRROR_SET}" != "true" || "${ACTIVE_MIRROR}" != "${prefix}" ]]; then
+        ACTIVE_MIRROR="${prefix}"
+        ACTIVE_MIRROR_SET="true"
+        if [[ -n "${prefix}" ]]; then
+          msg "已选用 GitHub 镜像：${prefix}" "Using GitHub mirror: ${prefix}"
+        fi
+      fi
+      return 0
+    fi
+  done
+  return 1
 }
 
 RELEASE_BASE="https://github.com/${GITHUB_REPO}/releases/latest/download"
@@ -315,14 +403,10 @@ fetch_checksums() {
   if [[ "${HAVE_CHECKSUMS}" == "true" ]]; then
     return 0
   fi
-  local cs_url
-  cs_url="$(apply_mirror "${RELEASE_BASE}/checksums.txt")"
   msg "正在获取 Release 校验清单 checksums.txt ..." "Fetching release checksums.txt..."
-  if curl -fL --retry 2 --connect-timeout 15 --max-time 60 -o "${CHECKSUMS_FILE}" "${cs_url}"; then
-    if [[ -s "${CHECKSUMS_FILE}" ]]; then
-      HAVE_CHECKSUMS="true"
-      return 0
-    fi
+  if download_github_file "${RELEASE_BASE}/checksums.txt" "${CHECKSUMS_FILE}" 8 20 ""; then
+    HAVE_CHECKSUMS="true"
+    return 0
   fi
   return 1
 }
@@ -340,8 +424,8 @@ if [[ -n "${LOCAL_BIN}" ]]; then
 else
   require_sha256_tool
   if ! fetch_checksums; then
-    err_msg "错误：无法下载 checksums.txt，请检查网络或使用 --mirror / --local。" \
-            "Error: failed to download checksums.txt. Check network or pass --mirror / --local."
+    err_msg "错误：无法下载 checksums.txt（直连及内置镜像均不可达），请检查网络或使用 --mirror / --local。" \
+            "Error: failed to download checksums.txt (direct and built-in mirrors failed). Check network or pass --mirror / --local."
     exit 1
   fi
   EXPECTED_SHA="$(lookup_checksum "${CHECKSUMS_FILE}" "${BIN_NAME}")"
@@ -349,17 +433,10 @@ else
     err_msg "错误：checksums.txt 中未找到 ${BIN_NAME}。" "Error: ${BIN_NAME} not found in checksums.txt."
     exit 1
   fi
-  BIN_URL="$(apply_mirror "${RELEASE_BASE}/${BIN_NAME}")"
   msg "正在下载主控二进制 ${BIN_NAME} ..." "Downloading controller binary ${BIN_NAME}..."
-  if ! curl -fL --retry 2 --connect-timeout 15 --max-time 300 -o "${TMP_BIN}" "${BIN_URL}"; then
-    err_msg "错误：下载主控二进制失败（可尝试 --mirror 或 --local）。" \
-            "Error: failed to download controller binary (try --mirror or --local)."
-    exit 1
-  fi
-  ACTUAL_SHA="$(sha256_file "${TMP_BIN}")" || ACTUAL_SHA=""
-  if [[ -z "${ACTUAL_SHA}" || "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]]; then
-    err_msg "错误：SHA-256 校验失败（期望 ${EXPECTED_SHA}，实际 ${ACTUAL_SHA}）。" \
-            "Error: SHA-256 mismatch (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})."
+  if ! download_github_file "${RELEASE_BASE}/${BIN_NAME}" "${TMP_BIN}" 15 300 "${EXPECTED_SHA}"; then
+    err_msg "错误：下载并校验主控二进制失败（可尝试 --mirror 指定其他镜像或使用 --local）。" \
+            "Error: failed to download and verify controller binary (try --mirror or --local)."
     exit 1
   fi
 fi
@@ -426,18 +503,12 @@ if [[ "${WITH_AGENTS}" == "true" ]]; then
         continue
       fi
       ag_tmp="${TMP_DIR}/${ag}"
-      ag_url="$(apply_mirror "${RELEASE_BASE}/${ag}")"
-      if curl -fL --retry 2 --connect-timeout 15 --max-time 300 -o "${ag_tmp}" "${ag_url}"; then
-        actual="$(sha256_file "${ag_tmp}")" || actual=""
-        if [[ -n "${actual}" && "${actual}" == "${ag_sha}" ]]; then
-          install -m 0755 "${ag_tmp}" "${INSTALL_DIR}/pharos-data/agents/${ag}"
-          SYNCED_AGENTS=$((SYNCED_AGENTS + 1))
-          msg "  [完成] ${ag}" "  [ok]   ${ag}"
-        else
-          err_msg "  [失败] ${ag} SHA-256 校验未通过" "  [fail] ${ag} SHA-256 mismatch"
-        fi
+      if download_github_file "${RELEASE_BASE}/${ag}" "${ag_tmp}" 15 300 "${ag_sha}"; then
+        install -m 0755 "${ag_tmp}" "${INSTALL_DIR}/pharos-data/agents/${ag}"
+        SYNCED_AGENTS=$((SYNCED_AGENTS + 1))
+        msg "  [完成] ${ag}" "  [ok]   ${ag}"
       else
-        err_msg "  [失败] ${ag} 下载失败" "  [fail] ${ag} download failed"
+        err_msg "  [失败] ${ag} 下载或校验失败" "  [fail] ${ag} download or verification failed"
       fi
     done
   else

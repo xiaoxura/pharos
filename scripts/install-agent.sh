@@ -14,7 +14,23 @@ AGENT_TOKEN=""
 INTERVAL="2"
 AUTO_UPDATE=""
 SOURCE=""
+MIRROR=""
 UNINSTALL="false"
+
+DEFAULT_MIRRORS=(
+  "https://gh-proxy.org/"
+  "https://gh-proxy.com/"
+  "https://hk.gh-proxy.org/"
+  "https://cdn.gh-proxy.org/"
+  "https://edgeone.gh-proxy.org/"
+  "https://v6.gh-proxy.org/"
+  "https://tvv.tw/"
+  "https://git.yylx.win/"
+  "https://gh.dpik.top/"
+  "https://wget.la/"
+  "https://ghfile.geekertao.top/"
+  "https://gh.nxnow.top/"
+)
 
 usage() {
   cat <<EOF
@@ -22,7 +38,7 @@ Pharos Agent Installer
 
 Usage:
   Install / Update:
-    sudo bash install-agent.sh --host <HOST> --port <PORT> [--tls] --id <ID> --token <TOKEN> [--interval 2] [--source auto|controller|github] [--auto-update|--no-auto-update]
+    sudo bash install-agent.sh --host <HOST> --port <PORT> [--tls] --id <ID> --token <TOKEN> [--interval 2] [--source auto|controller|github] [--mirror <URL|auto|none>] [--auto-update|--no-auto-update]
 
   Uninstall:
     sudo bash install-agent.sh --uninstall
@@ -38,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     --token)          AGENT_TOKEN="${2:-}"; shift 2 ;;
     --interval)       INTERVAL="${2:-2}"; shift 2 ;;
     --source)         SOURCE="${2:-}"; shift 2 ;;
+    --mirror)         MIRROR="${2:-}"; shift 2 ;;
     --auto-update)    AUTO_UPDATE="true"; shift ;;
     --no-auto-update) AUTO_UPDATE="false"; shift ;;
     --github-repo)    GITHUB_REPO="${2:-xiaoxura/pharos}"; shift 2 ;;
@@ -107,6 +124,23 @@ fi
 if [[ -n "${SOURCE}" && "${SOURCE}" != "auto" && "${SOURCE}" != "controller" && "${SOURCE}" != "github" ]]; then
   echo "Error: --source must be one of: auto, controller, github." >&2
   exit 1
+fi
+if [[ -n "${MIRROR}" ]]; then
+  case "${MIRROR}" in
+    auto|AUTO)
+      MIRROR="auto"
+      ;;
+    none|NONE|direct|DIRECT)
+      MIRROR="none"
+      ;;
+    *)
+      if [[ ! "${MIRROR}" =~ ^https://[A-Za-z0-9._:/-]+$ ]]; then
+        echo "Error: --mirror must be a valid https:// prefix URL, auto, or none." >&2
+        exit 1
+      fi
+      MIRROR="${MIRROR%/}/"
+      ;;
+  esac
 fi
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -249,13 +283,30 @@ if [[ "${DOWNLOADED}" != "true" && ( "${SOURCE}" == "auto" || "${SOURCE}" == "gi
   if [[ "${SOURCE}" == "auto" ]]; then
     echo "Controller download unavailable or unverified, falling back to GitHub Releases..."
   fi
-  if download_file "${FALLBACK_CHECKSUMS_URL}" "${TMP_META}" 2>/dev/null; then
-    GH_SHA="$(awk -v name="${BIN_NAME}" '$2 == name || $2 == ("*" name) {print tolower($1); exit}' "${TMP_META}")"
-    if [[ -n "${GH_SHA}" ]] && download_file "${FALLBACK_URL}" "${TMP_BIN}" && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${GH_SHA}"; then
-      echo "Downloaded and verified from GitHub Releases."
-      DOWNLOADED="true"
-    fi
+  MIRROR_CANDIDATES=()
+  if [[ "${MIRROR}" == "none" ]]; then
+    MIRROR_CANDIDATES=("")
+  elif [[ -n "${MIRROR}" && "${MIRROR}" != "auto" ]]; then
+    MIRROR_CANDIDATES=("${MIRROR}")
+  else
+    MIRROR_CANDIDATES=("" "${DEFAULT_MIRRORS[@]}")
   fi
+
+  for prefix in "${MIRROR_CANDIDATES[@]}"; do
+    rm -f "${TMP_META}" "${TMP_BIN}"
+    if download_file "${prefix}${FALLBACK_CHECKSUMS_URL}" "${TMP_META}" 2>/dev/null; then
+      GH_SHA="$(awk -v name="${BIN_NAME}" '$2 == name || $2 == ("*" name) {print tolower($1); exit}' "${TMP_META}")"
+      if [[ -n "${GH_SHA}" ]] && download_file "${prefix}${FALLBACK_URL}" "${TMP_BIN}" 2>/dev/null && is_elf_binary "${TMP_BIN}" && verify_sha256 "${TMP_BIN}" "${GH_SHA}"; then
+        if [[ -n "${prefix}" ]]; then
+          echo "Downloaded and verified from GitHub Releases (via ${prefix})."
+        else
+          echo "Downloaded and verified from GitHub Releases."
+        fi
+        DOWNLOADED="true"
+        break
+      fi
+    fi
+  done
 fi
 
 if [[ "${DOWNLOADED}" != "true" ]]; then

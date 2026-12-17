@@ -88,4 +88,32 @@ func TestAdminUpdateSettingsPartialKeepsUnsetFields(t *testing.T) {
 	if got.RetentionDays != 30 {
 		t.Fatalf("rejected update changed retention to %d", got.RetentionDays)
 	}
+
+	// GitHub mirror prefix persists, normalizes trailing slash, and survives unrelated partial updates.
+	if code := put(`{"github_mirror":"https://gh-proxy.org"}`); code != http.StatusOK {
+		t.Fatalf("save github_mirror: want 200, got %d", code)
+	}
+	got, _ = st.GetSettings(ctx)
+	if got.GitHubMirror != "https://gh-proxy.org/" {
+		t.Fatalf("github_mirror = %q, want %q", got.GitHubMirror, "https://gh-proxy.org/")
+	}
+	if code := put(`{"site_subtitle":"still-keeps-mirror"}`); code != http.StatusOK {
+		t.Fatalf("partial update after mirror: want 200, got %d", code)
+	}
+	got, _ = st.GetSettings(ctx)
+	if got.GitHubMirror != "https://gh-proxy.org/" {
+		t.Fatalf("partial update cleared github_mirror: got %q", got.GitHubMirror)
+	}
+	// Invalid mirror prefix is rejected.
+	if code := put(`{"github_mirror":"http://gh-proxy.org/"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid github_mirror: want 400, got %d", code)
+	}
+	// Clearing mirror with empty string works.
+	if code := put(`{"github_mirror":""}`); code != http.StatusOK {
+		t.Fatalf("clear github_mirror: want 200, got %d", code)
+	}
+	got, _ = st.GetSettings(ctx)
+	if got.GitHubMirror != "" {
+		t.Fatalf("github_mirror not cleared: got %q", got.GitHubMirror)
+	}
 }

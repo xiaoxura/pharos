@@ -462,6 +462,7 @@ export function App() {
             site_name: boot.site_name,
             site_subtitle: boot.site_subtitle,
             public_url: boot.public_url,
+            github_mirror: boot.github_mirror,
             public_view: boot.public_view,
             default_view_mode: boot.default_view_mode,
             offline_threshold_sec: boot.offline_threshold_sec,

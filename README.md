@@ -89,7 +89,7 @@ curl -fsSL https://raw.githubusercontent.com/xiaoxura/pharos/main/scripts/instal
 - `--lang zh|en`：非交互指定脚本语言。
 - `--port 28080` / `--host 0.0.0.0` / `--dir /opt/pharos`：自定义监听端口、地址与安装目录（升级时自动保留已有 `config.yml` 与数据）。
 - `--with-agents` / `--no-agents`：显式指定是否同步拉取全部 5 个平台子节点二进制到 `pharos-data/agents/`。
-- `--mirror https://<代理前缀>`：国内服务器可通过 GitHub 镜像前缀加速下载。
+- `--mirror https://<代理前缀>|auto|none`：GitHub 下载加速镜像前缀（默认 `auto`：直连失败时自动回退内置的 `gh-proxy.org` 等多条公益镜像；传 `none` 强制仅直连）。
 - `--local /path/to/pharos-linux-amd64`：离线或手动上传主控二进制后一键安装/原地升级。
 - `--uninstall`（加 `--purge` 连同数据一并清理）：停止并卸载 `pharos` 服务。
 

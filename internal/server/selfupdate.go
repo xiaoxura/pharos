@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xiaoxura/pharos/internal/store"
 	"github.com/xiaoxura/pharos/internal/version"
 )
 
@@ -269,19 +269,7 @@ func (s *Server) handleAdminUpdateInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateMirrorPrefix(raw string) (string, error) {
-	m := strings.TrimSpace(raw)
-	if m == "" {
-		return "", nil
-	}
-	u, err := url.Parse(m)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("镜像前缀必须是有效的 https:// 地址（不能包含参数或凭证）")
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".local") {
-		return "", errors.New("镜像地址不能指向本机")
-	}
-	return strings.TrimRight(m, "/") + "/", nil
+	return store.NormalizeGitHubMirror(raw)
 }
 
 func applyMirror(mirrorPrefix, rawURL string) string {
@@ -527,12 +515,18 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		Mirror     string `json:"mirror"`
-		SyncAgents bool   `json:"sync_agents"`
-		Force      bool   `json:"force"`
+		Mirror     *string `json:"mirror"`
+		SyncAgents bool    `json:"sync_agents"`
+		Force      bool    `json:"force"`
 	}
 	_ = decodeJSON(r, &req)
-	mirrorPrefix, err := validateMirrorPrefix(req.Mirror)
+	rawMirror := ""
+	if req.Mirror != nil {
+		rawMirror = *req.Mirror
+	} else if cfg, err := s.store.GetSettings(r.Context()); err == nil {
+		rawMirror = cfg.GitHubMirror
+	}
+	mirrorPrefix, err := validateMirrorPrefix(rawMirror)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -979,12 +973,18 @@ func (s *Server) handleAdminSyncAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Targets []string `json:"targets"`
-		Mirror  string   `json:"mirror"`
+		Mirror  *string  `json:"mirror"`
 		Version string   `json:"version"`
 	}
 	_ = decodeJSON(r, &req)
 
-	mirrorPrefix, err := validateMirrorPrefix(req.Mirror)
+	rawMirror := ""
+	if req.Mirror != nil {
+		rawMirror = *req.Mirror
+	} else if cfg, err := s.store.GetSettings(r.Context()); err == nil {
+		rawMirror = cfg.GitHubMirror
+	}
+	mirrorPrefix, err := validateMirrorPrefix(rawMirror)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

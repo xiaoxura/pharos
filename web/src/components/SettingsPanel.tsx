@@ -13,6 +13,7 @@ import {
   List,
   LogOut,
   RefreshCw,
+  Save,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -56,6 +57,21 @@ interface Props {
   onSettingsUpdated: (s: SiteSettings) => void
   onUsernameUpdated: (nextUsername: string) => void
   onError: (msg: string) => void
+}
+
+const GITHUB_MIRROR_PRESETS: { label: string; value: string }[] = [
+  { label: 'gh-proxy.org', value: 'https://gh-proxy.org/' },
+  { label: 'gh-proxy.com', value: 'https://gh-proxy.com/' },
+  { label: 'hk.gh-proxy.org', value: 'https://hk.gh-proxy.org/' },
+  { label: 'cdn.gh-proxy.org', value: 'https://cdn.gh-proxy.org/' },
+  { label: 'tvv.tw', value: 'https://tvv.tw/' },
+  { label: 'git.yylx.win', value: 'https://git.yylx.win/' },
+  { label: 'wget.la', value: 'https://wget.la/' },
+]
+
+function normalizeMirrorCompare(raw: string): string {
+  const s = raw.trim()
+  return s ? `${s.replace(/\/+$/, '')}/` : ''
 }
 
 export function SettingsPanel({
@@ -108,7 +124,8 @@ export function SettingsPanel({
   const [updateInfo, setUpdateInfo] = useState<SystemUpdateInfo | null>(null)
   const [checkResult, setCheckResult] = useState<SystemUpdateCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [updateMirror, setUpdateMirror] = useState('')
+  const [updateMirror, setUpdateMirror] = useState(settings.github_mirror ?? '')
+  const [savingMirror, setSavingMirror] = useState(false)
   const [syncAgentsOnUpdate, setSyncAgentsOnUpdate] = useState(true)
   const [updatingController, setUpdatingController] = useState(false)
   const [confirmGitHubUpdate, setConfirmGitHubUpdate] = useState(false)
@@ -140,6 +157,7 @@ export function SettingsPanel({
     setPublicView(settings.public_view)
     setOfflineThreshold(String(settings.offline_threshold_sec ?? 45))
     setRetentionDays(String(settings.retention_days))
+    setUpdateMirror(settings.github_mirror ?? '')
   }, [settingsKey, settings])
 
   useEffect(() => {
@@ -172,8 +190,31 @@ export function SettingsPanel({
     void loadStats()
   }, [loadStats])
 
-  async function handleSaveSettings(e: FormEvent) {
-    e.preventDefault()
+  const generalDirty =
+    (siteName.trim() || 'Pharos') !== (settings.site_name || 'Pharos') ||
+    siteSubtitle.trim() !== (settings.site_subtitle ?? '').trim() ||
+    publicUrl.trim() !== (settings.public_url ?? '').trim() ||
+    defaultViewMode !== (settings.default_view_mode === 'table' ? 'table' : 'card') ||
+    publicView !== settings.public_view ||
+    String(Math.min(300, Math.max(10, Number(offlineThreshold) || 45))) !==
+      String(settings.offline_threshold_sec ?? 45) ||
+    String(Math.min(365, Math.max(1, Number(retentionDays) || 7))) !==
+      String(settings.retention_days)
+
+  const mirrorDirty =
+    normalizeMirrorCompare(updateMirror) !== normalizeMirrorCompare(settings.github_mirror ?? '')
+
+  function resetGeneralSettings() {
+    setSiteName(settings.site_name)
+    setSiteSubtitle(settings.site_subtitle ?? '')
+    setPublicUrl(settings.public_url ?? '')
+    setDefaultViewMode(settings.default_view_mode === 'table' ? 'table' : 'card')
+    setPublicView(settings.public_view)
+    setOfflineThreshold(String(settings.offline_threshold_sec ?? 45))
+    setRetentionDays(String(settings.retention_days))
+  }
+
+  async function saveGeneralSettings() {
     setSavingSettings(true)
     onError('')
     try {
@@ -195,6 +236,30 @@ export function SettingsPanel({
       toast.danger(msg)
     } finally {
       setSavingSettings(false)
+    }
+  }
+
+  function handleSaveSettings(e: FormEvent) {
+    e.preventDefault()
+    void saveGeneralSettings()
+  }
+
+  async function handleSaveMirror() {
+    setSavingMirror(true)
+    onError('')
+    try {
+      const updated = await api.adminUpdateSettings({
+        github_mirror: updateMirror.trim(),
+      })
+      onSettingsUpdated(updated)
+      setUpdateMirror(updated.github_mirror ?? '')
+      toast.success(updated.github_mirror ? t('镜像前缀已保存') : t('已恢复 GitHub 直连'))
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('保存镜像前缀失败')
+      onError(msg)
+      toast.danger(msg)
+    } finally {
+      setSavingMirror(false)
     }
   }
 
@@ -360,7 +425,7 @@ export function SettingsPanel({
     setUpdatingController(true)
     try {
       const res = await api.adminUpdateFromGitHub({
-        mirror: updateMirror.trim() || undefined,
+        mirror: updateMirror.trim(),
         sync_agents: syncAgentsOnUpdate,
         force: true,
       })
@@ -431,7 +496,7 @@ export function SettingsPanel({
     try {
       const res = await api.adminSyncAgents({
         targets: targets && targets.length > 0 ? targets : undefined,
-        mirror: updateMirror.trim() || undefined,
+        mirror: updateMirror.trim(),
       })
       setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
       if (res.failed && res.failed.length > 0) {
@@ -644,7 +709,19 @@ export function SettingsPanel({
       </div>
 
       <div className="flex items-center justify-end gap-2 pt-1">
+        {generalDirty && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={savingSettings}
+            onClick={resetGeneralSettings}
+          >
+            {t('重置')}
+          </Button>
+        )}
         <Button type="submit" variant="primary" size="sm" loading={savingSettings}>
+          <Save className="w-3.5 h-3.5" />
           {t('保存系统设置')}
         </Button>
       </div>
@@ -854,17 +931,61 @@ export function SettingsPanel({
           <Row
             label={t('从 GitHub 在线更新')}
             description={t('下载最新 Release 并严格校验 SHA-256 与二进制自检，国内服务器可填写 https:// 加速镜像前缀')}
-            controlWidth={380}
+            controlWidth={420}
             stack="auto"
           >
-            <div className="space-y-2 w-full">
-              <Input
-                size="sm"
-                value={updateMirror}
-                onChange={setUpdateMirror}
-                placeholder={t('可选镜像前缀，如 https://gh-proxy.com/')}
-                clearable
-              />
+            <div className="space-y-2 w-full sm:min-w-[360px]">
+              <div className="flex items-center gap-2 w-full">
+                <Input
+                  size="sm"
+                  value={updateMirror}
+                  onChange={setUpdateMirror}
+                  placeholder={t('可选镜像前缀，如 https://gh-proxy.org/')}
+                  clearable
+                  className="flex-1 min-w-0"
+                />
+                <Button
+                  type="button"
+                  variant={mirrorDirty ? 'primary' : 'outline'}
+                  size="sm"
+                  loading={savingMirror}
+                  onClick={() => void handleSaveMirror()}
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {t('保存')}
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="ph-text-3">{t('常用镜像：')}</span>
+                <button
+                  type="button"
+                  onClick={() => setUpdateMirror('')}
+                  className={`px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
+                    normalizeMirrorCompare(updateMirror) === ''
+                      ? 'border-[var(--ok-accent)] text-[var(--ok-accent-deep)] bg-[var(--ok-fill)]'
+                      : 'ph-border ph-text-2 hover:ph-text'
+                  }`}
+                >
+                  {t('直连')}
+                </button>
+                {GITHUB_MIRROR_PRESETS.map((preset) => {
+                  const active = normalizeMirrorCompare(updateMirror) === preset.value
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setUpdateMirror(preset.value)}
+                      className={`px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--ok-accent)] text-[var(--ok-accent-deep)] bg-[var(--ok-fill)]'
+                          : 'ph-border ph-text-2 hover:ph-text'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  )
+                })}
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2 text-xs ph-text-2">
                   <Switch
@@ -1425,17 +1546,38 @@ export function SettingsPanel({
 
   return (
     <div>
-      <Tabs
-        className="ph-tabs-header-only"
-        label="系统设置分组"
-        value={section}
-        onChange={(v) => onSectionChange(v as SettingsSection)}
-        items={[
-          { value: 'general', label: t('常规设置'), content: null },
-          { value: 'security', label: t('账号安全'), content: null },
-          { value: 'storage', label: t('存储维护'), content: null },
-        ]}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs
+          className="ph-tabs-header-only"
+          label="系统设置分组"
+          value={section}
+          onChange={(v) => onSectionChange(v as SettingsSection)}
+          items={[
+            { value: 'general', label: t('常规设置'), content: null },
+            { value: 'security', label: t('账号安全'), content: null },
+            { value: 'storage', label: t('存储维护'), content: null },
+          ]}
+        />
+        {section === 'general' && (
+          <div className="flex items-center gap-2">
+            {generalDirty && (
+              <Badge tone="warning" variant="soft">
+                {t('有未保存更改')}
+              </Badge>
+            )}
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              loading={savingSettings}
+              onClick={() => void saveGeneralSettings()}
+            >
+              <Save className="w-3.5 h-3.5" />
+              {t('保存系统设置')}
+            </Button>
+          </div>
+        )}
+      </div>
       <div role="tabpanel">
         {section === 'general'
           ? generalContent

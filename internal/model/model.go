@@ -291,6 +291,7 @@ type BootstrapStatus struct {
 	SiteName            string `json:"site_name"`
 	SiteSubtitle        string `json:"site_subtitle"`
 	PublicURL           string `json:"public_url,omitempty"`
+	GitHubMirror        string `json:"github_mirror,omitempty"`
 	PublicView          bool   `json:"public_view"`
 	DefaultViewMode     string `json:"default_view_mode"`
 	OfflineThresholdSec int    `json:"offline_threshold_sec"`

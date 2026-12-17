@@ -229,6 +229,7 @@ export interface BootstrapStatus {
   site_name: string
   site_subtitle?: string
   public_url?: string
+  github_mirror?: string
   public_view: boolean
   default_view_mode?: 'card' | 'table'
   offline_threshold_sec?: number
@@ -243,6 +244,7 @@ export interface SiteSettings {
   site_name: string
   site_subtitle?: string
   public_url?: string
+  github_mirror?: string
   public_view: boolean
   default_view_mode?: 'card' | 'table'
   offline_threshold_sec?: number

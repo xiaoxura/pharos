@@ -373,8 +373,10 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	_, username, authed := s.currentSession(r)
 	pubURL := ""
+	ghMirror := ""
 	if authed {
 		pubURL = cfg.PublicURL
+		ghMirror = cfg.GitHubMirror
 	}
 
 	writeJSON(w, http.StatusOK, model.BootstrapStatus{
@@ -383,6 +385,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		SiteName:            cfg.SiteName,
 		SiteSubtitle:        cfg.SiteSubtitle,
 		PublicURL:           pubURL,
+		GitHubMirror:        ghMirror,
 		PublicView:          cfg.PublicView,
 		DefaultViewMode:     cfg.DefaultViewMode,
 		OfflineThresholdSec: cfg.OfflineThresholdSec,
@@ -1039,6 +1042,7 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		SiteName            *string `json:"site_name"`
 		SiteSubtitle        *string `json:"site_subtitle"`
 		PublicURL           *string `json:"public_url"`
+		GitHubMirror        *string `json:"github_mirror"`
 		PublicView          *bool   `json:"public_view"`
 		DefaultViewMode     *string `json:"default_view_mode"`
 		OfflineThresholdSec *int    `json:"offline_threshold_sec"`
@@ -1064,6 +1068,7 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 		SiteName:            current.SiteName,
 		SiteSubtitle:        current.SiteSubtitle,
 		PublicURL:           current.PublicURL,
+		GitHubMirror:        current.GitHubMirror,
 		PublicView:          current.PublicView,
 		DefaultViewMode:     current.DefaultViewMode,
 		OfflineThresholdSec: current.OfflineThresholdSec,
@@ -1092,6 +1097,9 @@ func (s *Server) handleAdminUpdateSettings(w http.ResponseWriter, r *http.Reques
 	}
 	if req.PublicURL != nil {
 		next.PublicURL = *req.PublicURL
+	}
+	if req.GitHubMirror != nil {
+		next.GitHubMirror = *req.GitHubMirror
 	}
 	if req.PublicView != nil {
 		next.PublicView = *req.PublicView

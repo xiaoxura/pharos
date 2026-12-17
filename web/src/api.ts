@@ -229,7 +229,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  adminUpdateSettings: (payload: SiteSettings) =>
+  adminUpdateSettings: (payload: Partial<SiteSettings>) =>
     request<SiteSettings>('/api/admin/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),

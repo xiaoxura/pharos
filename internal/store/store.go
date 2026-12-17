@@ -54,6 +54,7 @@ type SiteSettings struct {
 	SiteName            string `json:"site_name"`
 	SiteSubtitle        string `json:"site_subtitle"`
 	PublicURL           string `json:"public_url"`
+	GitHubMirror        string `json:"github_mirror"`
 	PublicView          bool   `json:"public_view"`
 	DefaultViewMode     string `json:"default_view_mode"`
 	OfflineThresholdSec int    `json:"offline_threshold_sec"`
@@ -133,6 +134,27 @@ func NormalizePublicURL(raw string) (string, error) {
 		out += cleanPath
 	}
 	return out, nil
+}
+
+// NormalizeGitHubMirror validates and normalizes an optional HTTPS GitHub mirror
+// prefix (e.g. "https://gh-proxy.org" -> "https://gh-proxy.org/"). Empty returns "".
+func NormalizeGitHubMirror(raw string) (string, error) {
+	m := strings.TrimSpace(raw)
+	if m == "" {
+		return "", nil
+	}
+	u, err := url.Parse(m)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("镜像前缀必须是有效的 https:// 地址（不能包含参数或凭证）")
+	}
+	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+	if host == "localhost" || strings.HasSuffix(host, ".local") {
+		return "", errors.New("镜像地址不能指向本机")
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return "", errors.New("镜像地址不能指向本机")
+	}
+	return strings.TrimRight(m, "/") + "/", nil
 }
 
 func sqliteDSN(dbPath string) string {
@@ -752,6 +774,8 @@ func (s *Store) GetSettings(ctx context.Context) (SiteSettings, error) {
 			cfg.SiteSubtitle = v
 		case "public_url":
 			cfg.PublicURL = v
+		case "github_mirror":
+			cfg.GitHubMirror = v
 		case "public_view":
 			cfg.PublicView = v == "true"
 		case "default_view_mode":
@@ -828,6 +852,10 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg SiteSettings) error {
 		subtitle = string([]rune(subtitle)[:200])
 	}
 	normURL, err := NormalizePublicURL(cfg.PublicURL)
+	if err != nil {
+		return err
+	}
+	normMirror, err := NormalizeGitHubMirror(cfg.GitHubMirror)
 	if err != nil {
 		return err
 	}
@@ -921,6 +949,7 @@ func (s *Store) UpdateSettings(ctx context.Context, cfg SiteSettings) error {
 		"site_name":             strings.TrimSpace(cfg.SiteName),
 		"site_subtitle":         subtitle,
 		"public_url":            normURL,
+		"github_mirror":         normMirror,
 		"public_view":           strconv.FormatBool(cfg.PublicView),
 		"default_view_mode":     cfg.DefaultViewMode,
 		"offline_threshold_sec": strconv.Itoa(cfg.OfflineThresholdSec),
