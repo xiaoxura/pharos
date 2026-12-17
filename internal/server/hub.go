@@ -696,8 +696,10 @@ func (h *Hub) StartJanitor(ctx context.Context) {
 					h.logger.Info("pruned expired metrics", "deleted", n, "retention_days", cfg.RetentionDays)
 				}
 				_, _ = h.store.PruneOldProbeResults(ctx, cutoff)
+				_, _ = h.store.PruneResolvedAlerts(ctx, cutoff)
 				cutoffDay := time.Now().AddDate(0, 0, -400).Unix() / 86400
 				_, _ = h.store.PruneOldAvailability(ctx, cutoffDay)
+				_ = h.store.Optimize(ctx)
 			}
 		}
 	}

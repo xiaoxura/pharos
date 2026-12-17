@@ -240,7 +240,12 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 			continue
 		}
 		a.Status = store.AlertStatusResolved
-		_ = s.sendAlertNotification(ctx, cfg, a, "resolved")
+		s.clearNotifyRetry(a.ID)
+		// Skip the recovery message when the firing one never went out, so
+		// recipients never see an "[已恢复]" with no matching alert.
+		if a.NotifiedAt != 0 {
+			_ = s.sendAlertNotification(ctx, cfg, a, "resolved")
+		}
 	}
 
 	// Create alerts for new firing conditions, or escalate existing alerts when severity worsens.
@@ -253,9 +258,7 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 					existing.Message = c.Message
 					existing.Value = c.Value
 					existing.Threshold = c.Threshold
-					if s.sendAlertNotification(ctx, cfg, existing, "firing") {
-						_ = s.store.MarkAlertNotified(ctx, existing.ID, time.Now().Unix())
-					}
+					s.notifyFiring(ctx, cfg, existing, now)
 				}
 			}
 			continue
@@ -276,9 +279,113 @@ func (s *Server) evaluateAlerts(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if s.sendAlertNotification(ctx, cfg, ev, "firing") {
-			_ = s.store.MarkAlertNotified(ctx, ev.ID, time.Now().Unix())
+		s.notifyFiring(ctx, cfg, ev, now)
+	}
+
+	s.retryPendingNotifications(ctx, cfg, now)
+}
+
+// notifyRetryState is the backoff state of an active alert whose firing
+// notification has not been delivered yet (notified_at == 0).
+type notifyRetryState struct {
+	attempts int
+	next     time.Time
+}
+
+const (
+	// Undelivered alerts older than this are not retried (e.g. alerts that were
+	// raised long before a notification channel was configured).
+	notifyRetryMaxAge = 24 * time.Hour
+	// Bounds the time one evaluation cycle can spend on retries.
+	notifyRetryMaxPerCycle = 10
+)
+
+func notifyRetryDelay(attempts int) time.Duration {
+	switch {
+	case attempts <= 1:
+		return time.Minute
+	case attempts == 2:
+		return 2 * time.Minute
+	case attempts == 3:
+		return 5 * time.Minute
+	case attempts == 4:
+		return 10 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
+}
+
+// notifyFiring sends a firing notification. On success it records notified_at;
+// on failure it leaves notified_at at 0 and schedules a retry with backoff, so a
+// webhook/Telegram outage during an incident no longer loses the alert.
+func (s *Server) notifyFiring(ctx context.Context, cfg store.SiteSettings, a model.AlertEvent, now time.Time) {
+	if !hasNotifyChannel(cfg) {
+		return
+	}
+	if s.sendAlertNotification(ctx, cfg, a, "firing") {
+		_ = s.store.MarkAlertNotified(ctx, a.ID, time.Now().Unix())
+		s.clearNotifyRetry(a.ID)
+		return
+	}
+	if a.NotifiedAt != 0 {
+		// A failed escalation becomes pending again so it gets retried.
+		_ = s.store.MarkAlertNotified(ctx, a.ID, 0)
+	}
+	s.alertMu.Lock()
+	if s.notifyRetry == nil {
+		s.notifyRetry = make(map[int64]*notifyRetryState)
+	}
+	st := s.notifyRetry[a.ID]
+	if st == nil {
+		st = &notifyRetryState{}
+		s.notifyRetry[a.ID] = st
+	}
+	st.attempts++
+	st.next = now.Add(notifyRetryDelay(st.attempts))
+	s.alertMu.Unlock()
+}
+
+func (s *Server) clearNotifyRetry(id int64) {
+	s.alertMu.Lock()
+	delete(s.notifyRetry, id)
+	s.alertMu.Unlock()
+}
+
+// retryPendingNotifications re-sends firing notifications for active alerts
+// that have not been delivered yet, honouring each alert's backoff.
+func (s *Server) retryPendingNotifications(ctx context.Context, cfg store.SiteSettings, now time.Time) {
+	active, err := s.store.ListActiveAlerts(ctx)
+	if err != nil {
+		return
+	}
+	activeIDs := make(map[int64]bool, len(active))
+	var due []model.AlertEvent
+	s.alertMu.Lock()
+	for _, a := range active {
+		activeIDs[a.ID] = true
+		if a.NotifiedAt != 0 || now.Sub(time.Unix(a.StartedAt, 0)) > notifyRetryMaxAge {
+			continue
 		}
+		if st := s.notifyRetry[a.ID]; st != nil && now.Before(st.next) {
+			continue
+		}
+		due = append(due, a)
+	}
+	for id := range s.notifyRetry {
+		if !activeIDs[id] {
+			delete(s.notifyRetry, id)
+		}
+	}
+	s.alertMu.Unlock()
+
+	if !hasNotifyChannel(cfg) {
+		return
+	}
+	for i, a := range due {
+		if i >= notifyRetryMaxPerCycle || ctx.Err() != nil {
+			break
+		}
+		s.notifyFiring(ctx, cfg, a, now)
 	}
 }
 

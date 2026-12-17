@@ -155,6 +155,16 @@ func (s *Store) ClearResolvedAlerts(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
+// PruneResolvedAlerts deletes resolved alerts that were resolved before cutoffUnix,
+// so alert history follows the same retention window as metrics instead of
+// growing forever. Active (firing) alerts are never touched.
+func (s *Store) PruneResolvedAlerts(ctx context.Context, cutoffUnix int64) (int64, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.deleteInBatches(ctx,
+		`DELETE FROM alerts WHERE id IN (SELECT id FROM alerts WHERE status = 'resolved' AND resolved_at > 0 AND resolved_at < ? LIMIT ?)`, cutoffUnix)
+}
+
 func normalizeIncidentKind(k string) string {
 	switch strings.ToLower(strings.TrimSpace(k)) {
 	case IncidentKindMaintenance:

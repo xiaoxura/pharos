@@ -177,7 +177,20 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Refresh planner statistics (cheap, bounded analysis). Without them SQLite
+	// full-scans probe_results for the 30s alert window queries instead of
+	// using a range/skip-scan.
+	_, _ = db.Exec(`PRAGMA optimize=0x10002`)
 	return s, nil
+}
+
+// Optimize lets SQLite refresh query-planner statistics where they are stale.
+// Recommended to run periodically on long-lived connections.
+func (s *Store) Optimize(ctx context.Context) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	_, err := s.db.ExecContext(ctx, `PRAGMA optimize`)
+	return err
 }
 
 func (s *Store) Close() error {
@@ -252,6 +265,10 @@ CREATE TABLE IF NOT EXISTS metrics (
 	PRIMARY KEY (node_id, ts)
 );
 
+-- Retention pruning and time-window scans filter on ts alone, which the
+-- (node_id, ts) primary key cannot serve.
+CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
+
 CREATE TABLE IF NOT EXISTS probe_targets (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -283,6 +300,11 @@ CREATE TABLE IF NOT EXISTS probe_results (
 	extra REAL NOT NULL DEFAULT 0,
 	PRIMARY KEY (node_id, target_id, ts)
 );
+
+-- ts: retention pruning and the 30s alert scans (RecentProbeStats/RecentTLSProbeStatus).
+-- (target_id, ts): per-target lookups and the ON DELETE CASCADE from probe_targets.
+CREATE INDEX IF NOT EXISTS idx_probe_results_ts ON probe_results(ts);
+CREATE INDEX IF NOT EXISTS idx_probe_results_target_ts ON probe_results(target_id, ts);
 
 CREATE TABLE IF NOT EXISTS mcp_tokens (
 	id TEXT PRIMARY KEY,
@@ -1672,11 +1694,35 @@ func (s *Store) PruneOldMetrics(ctx context.Context, cutoffUnix int64) (int64, e
 }
 
 func (s *Store) pruneOldMetricsLocked(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM metrics WHERE ts < ?`, cutoffUnix)
-	if err != nil {
-		return 0, err
+	return s.deleteInBatches(ctx,
+		`DELETE FROM metrics WHERE rowid IN (SELECT rowid FROM metrics WHERE ts < ? LIMIT ?)`, cutoffUnix)
+}
+
+// pruneBatchSize bounds how many rows one DELETE removes. The store runs on a
+// single connection, so one huge DELETE would block every agent write and
+// dashboard query (and balloon the WAL) until it finished.
+const pruneBatchSize = 5000
+
+// deleteInBatches repeatedly runs query (whose last placeholder is the LIMIT)
+// until a batch removes fewer than pruneBatchSize rows, releasing the
+// connection between batches so other work can interleave.
+func (s *Store) deleteInBatches(ctx context.Context, query string, args ...any) (int64, error) {
+	args = append(args, pruneBatchSize)
+	var total int64
+	for {
+		res, err := s.db.ExecContext(ctx, query, args...)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < pruneBatchSize {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
 	}
-	return res.RowsAffected()
 }
 
 func randomHex(nBytes int) (string, error) {

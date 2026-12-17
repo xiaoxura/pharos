@@ -51,6 +51,7 @@ type Server struct {
 	backupMu       sync.Mutex
 	alertMu        sync.Mutex
 	alertStreaks   map[string]int
+	notifyRetry    map[int64]*notifyRetryState
 	startedAt      time.Time
 	authLimit      *authRateLimiter
 	selfRestart    func()
@@ -1553,6 +1554,16 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 			http.FileServer(http.FS(s.staticFS)).ServeHTTP(w, r)
 			return
 		}
+	}
+
+	// Missing build assets must 404 instead of falling back to index.html. After
+	// an update, an open tab asks for chunks of the previous build; answering
+	// those with HTML + 200 made the lazy import fail with a MIME error and let
+	// the service worker cache that HTML under the JS URL.
+	if strings.HasPrefix(cleanPath, "assets/") || strings.HasPrefix(cleanPath, "fonts/") {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+		return
 	}
 
 	// Fallback to index.html for client-side SPA routes.

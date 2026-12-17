@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -35,14 +35,15 @@ import { NodeFormModal } from './components/NodeFormModal'
 import { RegionBadge } from './components/RegionBadge'
 import { SetupView } from './components/SetupView'
 import { ThemeToggle } from './components/ThemeToggle'
+import { lazyWithReload } from './utils/lazyWithReload'
 
-const AdminView = lazy(() =>
+const AdminView = lazyWithReload(() =>
   import('./components/AdminView').then((m) => ({ default: m.AdminView })),
 )
-const CompareModal = lazy(() =>
+const CompareModal = lazyWithReload(() =>
   import('./components/CompareModal').then((m) => ({ default: m.CompareModal })),
 )
-const NodeDetailView = lazy(() =>
+const NodeDetailView = lazyWithReload(() =>
   import('./components/NodeDetailView').then((m) => ({ default: m.NodeDetailView })),
 )
 import { useI18n } from './i18n'

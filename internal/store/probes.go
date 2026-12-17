@@ -729,9 +729,6 @@ func (s *Store) PruneOldProbeResults(ctx context.Context, cutoffUnix int64) (int
 }
 
 func (s *Store) pruneOldProbeResultsLocked(ctx context.Context, cutoffUnix int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM probe_results WHERE ts < ?`, cutoffUnix)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.deleteInBatches(ctx,
+		`DELETE FROM probe_results WHERE rowid IN (SELECT rowid FROM probe_results WHERE ts < ? LIMIT ?)`, cutoffUnix)
 }
