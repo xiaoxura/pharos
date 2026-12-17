@@ -708,6 +708,25 @@ export const EN: Record<string, string> = {
   '已上传托管 {0} v{1}（{2}）': 'Uploaded {0} v{1} ({2})',
   'v{0} · 需更新': 'v{0} · Update needed',
   '版本未知': 'Unknown version',
+  '告警开关': 'Alert Switch',
+  'CPU 阈值': 'CPU Threshold',
+  '内存阈值': 'Memory Threshold',
+  '磁盘阈值': 'Disk Threshold',
+  '温度阈值': 'Temperature Threshold',
+  '流量阈值': 'Traffic Threshold',
+  '到期提醒': 'Expiry Reminder',
+  '拨测丢包阈值': 'Probe Loss Threshold',
+  'TLS 证书临期': 'TLS Cert Expiry',
+  '连续触发防抖': 'Debounce Count',
+  '次': 'x',
+  'CPU / 内存 / 磁盘 / 温度需连续超限达到防抖次数（每 30 秒检测一次）才会通知，避免瞬时毛刺误报。':
+    'CPU / memory / disk / temperature must breach consecutively for this many 30s checks before notifying, preventing transient spike alerts.',
+  'MCP 工具能力清单': 'MCP Tool Capabilities',
+  '9 只读 · 9 管理 · 3 资源 · 巡检 Prompt': '9 Read · 9 Admin · 3 Resources · Audit Prompt',
+  '公开只读开启时无需认证，否则需管理员会话或 MCP Token':
+    'No auth required when Public Read-Only is enabled; otherwise requires admin session or MCP token',
+  '已复制 Prometheus 地址': 'Prometheus URL copied',
+  '复制地址': 'Copy URL',
 }
 
 interface I18nContextValue {

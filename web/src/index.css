@@ -124,3 +124,8 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Render Tabs ink-bar header without oink-ui's WAAPI height/overflow clip animation */
+.ph-tabs-header-only .ok-tabs__panels {
+  display: none;
+}

@@ -60,7 +60,13 @@ function emptyForm(): FormState {
   }
 }
 
-export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
+export function IncidentsPanel({
+  onChanged,
+  createSignal = 0,
+}: {
+  onChanged?: () => void
+  createSignal?: number
+} = {}) {
   const { t } = useI18n()
   const [items, setItems] = useState<Incident[]>([])
   const [loading, setLoading] = useState(true)
@@ -89,6 +95,15 @@ export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => {
+    if (createSignal > 0) {
+      setEditing(null)
+      setForm(emptyForm())
+      setModalError('')
+      setModalOpen(true)
+    }
+  }, [createSignal])
 
   function openCreate() {
     setEditing(null)
@@ -172,13 +187,7 @@ export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
         </Alert>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs ph-text-3">{t('维护窗口期间会暂停全部告警评估与通知')}</p>
-        <Button type="button" variant="primary" size="sm" onClick={openCreate}>
-          <Plus className="w-3.5 h-3.5" />
-          {t('新增事件 / 公告')}
-        </Button>
-      </div>
+      <p className="px-1 text-xs ph-text-3">{t('维护窗口期间会暂停全部告警评估与通知')}</p>
 
       <div className="ph-card overflow-hidden">
         {loading ? (
@@ -198,57 +207,95 @@ export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm ph-table">
-              <thead>
-                <tr className="text-xs">
-                  <th className="py-3 px-5">{t('标题')}</th>
-                  <th className="py-3 px-4">{t('类型')}</th>
-                  <th className="py-3 px-4">{t('级别')}</th>
-                  <th className="py-3 px-4">{t('时间范围')}</th>
-                  <th className="py-3 px-4">{t('状态')}</th>
-                  <th className="py-3 px-5 text-right">{t('编辑')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((inc) => (
-                  <tr key={inc.id} className="ph-row-hover">
-                    <td className="py-3 px-5">
-                      <div className="font-medium ph-text">{inc.title}</div>
-                      {inc.message && <div className="text-[11px] ph-text-3 mt-1 max-w-md whitespace-pre-wrap break-words">{inc.message}</div>}
-                    </td>
-                    <td className="py-3 px-4">
+          <>
+            {/* Mobile Incident Cards */}
+            <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
+              {items.map((inc) => (
+                <div key={inc.id} className="p-4 space-y-2.5">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Badge tone={inc.kind === 'maintenance' ? 'warning' : inc.kind === 'incident' ? 'danger' : 'neutral'}>
                         {kindLabel(inc.kind, t)}
                       </Badge>
-                    </td>
-                    <td className="py-3 px-4">
                       <Badge tone={inc.level === 'critical' ? 'danger' : inc.level === 'warning' ? 'warning' : 'info'}>
                         {levelLabel(inc.level, t)}
                       </Badge>
-                    </td>
-                    <td className="py-3 px-4 text-xs ph-text-2 tabular whitespace-nowrap">{fmtRange(inc, t)}</td>
-                    <td className="py-3 px-4">
                       <Badge tone={inc.active ? 'success' : 'neutral'} dot>
                         {inc.active ? t('启用') : t('停用')}
                       </Badge>
-                    </td>
-                    <td className="py-3 px-5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Button type="button" variant="outline" size="sm" onClick={() => openEdit(inc)}>
-                          <Pencil className="w-3 h-3" />
-                          {t('编辑')}
-                        </Button>
-                        <Button type="button" variant="ghost" size="sm" iconOnly onClick={() => setDeleteTarget(inc)} aria-label={t('删除事件')}>
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </Button>
-                      </div>
-                    </td>
+                    </div>
+                    <div className="font-medium text-sm ph-text break-words">{inc.title}</div>
+                    {inc.message && (
+                      <div className="text-xs ph-text-2 whitespace-pre-wrap break-words">{inc.message}</div>
+                    )}
+                    <div className="text-[11px] ph-text-3 tabular">{fmtRange(inc, t)}</div>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <Button type="button" variant="outline" size="sm" className="flex-1" onClick={() => openEdit(inc)}>
+                      <Pencil className="w-3 h-3" />
+                      {t('编辑')}
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" iconOnly onClick={() => setDeleteTarget(inc)} aria-label={t('删除事件')}>
+                      <Trash2 className="w-3.5 h-3.5 text-[var(--ok-danger)]" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Incident Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-sm ph-table">
+                <thead>
+                  <tr className="text-xs">
+                    <th className="py-3 px-5">{t('标题')}</th>
+                    <th className="py-3 px-4">{t('类型')}</th>
+                    <th className="py-3 px-4">{t('级别')}</th>
+                    <th className="py-3 px-4">{t('时间范围')}</th>
+                    <th className="py-3 px-4">{t('状态')}</th>
+                    <th className="py-3 px-5 text-right">{t('操作')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {items.map((inc) => (
+                    <tr key={inc.id} className="ph-row-hover">
+                      <td className="py-3 px-5">
+                        <div className="font-medium ph-text">{inc.title}</div>
+                        {inc.message && <div className="text-[11px] ph-text-3 mt-1 max-w-md whitespace-pre-wrap break-words">{inc.message}</div>}
+                      </td>
+                      <td className="py-3 px-4">
+                        <Badge tone={inc.kind === 'maintenance' ? 'warning' : inc.kind === 'incident' ? 'danger' : 'neutral'}>
+                          {kindLabel(inc.kind, t)}
+                        </Badge>
+                      </td>
+                      <td className="py-3 px-4">
+                        <Badge tone={inc.level === 'critical' ? 'danger' : inc.level === 'warning' ? 'warning' : 'info'}>
+                          {levelLabel(inc.level, t)}
+                        </Badge>
+                      </td>
+                      <td className="py-3 px-4 text-xs ph-text-2 tabular whitespace-nowrap">{fmtRange(inc, t)}</td>
+                      <td className="py-3 px-4">
+                        <Badge tone={inc.active ? 'success' : 'neutral'} dot>
+                          {inc.active ? t('启用') : t('停用')}
+                        </Badge>
+                      </td>
+                      <td className="py-3 px-5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button type="button" variant="outline" size="sm" onClick={() => openEdit(inc)}>
+                            <Pencil className="w-3 h-3" />
+                            {t('编辑')}
+                          </Button>
+                          <Button type="button" variant="ghost" size="sm" iconOnly onClick={() => setDeleteTarget(inc)} aria-label={t('删除事件')}>
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
 
@@ -270,6 +317,7 @@ export function IncidentsPanel({ onChanged }: { onChanged?: () => void } = {}) {
               <label className="block text-xs ph-text-2 mb-1.5">{t('类型')}</label>
               <Select
                 size="sm"
+                block
                 value={form.kind}
                 onChange={(v) => setForm((p) => ({ ...p, kind: String(v) }))}
                 options={[

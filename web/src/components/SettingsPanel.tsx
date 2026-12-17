@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowUpCircle,
+  Copy,
   Database,
   DatabaseBackup,
   Download,
@@ -115,6 +116,9 @@ export function SettingsPanel({
   const [restartingNotice, setRestartingNotice] = useState('')
   const [agentUploadTarget, setAgentUploadTarget] = useState('pharos-agent-linux-amd64')
   const [uploadingAgent, setUploadingAgent] = useState(false)
+  const controllerFileRef = useRef<HTMLInputElement | null>(null)
+  const agentFileRef = useRef<HTMLInputElement | null>(null)
+  const restoreFileRef = useRef<HTMLInputElement | null>(null)
 
   // Only re-sync form state when the saved settings content actually changes,
   // not on every parent re-render (which recreates the `settings` object and
@@ -660,35 +664,35 @@ export function SettingsPanel({
 
   const storageContent = (
     <div className="space-y-5 pt-4">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="ph-card px-4 py-3.5">
-          <div className="text-[11px] ph-text-3">{t('SQLite 体积')}</div>
-          <div className="text-lg font-medium ph-text mt-1 tabular">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+        <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+          <div className="text-[11px] ph-text-3 truncate">{t('SQLite 体积')}</div>
+          <div className="text-base sm:text-lg font-medium ph-text mt-1 tabular whitespace-nowrap">
             {sysInfo ? formatBytes(sysInfo.stats.db_size_bytes) : '—'}
           </div>
           <div className="text-[11px] ph-text-3 mt-0.5">WAL</div>
         </div>
-        <div className="ph-card px-4 py-3.5">
-          <div className="text-[11px] ph-text-3">{t('指标采样记录')}</div>
-          <div className="text-lg font-medium ph-text mt-1 tabular">
+        <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+          <div className="text-[11px] ph-text-3 truncate">{t('指标采样记录')}</div>
+          <div className="text-base sm:text-lg font-medium ph-text mt-1 tabular whitespace-nowrap">
             {sysInfo ? sysInfo.stats.metric_count.toLocaleString() : '—'}
           </div>
-          <div className="text-[11px] ph-text-3 mt-0.5">
+          <div className="text-[11px] ph-text-3 mt-0.5 truncate">
             {sysInfo ? `${sysInfo.stats.node_count} ${t('节点')}` : '—'}
           </div>
         </div>
-        <div className="ph-card px-4 py-3.5">
-          <div className="text-[11px] ph-text-3">{t('网络拨测记录')}</div>
-          <div className="text-lg font-medium ph-text mt-1 tabular">
+        <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+          <div className="text-[11px] ph-text-3 truncate">{t('网络拨测记录')}</div>
+          <div className="text-base sm:text-lg font-medium ph-text mt-1 tabular whitespace-nowrap">
             {sysInfo ? sysInfo.stats.probe_result_count.toLocaleString() : '—'}
           </div>
-          <div className="text-[11px] ph-text-3 mt-0.5">
+          <div className="text-[11px] ph-text-3 mt-0.5 truncate">
             {sysInfo ? `${sysInfo.stats.probe_target_count} ${t('拨测')}` : '—'}
           </div>
         </div>
-        <div className="ph-card px-4 py-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] ph-text-3">{t('主控运行时长')}</span>
+        <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] ph-text-3 truncate">{t('主控运行时长')}</span>
             <Button
               type="button"
               variant="ghost"
@@ -700,10 +704,10 @@ export function SettingsPanel({
               <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin' : ''}`} />
             </Button>
           </div>
-          <div className="text-lg font-medium ph-text mt-1 tabular">
+          <div className="text-base sm:text-lg font-medium ph-text mt-1 tabular whitespace-nowrap">
             {sysInfo ? formatUptime(sysInfo.uptime_sec) : '—'}
           </div>
-          <div className="text-[11px] ph-text-3 mt-0.5">
+          <div className="text-[11px] ph-text-3 mt-0.5 truncate">
             {sysInfo ? `v${sysInfo.version} (${sysInfo.commit.slice(0, 7)})` : '—'}
           </div>
         </div>
@@ -775,10 +779,15 @@ export function SettingsPanel({
                 clearable
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-2 text-xs ph-text-2 cursor-pointer">
-                  <Switch checked={syncAgentsOnUpdate} onChange={setSyncAgentsOnUpdate} />
+                <div className="inline-flex items-center gap-2 text-xs ph-text-2">
+                  <Switch
+                    size="sm"
+                    checked={syncAgentsOnUpdate}
+                    onChange={setSyncAgentsOnUpdate}
+                    aria-label={t('同步 Linux Agent 到主控')}
+                  />
                   <span>{t('同步 Linux Agent 到主控')}</span>
-                </label>
+                </div>
                 <Button
                   type="button"
                   variant="primary"
@@ -801,29 +810,30 @@ export function SettingsPanel({
               expectedControllerAsset,
             )}
           >
-            <label
-              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--ok-r-2)] border ph-border text-xs ph-text-2 ${
-                !updateInfo?.can_self_update || updatingController
-                  ? 'opacity-50 pointer-events-none'
-                  : 'hover:bg-[var(--ok-hover)] cursor-pointer'
-              }`}
+            <input
+              ref={controllerFileRef}
+              type="file"
+              className="hidden"
+              disabled={!updateInfo?.can_self_update || updatingController}
+              onChange={(e) => {
+                const f = e.target.files?.[0] ?? null
+                if (f) {
+                  setControllerFile(f)
+                  setConfirmUploadUpdate(true)
+                }
+                e.target.value = ''
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!updateInfo?.can_self_update || updatingController}
+              onClick={() => controllerFileRef.current?.click()}
             >
               <Upload className="w-3.5 h-3.5" />
               {t('选择主控二进制')}
-              <input
-                type="file"
-                className="hidden"
-                disabled={!updateInfo?.can_self_update || updatingController}
-                onChange={(e) => {
-                  const f = e.target.files?.[0] ?? null
-                  if (f) {
-                    setControllerFile(f)
-                    setConfirmUploadUpdate(true)
-                  }
-                  e.target.value = ''
-                }}
-              />
-            </label>
+            </Button>
           </Row>
         </Group>
       </div>
@@ -841,32 +851,34 @@ export function SettingsPanel({
               <div className="min-w-52 flex-1">
                 <Select
                   size="sm"
+                  block
                   value={agentUploadTarget}
                   onChange={(v) => setAgentUploadTarget(String(v))}
                   aria-label={t('Agent 目标架构')}
                   options={allowedAgentTargets.map((name) => ({ value: name, label: name }))}
                 />
               </div>
-              <label
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--ok-r-2)] border ph-border text-xs ph-text-2 ${
-                  uploadingAgent
-                    ? 'opacity-50 pointer-events-none'
-                    : 'hover:bg-[var(--ok-hover)] cursor-pointer'
-                }`}
+              <input
+                ref={agentFileRef}
+                type="file"
+                className="hidden"
+                disabled={uploadingAgent}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null
+                  if (f) void handleUploadAgentBinary(f)
+                  e.target.value = ''
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={uploadingAgent}
+                onClick={() => agentFileRef.current?.click()}
               >
                 <Upload className="w-3.5 h-3.5" />
-                {uploadingAgent ? t('上传中...') : t('上传托管')}
-                <input
-                  type="file"
-                  className="hidden"
-                  disabled={uploadingAgent}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null
-                    if (f) void handleUploadAgentBinary(f)
-                    e.target.value = ''
-                  }}
-                />
-              </label>
+                {t('上传托管')}
+              </Button>
             </div>
           </Row>
 
@@ -981,21 +993,28 @@ export function SettingsPanel({
             description={t('上传 .db 备份会覆盖当前全部数据（自动保留 .pre-restore 副本），确定继续吗？')}
           >
             <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[var(--ok-r-2)] border ph-border text-xs ph-text-2 hover:bg-[var(--ok-hover)] cursor-pointer">
+              <input
+                ref={restoreFileRef}
+                type="file"
+                accept=".db,.sqlite,application/octet-stream"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null
+                  setRestoreFile(f)
+                  if (f) setConfirmRestore(true)
+                  e.target.value = ''
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                loading={restoring}
+                onClick={() => restoreFileRef.current?.click()}
+              >
                 <Upload className="w-3.5 h-3.5" />
                 {t('选择数据库文件')}
-                <input
-                  type="file"
-                  accept=".db,.sqlite,application/octet-stream"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null
-                    setRestoreFile(f)
-                    if (f) setConfirmRestore(true)
-                    e.target.value = ''
-                  }}
-                />
-              </label>
+              </Button>
               {restoreFile && <span className="text-[11px] ph-text-3 max-w-44 truncate">{restoreFile.name}</span>}
             </div>
           </Row>
@@ -1097,12 +1116,28 @@ export function SettingsPanel({
         <Group>
           <Row
             label={t('Prometheus 抓取地址')}
-            description={tf(
-              '将 {0}/metrics 配置为 Prometheus 抓取目标（公开只读访问开启时无需额外认证，否则需管理员会话或 MCP Token）',
-              resolvedOrigin,
-            )}
+            stack="auto"
+            description={
+              <span className="inline-flex flex-wrap items-center gap-2 min-w-0">
+                <Code className="break-all">{`${resolvedOrigin}/metrics`}</Code>
+                <span className="text-[11px] ph-text-3">
+                  {t('公开只读开启时无需认证，否则需管理员会话或 MCP Token')}
+                </span>
+              </span>
+            }
           >
-            <Code>{`${resolvedOrigin}/metrics`}</Code>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void navigator.clipboard.writeText(`${resolvedOrigin}/metrics`)
+                toast.success(t('已复制 Prometheus 地址'))
+              }}
+            >
+              <Copy className="w-3.5 h-3.5" />
+              {t('复制地址')}
+            </Button>
           </Row>
         </Group>
       </div>
@@ -1169,15 +1204,25 @@ export function SettingsPanel({
   )
 
   return (
-    <Tabs
-      label="系统设置分组"
-      value={section}
-      onChange={(v) => onSectionChange(v as SettingsSection)}
-      items={[
-        { value: 'general', label: t('常规设置'), content: generalContent },
-        { value: 'security', label: t('账号安全'), content: securityContent },
-        { value: 'storage', label: t('存储维护'), content: storageContent },
-      ]}
-    />
+    <div>
+      <Tabs
+        className="ph-tabs-header-only"
+        label="系统设置分组"
+        value={section}
+        onChange={(v) => onSectionChange(v as SettingsSection)}
+        items={[
+          { value: 'general', label: t('常规设置'), content: null },
+          { value: 'security', label: t('账号安全'), content: null },
+          { value: 'storage', label: t('存储维护'), content: null },
+        ]}
+      />
+      <div role="tabpanel">
+        {section === 'general'
+          ? generalContent
+          : section === 'security'
+            ? securityContent
+            : storageContent}
+      </div>
+    </div>
   )
 }

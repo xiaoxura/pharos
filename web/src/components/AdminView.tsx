@@ -48,6 +48,7 @@ import {
 } from '../utils/format'
 import type { AdminTab, SettingsSection } from '../utils/route'
 import { AlertsPanel } from './AlertsPanel'
+import { BandwidthBadge } from './BandwidthBadge'
 import { DeployModal } from './DeployModal'
 import { IncidentsPanel } from './IncidentsPanel'
 import { LangToggle } from './LangToggle'
@@ -121,6 +122,7 @@ export function AdminView({
   const [editingNode, setEditingNode] = useState<AdminNode | null>(null)
   const [probeModalOpen, setProbeModalOpen] = useState(false)
   const [editingProbe, setEditingProbe] = useState<ProbeTarget | null>(null)
+  const [incidentCreateSignal, setIncidentCreateSignal] = useState(0)
   const [inspectNode, setInspectNode] = useState<AdminNode | null>(null)
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
   const [confirmLoading, setConfirmLoading] = useState(false)
@@ -514,9 +516,11 @@ export function AdminView({
 
       {/* Right Main Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Clean Page Header aligned with centered workspace */}
-        <header className="md:sticky md:top-0 z-20 h-14 ph-surface border-b ph-border">
-          <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        {/* Clean Page Header aligned with centered workspace (hidden on mobile when no actions) */}
+        <header
+          className={`${tab === 'alerts' || tab === 'settings' ? 'hidden md:block' : ''} md:sticky md:top-0 z-20 h-13 sm:h-14 ph-surface border-b ph-border`}
+        >
+          <div className="max-w-6xl mx-auto h-full px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <h1 className="text-sm font-medium ph-text truncate">
                 {tab === 'nodes'
@@ -585,6 +589,18 @@ export function AdminView({
               </Button>
             )}
 
+            {tab === 'incidents' && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => setIncidentCreateSignal((v) => v + 1)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {t('新增事件 / 公告')}
+              </Button>
+            )}
+
             {tab === 'mcp' && (
               <Button
                 type="button"
@@ -600,7 +616,7 @@ export function AdminView({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
           {error && (
             <div className="mb-4">
               <Alert tone="danger" closable onClose={() => setError('')}>
@@ -610,16 +626,16 @@ export function AdminView({
           )}
 
           {tab === 'nodes' ? (
-            <div className="space-y-5">
+            <div className="space-y-4 sm:space-y-5">
               {/* Balanced KPI Overview Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-                <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">{t('在线节点')}</div>
-                  <div className="mt-1 flex items-baseline gap-1.5 tabular">
-                    <span className="text-lg font-medium ph-text">{onlineCount}</span>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+                <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+                  <div className="text-[11px] ph-text-3 truncate">{t('在线节点')}</div>
+                  <div className="mt-1 flex items-baseline gap-1.5 tabular whitespace-nowrap">
+                    <span className="text-base sm:text-lg font-medium ph-text">{onlineCount}</span>
                     <span className="text-xs ph-text-3">/ {nodes.length}</span>
                   </div>
-                  <div className="mt-1 text-[11px]">
+                  <div className="mt-1 text-[11px] truncate">
                     {nodes.length - onlineCount > 0 ? (
                       <span className="text-[var(--ok-danger-text)]">
                         {tf('{0} 个节点离线', nodes.length - onlineCount)}
@@ -630,8 +646,8 @@ export function AdminView({
                   </div>
                 </div>
 
-                <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">{t('月均支出')}</div>
+                <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+                  <div className="text-[11px] ph-text-3 truncate">{t('月均支出')}</div>
                   <div className="mt-1 text-base font-medium ph-text tabular truncate">
                     {billingSummary.monthlyList.length > 0
                       ? billingSummary.monthlyList
@@ -648,9 +664,9 @@ export function AdminView({
                   </div>
                 </div>
 
-                <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">{t('续费与到期')}</div>
-                  <div className="mt-1 flex items-baseline gap-2 tabular">
+                <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+                  <div className="text-[11px] ph-text-3 truncate">{t('续费与到期')}</div>
+                  <div className="mt-1 flex items-baseline gap-2 tabular whitespace-nowrap">
                     {billingSummary.expired > 0 ? (
                       <span className="text-base font-medium text-[var(--ok-danger-text)]">
                         {tf('{0} 台已到期', billingSummary.expired)}
@@ -663,20 +679,20 @@ export function AdminView({
                       <span className="text-base font-medium ph-text">{t('状态正常')}</span>
                     )}
                   </div>
-                  <div className="mt-1 text-[11px] ph-text-3">
+                  <div className="mt-1 text-[11px] ph-text-3 truncate">
                     {billingSummary.expiringSoon > 0
                       ? `${billingSummary.expiringSoon} 台将在 7 天内到期`
                       : t('7 天内无即将到期节点')}
                   </div>
                 </div>
 
-                <div className="ph-card px-4 py-3.5">
-                  <div className="text-[11px] ph-text-3">{t('拨测与 AI 接入')}</div>
-                  <div className="mt-1 flex items-baseline gap-2 tabular">
-                    <span className="text-lg font-medium ph-text">{probes.length}</span>
-                    <span className="text-xs ph-text-3">拨测</span>
+                <div className="ph-card p-3.5 sm:px-4 sm:py-3.5 min-w-0">
+                  <div className="text-[11px] ph-text-3 truncate">{t('拨测与 AI 接入')}</div>
+                  <div className="mt-1 flex items-baseline gap-1.5 sm:gap-2 tabular whitespace-nowrap">
+                    <span className="text-base sm:text-lg font-medium ph-text">{probes.length}</span>
+                    <span className="text-xs ph-text-3">{t('拨测')}</span>
                     <span className="ph-text-3">·</span>
-                    <span className="text-lg font-medium ph-text">{mcpTokens.length}</span>
+                    <span className="text-base sm:text-lg font-medium ph-text">{mcpTokens.length}</span>
                     <span className="text-xs ph-text-3">MCP</span>
                   </div>
                   <div className="mt-1 text-[11px] ph-text-3 truncate">
@@ -786,11 +802,17 @@ export function AdminView({
                             </div>
                           </div>
 
-                          {(splitTags(n.tags).length > 0 ||
+                          {((n.bandwidth_in_mbps ?? 0) > 0 ||
+                            (n.bandwidth_out_mbps ?? 0) > 0 ||
+                            splitTags(n.tags).length > 0 ||
                             n.billing?.expires_at ||
                             (n.billing?.price ?? 0) > 0 ||
                             n.note) && (
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <BandwidthBadge
+                                inMbps={n.bandwidth_in_mbps}
+                                outMbps={n.bandwidth_out_mbps}
+                              />
                               {splitTags(n.tags).map((tag) => (
                                 <span
                                   key={tag}
@@ -1008,8 +1030,14 @@ export function AdminView({
                                   <span className="ph-text-3">-</span>
                                 )}
                               </div>
-                              {splitTags(n.tags).length > 0 && (
+                              {((n.bandwidth_in_mbps ?? 0) > 0 ||
+                                (n.bandwidth_out_mbps ?? 0) > 0 ||
+                                splitTags(n.tags).length > 0) && (
                                 <div className="mt-1 flex flex-wrap items-center gap-1">
+                                  <BandwidthBadge
+                                    inMbps={n.bandwidth_in_mbps}
+                                    outMbps={n.bandwidth_out_mbps}
+                                  />
                                   {splitTags(n.tags).map((tag) => (
                                     <span
                                       key={tag}
@@ -1310,7 +1338,10 @@ export function AdminView({
           ) : tab === 'alerts' ? (
             <AlertsPanel onChanged={() => void loadNodes()} />
           ) : tab === 'incidents' ? (
-            <IncidentsPanel onChanged={() => void loadNodes()} />
+            <IncidentsPanel
+              onChanged={() => void loadNodes()}
+              createSignal={incidentCreateSignal}
+            />
           ) : tab === 'mcp' ? (
             <MCPPanel
               enabled={mcpEnabled}

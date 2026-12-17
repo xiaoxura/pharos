@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Copy, KeyRound, Plus, Shield, ShieldAlert, Trash2 } from 'lucide-react'
+import { ChevronDown, Copy, KeyRound, Plus, Shield, ShieldAlert, Trash2 } from 'lucide-react'
 import {
   Alert,
   Badge,
@@ -117,9 +117,10 @@ export function MCPPanel({
 
         <Row
           label={t('Streamable HTTP 端点地址')}
+          stack="auto"
           description={
-            <span className="inline-flex flex-wrap items-center gap-2">
-              <Code>{endpoint}</Code>
+            <span className="inline-flex flex-wrap items-center gap-2 min-w-0">
+              <Code className="break-all">{endpoint}</Code>
               {!fromConfig && <span className="text-[11px] ph-text-3">{t('未设置公开域名，暂用当前地址')}</span>}
             </span>
           }
@@ -138,8 +139,8 @@ export function MCPPanel({
 
       {/* Tokens Table Card */}
       <div className="ph-card overflow-hidden">
-        <div className="px-5 py-3.5 border-b ph-border flex items-center justify-between gap-2">
-          <div>
+        <div className="px-4 sm:px-5 py-3.5 border-b ph-border flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <h2 className="text-sm font-medium ph-text">{t('访问令牌（API Tokens）')}</h2>
             <p className="text-xs ph-text-3 mt-0.5">
               {t('建议为日常巡检 AI 分配「只读」令牌，仅在需要自动增删节点或拨测时分配「管理」令牌')}
@@ -148,7 +149,7 @@ export function MCPPanel({
           <Badge tone="neutral">{tokens.length}</Badge>
         </div>
 
-        <div className="overflow-x-auto">
+        <div>
           {loading ? (
             <div className="py-12 text-center text-xs ph-text-3">{t('加载中...')}</div>
           ) : tokens.length === 0 ? (
@@ -167,40 +168,29 @@ export function MCPPanel({
               />
             </div>
           ) : (
-            <table className="w-full text-left border-collapse ph-table">
-              <thead>
-                <tr className="text-xs">
-                  <th className="py-2.5 px-5">{t('名称')}</th>
-                  <th className="py-2.5 px-4">{t('令牌前缀')}</th>
-                  <th className="py-2.5 px-4">{t('权限范围')}</th>
-                  <th className="py-2.5 px-4">{t('最近使用')}</th>
-                  <th className="py-2.5 px-4">{t('创建时间')}</th>
-                  <th className="py-2.5 px-5 text-right">{t('操作')}</th>
-                </tr>
-              </thead>
-              <tbody className="text-xs">
+            <>
+              {/* Mobile Token Cards */}
+              <div className="md:hidden divide-y" style={{ borderColor: 'var(--ok-line)' }}>
                 {tokens.map((tok) => (
-                  <tr key={tok.id} className="ph-row-hover transition-colors">
-                    <td className="py-3 px-5 font-medium ph-text">{tok.name}</td>
-                    <td className="py-3 px-4">
-                      <Code>{tok.prefix}</Code>
-                    </td>
-                    <td className="py-3 px-4">
-                      {tok.scope === 'admin' ? (
-                        <Badge tone="warning">
-                          <ShieldAlert className="w-3 h-3 mr-1" />
-                          {t('完全管理')}
-                        </Badge>
-                      ) : (
-                        <Badge tone="neutral">
-                          <Shield className="w-3 h-3 mr-1" />
-                          {t('只读查看')}
-                        </Badge>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 ph-text-2 tabular">{formatDateTime(tok.last_used_at, t('尚未使用'))}</td>
-                    <td className="py-3 px-4 ph-text-3 tabular">{formatDateTime(tok.created_at, t('尚未使用'))}</td>
-                    <td className="py-3 px-5 text-right">
+                  <div key={tok.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-sm ph-text break-words">{tok.name}</span>
+                          {tok.scope === 'admin' ? (
+                            <Badge tone="warning">
+                              <ShieldAlert className="w-3 h-3 mr-1" />
+                              {t('完全管理')}
+                            </Badge>
+                          ) : (
+                            <Badge tone="neutral">
+                              <Shield className="w-3 h-3 mr-1" />
+                              {t('只读查看')}
+                            </Badge>
+                          )}
+                        </div>
+                        <Code className="text-[11px]">{tok.prefix}</Code>
+                      </div>
                       <Button
                         type="button"
                         variant="ghost"
@@ -210,47 +200,112 @@ export function MCPPanel({
                         <Trash2 className="w-3.5 h-3.5 text-[var(--ok-danger)]" />
                         {t('吊销')}
                       </Button>
-                    </td>
-                  </tr>
+                    </div>
+                    <div className="text-[11px] ph-text-3 tabular flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span>{t('最近使用')}：{formatDateTime(tok.last_used_at, t('尚未使用'))}</span>
+                      <span>{t('创建时间')}：{formatDateTime(tok.created_at, t('尚未使用'))}</span>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
+              </div>
+
+              {/* Desktop Token Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse ph-table">
+                  <thead>
+                    <tr className="text-xs">
+                      <th className="py-2.5 px-5">{t('名称')}</th>
+                      <th className="py-2.5 px-4">{t('令牌前缀')}</th>
+                      <th className="py-2.5 px-4">{t('权限范围')}</th>
+                      <th className="py-2.5 px-4">{t('最近使用')}</th>
+                      <th className="py-2.5 px-4">{t('创建时间')}</th>
+                      <th className="py-2.5 px-5 text-right">{t('操作')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-xs">
+                    {tokens.map((tok) => (
+                      <tr key={tok.id} className="ph-row-hover transition-colors">
+                        <td className="py-3 px-5 font-medium ph-text">{tok.name}</td>
+                        <td className="py-3 px-4">
+                          <Code>{tok.prefix}</Code>
+                        </td>
+                        <td className="py-3 px-4">
+                          {tok.scope === 'admin' ? (
+                            <Badge tone="warning">
+                              <ShieldAlert className="w-3 h-3 mr-1" />
+                              {t('完全管理')}
+                            </Badge>
+                          ) : (
+                            <Badge tone="neutral">
+                              <Shield className="w-3 h-3 mr-1" />
+                              {t('只读查看')}
+                            </Badge>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 ph-text-2 tabular">{formatDateTime(tok.last_used_at, t('尚未使用'))}</td>
+                        <td className="py-3 px-4 ph-text-3 tabular">{formatDateTime(tok.created_at, t('尚未使用'))}</td>
+                        <td className="py-3 px-5 text-right">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => onRequestDelete(tok)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-[var(--ok-danger)]" />
+                            {t('吊销')}
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* Capabilities Reference */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="ph-card p-5">
-          <div className="flex items-center justify-between mb-3.5 pb-2.5 border-b ph-border">
-            <h3 className="text-xs font-medium ph-text">{t('只读能力（read & admin）')}</h3>
-            <span className="text-[11px] ph-text-3">{t('9 工具 · 3 资源 · 巡检 Prompt')}</span>
+      {/* Collapsible Capabilities Reference */}
+      <details className="ph-card group">
+        <summary className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 cursor-pointer list-none select-none">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-sm font-medium ph-text">{t('MCP 工具能力清单')}</span>
+            <span className="text-xs ph-text-3">{t('9 只读 · 9 管理 · 3 资源 · 巡检 Prompt')}</span>
           </div>
-          <ul className="space-y-2.5 text-xs">
-            {READ_TOOLS.map((item) => (
-              <li key={item.name} className="flex flex-col gap-0.5">
-                <Code className="w-fit text-[11px]">{item.name}</Code>
-                <span className="text-[11px] ph-text-2">{t(item.desc)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+          <ChevronDown className="w-4 h-4 ph-text-3 shrink-0 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="px-4 sm:px-5 pb-5 pt-2 border-t ph-border grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div>
+            <div className="flex items-center justify-between mb-3 pb-2 border-b ph-border">
+              <h3 className="text-xs font-medium ph-text">{t('只读能力（read & admin）')}</h3>
+              <span className="text-[11px] ph-text-3">{t('9 工具 · 3 资源 · 巡检 Prompt')}</span>
+            </div>
+            <ul className="space-y-2.5 text-xs">
+              {READ_TOOLS.map((item) => (
+                <li key={item.name} className="flex flex-col gap-0.5">
+                  <Code className="w-fit text-[11px]">{item.name}</Code>
+                  <span className="text-[11px] ph-text-2">{t(item.desc)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
 
-        <div className="ph-card p-5">
-          <div className="flex items-center justify-between mb-3.5 pb-2.5 border-b ph-border">
-            <h3 className="text-xs font-medium ph-text">{t('管理能力（仅 admin 令牌）')}</h3>
-            <Badge tone="warning">{t('服务端强制鉴权')}</Badge>
+          <div>
+            <div className="flex items-center justify-between mb-3 pb-2 border-b ph-border">
+              <h3 className="text-xs font-medium ph-text">{t('管理能力（仅 admin 令牌）')}</h3>
+              <Badge tone="warning">{t('服务端强制鉴权')}</Badge>
+            </div>
+            <ul className="space-y-2.5 text-xs">
+              {ADMIN_TOOLS.map((item) => (
+                <li key={item.name} className="flex flex-col gap-0.5">
+                  <Code className="w-fit text-[11px]">{item.name}</Code>
+                  <span className="text-[11px] ph-text-2">{t(item.desc)}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="space-y-2.5 text-xs">
-            {ADMIN_TOOLS.map((item) => (
-              <li key={item.name} className="flex flex-col gap-0.5">
-                <Code className="w-fit text-[11px]">{item.name}</Code>
-                <span className="text-[11px] ph-text-2">{t(item.desc)}</span>
-              </li>
-            ))}
-          </ul>
         </div>
-      </div>
+      </details>
     </div>
   )
 }
