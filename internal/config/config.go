@@ -35,9 +35,11 @@ type AgentConfig struct {
 		TLS  bool   `yaml:"tls"`
 	} `yaml:"server"`
 	Agent struct {
-		ID         string `yaml:"id"`
-		Token      string `yaml:"token"`
-		AutoUpdate bool   `yaml:"auto_update"`
+		ID           string `yaml:"id"`
+		Token        string `yaml:"token"`
+		AutoUpdate   bool   `yaml:"auto_update"`
+		UpdateSource string `yaml:"update_source,omitempty"` // auto | controller | github
+		UpdateMirror string `yaml:"update_mirror,omitempty"` // optional https:// GitHub mirror prefix
 	} `yaml:"agent"`
 	Report struct {
 		IntervalSec      int      `yaml:"interval_sec"`

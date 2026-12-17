@@ -53,10 +53,10 @@ func TestApplyBinaryUpdateSecurityGates(t *testing.T) {
 	ctx := context.Background()
 	validHash := strings.Repeat("0", 64)
 
-	if err := applyBinaryUpdate(ctx, "https://github.com/xiaoxura/pharos/releases/latest/download/pharos-agent-linux-amd64", "", logger); err == nil {
+	if err := applyBinaryUpdate(ctx, "https://github.com/xiaoxura/pharos/releases/latest/download/pharos-agent-linux-amd64", "", false, false, false, nil, logger); err == nil {
 		t.Fatalf("expected empty sha256 to be rejected")
 	}
-	if err := applyBinaryUpdate(ctx, "http://example.com/downloads/pharos-agent-linux-amd64", validHash, logger); err == nil {
+	if err := applyBinaryUpdate(ctx, "http://example.com/downloads/pharos-agent-linux-amd64", validHash, false, false, false, nil, logger); err == nil {
 		t.Fatalf("expected non-HTTPS remote URL to be rejected")
 	}
 }

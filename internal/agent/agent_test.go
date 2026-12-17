@@ -63,3 +63,41 @@ func TestDialServerAcceptsLargeProbeList(t *testing.T) {
 		t.Fatalf("got %d probes, err=%v", len(msg.Probes), err)
 	}
 }
+
+func TestNormalizeUpdateSourceAndMirror(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", "auto", false},
+		{"auto", "auto", false},
+		{"GITHUB", "github", false},
+		{"controller", "controller", false},
+		{"ftp", "", true},
+	} {
+		got, err := NormalizeUpdateSource(tc.in)
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Fatalf("NormalizeUpdateSource(%q) = (%q, %v), want (%q, err=%v)", tc.in, got, err, tc.want, tc.wantErr)
+		}
+	}
+
+	for _, tc := range []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"https://gh-proxy.org", "https://gh-proxy.org/", false},
+		{"https://gh-proxy.org/", "https://gh-proxy.org/", false},
+		{"http://gh-proxy.org/", "", true},
+		{"https://127.0.0.1/", "", true},
+		{"https://localhost/", "", true},
+		{"https://user:pass@gh-proxy.org/", "", true},
+	} {
+		got, err := NormalizeUpdateMirror(tc.in)
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Fatalf("NormalizeUpdateMirror(%q) = (%q, %v), want (%q, err=%v)", tc.in, got, err, tc.want, tc.wantErr)
+		}
+	}
+}

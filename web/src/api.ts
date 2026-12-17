@@ -1,6 +1,7 @@
 import type {
   AdminNode,
   AgentBinaryUploadResult,
+  AgentSyncProgressEvent,
   AgentSyncResult,
   AlertEvent,
   AlertSettings,
@@ -187,22 +188,26 @@ export const api = {
       { method: 'POST' },
     ),
 
-  adminTriggerNodeUpdate: (id: string) =>
-    request<{ ok: boolean; node_id: string; target_version: string }>(
+  adminTriggerNodeUpdate: (id: string, source?: 'auto' | 'controller' | 'github') =>
+    request<{ ok: boolean; node_id: string; source?: string; target_version: string }>(
       `/api/admin/nodes/${encodeURIComponent(id)}/update`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: source ? JSON.stringify({ source }) : undefined,
+      },
     ),
 
-  adminTriggerUpdateAll: (force = false) =>
+  adminTriggerUpdateAll: (force = false, source?: 'auto' | 'controller' | 'github') =>
     request<{
       ok: boolean
       sent_count: number
       node_ids: string[]
       skipped_count: number
+      source?: string
       target_version: string
     }>('/api/admin/nodes/update-all', {
       method: 'POST',
-      body: JSON.stringify({ force }),
+      body: JSON.stringify(source ? { force, source } : { force }),
     }),
 
   adminDeleteNode: (id: string) =>
@@ -372,6 +377,85 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  adminSyncAgentsStream: async (
+    payload: { targets?: string[]; mirror?: string; version?: string },
+    onEvent?: (ev: AgentSyncProgressEvent) => void,
+  ): Promise<AgentSyncResult> => {
+    const res = await fetch('/api/admin/system/agents/sync?stream=1', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/x-ndjson',
+      },
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      let msg = `请求失败 (${res.status})`
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: string }
+          if (parsed.error) msg = parsed.error
+        } catch {
+          msg = text
+        }
+      }
+      throw new Error(msg)
+    }
+
+    const ct = res.headers.get('content-type') || ''
+    if (!ct.includes('ndjson') || !res.body) {
+      return (await res.json()) as AgentSyncResult
+    }
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    let finalResult: AgentSyncResult | null = null
+    let streamError: string | null = null
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim()
+      if (!trimmed) return
+      const ev = JSON.parse(trimmed) as AgentSyncProgressEvent
+      onEvent?.(ev)
+      if (ev.type === 'done') {
+        finalResult = {
+          ok: Boolean(ev.ok),
+          synced: ev.synced ?? [],
+          failed: ev.failed ?? [],
+          hosted_agents: ev.hosted_agents ?? [],
+        }
+      } else if (ev.type === 'error') {
+        streamError = ev.error || '拉取子节点二进制失败'
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let idx = buf.indexOf('\n')
+      while (idx >= 0) {
+        handleLine(buf.slice(0, idx))
+        buf = buf.slice(idx + 1)
+        idx = buf.indexOf('\n')
+      }
+    }
+    buf += decoder.decode()
+    if (buf.trim()) {
+      handleLine(buf)
+    }
+    if (streamError) {
+      throw new Error(streamError)
+    }
+    if (!finalResult) {
+      throw new Error('拉取连接提前中断')
+    }
+    return finalResult
+  },
 
   adminDeleteAgentBinary: (name: string) =>
     request<{ ok: boolean; name: string; hosted_agents: HostedAgentInfo[] }>(

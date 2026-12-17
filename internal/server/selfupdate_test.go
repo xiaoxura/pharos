@@ -299,18 +299,29 @@ func TestSyncAgentTargetsAndDelete(t *testing.T) {
 	srv := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	srv.SetAgentAssetDirs(filepath.Join(dir, "agents"), dir)
 
-	synced, failed, err := srv.syncAgentTargetsFromBase(
+	var events []agentSyncEvent
+	synced, failed, err := srv.syncAgentTargetsFromBaseWithProgress(
 		context.Background(),
 		relSrv.Client(),
 		relSrv.URL,
 		"",
 		[]string{"pharos-agent-linux-amd64", "pharos-agent-windows-amd64.exe", "pharos-agent-darwin-arm64"},
+		func(ev agentSyncEvent) { events = append(events, ev) },
 	)
 	if err != nil {
-		t.Fatalf("syncAgentTargetsFromBase: %v", err)
+		t.Fatalf("syncAgentTargetsFromBaseWithProgress: %v", err)
 	}
 	if len(synced) != 2 || len(failed) != 1 || failed[0].Name != "pharos-agent-darwin-arm64" {
 		t.Fatalf("unexpected sync result: synced=%v failed=%+v", synced, failed)
+	}
+	seenTypes := map[string]int{}
+	for _, ev := range events {
+		seenTypes[ev.Type]++
+	}
+	for _, wantType := range []string{"start", "checksums", "file_start", "file_progress", "file_verifying", "file_done"} {
+		if seenTypes[wantType] == 0 {
+			t.Fatalf("expected progress event %q, got counts %+v", wantType, seenTypes)
+		}
 	}
 	if hosted := srv.listHostedAgents(); len(hosted) != 2 {
 		t.Fatalf("expected 2 hosted agents, got %d", len(hosted))

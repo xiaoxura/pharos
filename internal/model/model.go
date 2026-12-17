@@ -282,6 +282,7 @@ type ServerMessage struct {
 	Type    string        `json:"type"` // "ack", "pong", "probes", "update", "error"
 	Message string        `json:"message,omitempty"`
 	Probes  []ProbeTarget `json:"probes,omitempty"`
+	Source  string        `json:"source,omitempty"` // optional override for "update": "auto" | "controller" | "github"
 }
 
 // BootstrapStatus tells the frontend whether initial setup is needed and auth state.

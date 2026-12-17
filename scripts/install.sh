@@ -173,6 +173,9 @@ if [[ "${UNINSTALL}" == "true" ]]; then
     systemctl daemon-reload || true
   fi
   rm -f "${INSTALL_DIR}/pharos" "${INSTALL_DIR}/pharos.prev"
+  if [[ -L "/usr/local/bin/pharos" && "$(readlink -f /usr/local/bin/pharos 2>/dev/null || true)" == "${INSTALL_DIR}/pharos" ]]; then
+    rm -f "/usr/local/bin/pharos"
+  fi
   if [[ "${PURGE}" == "true" ]]; then
     rm -rf "${INSTALL_DIR}"
     msg "Pharos 主控及全部数据目录已彻底删除。" "Pharos controller and all data directories removed."
@@ -471,6 +474,8 @@ if [[ "${IS_UPGRADE}" == "true" ]] && command -v systemctl >/dev/null 2>&1; then
 fi
 
 install -m 0755 "${TMP_BIN}" "${INSTALL_DIR}/pharos"
+mkdir -p /usr/local/bin
+ln -sf "${INSTALL_DIR}/pharos" /usr/local/bin/pharos
 
 # Create minimal config.yml only if it does not already exist
 CONFIG_FILE="${INSTALL_DIR}/config.yml"
@@ -580,4 +585,5 @@ echo ""
 msg "常用命令：" "Useful commands:"
 echo "  systemctl status ${SERVICE_NAME}"
 echo "  journalctl -u ${SERVICE_NAME} -f"
+echo "  sudo pharos update"
 echo "  curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install.sh | sudo bash -s -- --uninstall"

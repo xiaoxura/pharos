@@ -506,6 +506,12 @@ export const EN: Record<string, string> = {
   '累计入站': 'Total In',
   '累计出站': 'Total Out',
   '立即更新 Agent': 'Update Agent Now',
+  '从 GitHub 更新 Agent': 'Update Agent from GitHub',
+  '从主控更新 Agent': 'Update Agent from Controller',
+  '已向「{0}」下发 GitHub 更新指令，节点将直接从 GitHub Releases 更新':
+    'Sent GitHub update command to "{0}"; the node will pull directly from GitHub Releases',
+  '已向「{0}」下发主控更新指令，节点将从主控托管目录更新':
+    'Sent controller update command to "{0}"; the node will pull from the controller hosted folder',
   '可更新': 'Update available',
   '更新节点 ({0})': 'Update Agents ({0})',
   '已向「{0}」下发更新指令，节点将自动校验并热重启': 'Update command sent to "{0}"; agent will verify and hot-restart',
@@ -664,6 +670,11 @@ export const EN: Record<string, string> = {
   '已恢复 GitHub 直连': 'Switched back to direct GitHub',
   '保存镜像前缀失败': 'Failed to save mirror prefix',
   '常用镜像：': 'Presets:',
+  'GitHub 镜像前缀': 'GitHub mirror prefix',
+  '直连 GitHub（不使用镜像）': 'Direct GitHub (no mirror)',
+  '自定义镜像前缀...': 'Custom mirror prefix...',
+  '输入自定义 https:// 镜像前缀，如 https://gh-proxy.org/':
+    'Enter custom https:// mirror prefix, e.g. https://gh-proxy.org/',
   '直连': 'Direct',
   '重置': 'Reset',
   '有未保存更改': 'Unsaved changes',
@@ -826,6 +837,12 @@ export const EN: Record<string, string> = {
   '已拉取 {0} 个子节点二进制并完成校验': 'Downloaded and verified {0} agent binaries',
   '已拉取 {0} 个，失败 {1} 个（{2}）': 'Pulled {0}, failed {1} ({2})',
   '拉取子节点二进制失败': 'Failed to pull agent binaries',
+  '正在获取校验清单 checksums.txt...': 'Fetching release checksums.txt...',
+  '正在拉取 ({0}/{1}) {2}': 'Downloading ({0}/{1}) {2}',
+  '正在校验 ({0}/{1}) {2}...': 'Verifying ({0}/{1}) {2}...',
+  '校验 SHA-256 与平台签名中...': 'Verifying SHA-256 & binary signature...',
+  '等待拉取...': 'Queued for download...',
+  '拉取进度': 'Download progress',
   '已移除托管文件 {0}': 'Removed hosted binary {0}',
   '删除托管文件失败': 'Failed to remove hosted binary',
 }

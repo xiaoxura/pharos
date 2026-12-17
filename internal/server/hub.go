@@ -341,8 +341,9 @@ func (h *Hub) BroadcastProbes(ctx context.Context) {
 }
 
 // TriggerNodeUpdate sends an immediate update command to one connected agent.
+// source optionally overrides the agent's configured update_source ("auto" | "controller" | "github").
 // Returns false if the node is currently offline.
-func (h *Hub) TriggerNodeUpdate(nodeID string) bool {
+func (h *Hub) TriggerNodeUpdate(nodeID, source string) bool {
 	now := time.Now()
 	threshold := h.OfflineThreshold()
 
@@ -355,17 +356,18 @@ func (h *Hub) TriggerNodeUpdate(nodeID string) bool {
 		return false
 	}
 
+	msg := model.ServerMessage{Type: "update", Source: source}
 	go func(a *liveAgent) {
 		pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = a.writeMsg(pctx, model.ServerMessage{Type: "update"})
+		_ = a.writeMsg(pctx, msg)
 	}(la)
 	return true
 }
 
 // TriggerUpdateAll sends an immediate update command to online agents.
-// When onlyOutdated is true, agents already reporting currentVer are skipped.
-func (h *Hub) TriggerUpdateAll(onlyOutdated bool, currentVer string) (sent []string, skipped int) {
+// When onlyOutdated is true, agents already at or newer than currentVer are skipped.
+func (h *Hub) TriggerUpdateAll(onlyOutdated bool, currentVer, source string) (sent []string, skipped int) {
 	now := time.Now()
 	threshold := h.OfflineThreshold()
 	cleanCur := strings.TrimPrefix(strings.TrimSpace(currentVer), "v")
@@ -391,7 +393,7 @@ func (h *Hub) TriggerUpdateAll(onlyOutdated bool, currentVer string) (sent []str
 	}
 	h.mu.RUnlock()
 
-	msg := model.ServerMessage{Type: "update"}
+	msg := model.ServerMessage{Type: "update", Source: source}
 	sent = make([]string, 0, len(targets))
 	for _, t := range targets {
 		sent = append(sent, t.id)

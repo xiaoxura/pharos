@@ -52,6 +52,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
+	case "update":
+		if err := runControllerUpdate(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("pharos %s (%s)\n", version.Version, version.Commit)
 	case "help", "-h", "--help":
@@ -70,6 +75,7 @@ Usage:
   pharos server [flags]    Start the controller server and web dashboard
   pharos agent  [flags]    Start the monitoring agent on a target server
   pharos mcp    [flags]    Run a local MCP stdio bridge to a Pharos server
+  pharos update [flags]    Update controller binary from GitHub Releases (supports --mirror)
   pharos version           Print version information`)
 }
 

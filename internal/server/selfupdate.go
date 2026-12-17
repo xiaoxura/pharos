@@ -445,7 +445,35 @@ func parseChecksumsMap(r io.Reader) map[string]string {
 	return out
 }
 
+type downloadProgressFunc func(downloaded, total int64)
+
+type progressWriter struct {
+	total      int64
+	downloaded int64
+	lastSent   time.Time
+	lastBytes  int64
+	cb         downloadProgressFunc
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	pw.downloaded += int64(n)
+	if pw.cb != nil {
+		now := time.Now()
+		if pw.lastSent.IsZero() || now.Sub(pw.lastSent) >= 120*time.Millisecond || pw.downloaded-pw.lastBytes >= 256<<10 {
+			pw.lastSent = now
+			pw.lastBytes = pw.downloaded
+			pw.cb(pw.downloaded, pw.total)
+		}
+	}
+	return n, nil
+}
+
 func downloadVerifiedToTemp(ctx context.Context, client *http.Client, rawURL, expectedSHA, dir, pattern string, maxBytes int64) (string, string, error) {
+	return downloadVerifiedToTempWithProgress(ctx, client, rawURL, expectedSHA, dir, pattern, maxBytes, nil)
+}
+
+func downloadVerifiedToTempWithProgress(ctx context.Context, client *http.Client, rawURL, expectedSHA, dir, pattern string, maxBytes int64, onProgress downloadProgressFunc) (string, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", "", err
@@ -473,7 +501,12 @@ func downloadVerifiedToTemp(ctx context.Context, client *http.Client, rawURL, ex
 	}()
 
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxBytes+1))
+	totalBytes := resp.ContentLength
+	if totalBytes < 0 {
+		totalBytes = 0
+	}
+	pw := &progressWriter{total: totalBytes, cb: onProgress}
+	n, err := io.Copy(io.MultiWriter(tmp, h, pw), io.LimitReader(resp.Body, maxBytes+1))
 	closeErr := tmp.Close()
 	if err != nil {
 		return "", "", err
@@ -483,6 +516,13 @@ func downloadVerifiedToTemp(ctx context.Context, client *http.Client, rawURL, ex
 	}
 	if n == 0 || n > maxBytes {
 		return "", "", fmt.Errorf("invalid binary size (%d bytes)", n)
+	}
+	if onProgress != nil {
+		finalTotal := totalBytes
+		if finalTotal == 0 {
+			finalTotal = n
+		}
+		onProgress(n, finalTotal)
 	}
 	actual := hex.EncodeToString(h.Sum(nil))
 	if expectedSHA != "" && !strings.EqualFold(actual, expectedSHA) {
@@ -900,6 +940,23 @@ type agentSyncFailure struct {
 	Error string `json:"error"`
 }
 
+type agentSyncEvent struct {
+	Type         string             `json:"type"`
+	Stage        string             `json:"stage,omitempty"`
+	Name         string             `json:"name,omitempty"`
+	Index        int                `json:"index,omitempty"`
+	Total        int                `json:"total,omitempty"`
+	Downloaded   int64              `json:"downloaded,omitempty"`
+	TotalBytes   int64              `json:"total_bytes,omitempty"`
+	Percent      int                `json:"percent,omitempty"`
+	OK           bool               `json:"ok,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	Targets      []string           `json:"targets,omitempty"`
+	Synced       []string           `json:"synced,omitempty"`
+	Failed       []agentSyncFailure `json:"failed,omitempty"`
+	HostedAgents []hostedAgentInfo  `json:"hosted_agents,omitempty"`
+}
+
 func validateReleaseVersionTag(raw string) (string, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" || strings.EqualFold(v, "latest") {
@@ -933,9 +990,22 @@ func validateReleaseVersionTag(raw string) (string, error) {
 }
 
 func (s *Server) syncAgentTargetsFromBase(ctx context.Context, client *http.Client, relBase, mirrorPrefix string, targets []string) (synced []string, failed []agentSyncFailure, err error) {
+	return s.syncAgentTargetsFromBaseWithProgress(ctx, client, relBase, mirrorPrefix, targets, nil)
+}
+
+func (s *Server) syncAgentTargetsFromBaseWithProgress(ctx context.Context, client *http.Client, relBase, mirrorPrefix string, targets []string, onEvent func(agentSyncEvent)) (synced []string, failed []agentSyncFailure, err error) {
+	emit := func(ev agentSyncEvent) {
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+	totalTargets := len(targets)
+	emit(agentSyncEvent{Type: "start", Total: totalTargets, Targets: targets})
+
 	if err := os.MkdirAll(s.agentsDir, 0o755); err != nil {
 		return nil, nil, fmt.Errorf("无法创建 agents 目录: %w", err)
 	}
+	emit(agentSyncEvent{Type: "checksums", Stage: "fetching", Total: totalTargets})
 	csReq, err := http.NewRequestWithContext(ctx, http.MethodGet, applyMirror(mirrorPrefix, relBase+"/checksums.txt"), nil)
 	if err != nil {
 		return nil, nil, err
@@ -950,17 +1020,22 @@ func (s *Server) syncAgentTargetsFromBase(ctx context.Context, client *http.Clie
 	if csResp.StatusCode != http.StatusOK || len(checksums) == 0 {
 		return nil, nil, fmt.Errorf("无法获取有效的 Release checksums.txt（HTTP %d）", csResp.StatusCode)
 	}
+	emit(agentSyncEvent{Type: "checksums", Stage: "ready", Total: totalTargets})
 
 	synced = make([]string, 0, len(targets))
 	failed = make([]agentSyncFailure, 0)
 
-	for _, name := range targets {
+	for i, name := range targets {
+		idx := i + 1
+		emit(agentSyncEvent{Type: "file_start", Name: name, Index: idx, Total: totalTargets})
 		wantSHA := checksums[name]
 		if wantSHA == "" {
-			failed = append(failed, agentSyncFailure{Name: name, Error: "checksums.txt 中未包含该架构"})
+			errMsg := "checksums.txt 中未包含该架构"
+			failed = append(failed, agentSyncFailure{Name: name, Error: errMsg})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: errMsg})
 			continue
 		}
-		tmpPath, _, derr := downloadVerifiedToTemp(
+		tmpPath, _, derr := downloadVerifiedToTempWithProgress(
 			ctx,
 			client,
 			applyMirror(mirrorPrefix, relBase+"/"+name),
@@ -968,11 +1043,32 @@ func (s *Server) syncAgentTargetsFromBase(ctx context.Context, client *http.Clie
 			s.agentsDir,
 			".agent-sync-*",
 			maxAgentUploadSize,
+			func(downloaded, totalBytes int64) {
+				pct := 0
+				if totalBytes > 0 {
+					pct = int(downloaded * 100 / totalBytes)
+					if pct > 100 {
+						pct = 100
+					}
+				}
+				emit(agentSyncEvent{
+					Type:       "file_progress",
+					Name:       name,
+					Index:      idx,
+					Total:      totalTargets,
+					Downloaded: downloaded,
+					TotalBytes: totalBytes,
+					Percent:    pct,
+				})
+			},
 		)
 		if derr != nil {
 			failed = append(failed, agentSyncFailure{Name: name, Error: derr.Error()})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: derr.Error()})
 			continue
 		}
+
+		emit(agentSyncEvent{Type: "file_verifying", Name: name, Index: idx, Total: totalTargets, Percent: 100})
 
 		// Verify platform binary magic & Go buildinfo before atomically installing.
 		head := make([]byte, 8)
@@ -980,6 +1076,7 @@ func (s *Server) syncAgentTargetsFromBase(ctx context.Context, client *http.Clie
 		if ferr != nil {
 			_ = os.Remove(tmpPath)
 			failed = append(failed, agentSyncFailure{Name: name, Error: ferr.Error()})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: ferr.Error()})
 			continue
 		}
 		hn, _ := io.ReadFull(f, head)
@@ -987,28 +1084,41 @@ func (s *Server) syncAgentTargetsFromBase(ctx context.Context, client *http.Clie
 		if merr := validateAgentMagic(name, head[:hn]); merr != nil {
 			_ = os.Remove(tmpPath)
 			failed = append(failed, agentSyncFailure{Name: name, Error: merr.Error()})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: merr.Error()})
 			continue
 		}
 		if _, _, berr := inspectGoAgentBuildInfo(tmpPath, name); berr != nil {
 			_ = os.Remove(tmpPath)
 			failed = append(failed, agentSyncFailure{Name: name, Error: berr.Error()})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: berr.Error()})
 			continue
 		}
 		if cerr := os.Chmod(tmpPath, 0o755); cerr != nil {
 			_ = os.Remove(tmpPath)
 			failed = append(failed, agentSyncFailure{Name: name, Error: cerr.Error()})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: cerr.Error()})
 			continue
 		}
 		dest := filepath.Join(s.agentsDir, name)
 		if rerr := os.Rename(tmpPath, dest); rerr != nil {
 			_ = os.Remove(tmpPath)
 			failed = append(failed, agentSyncFailure{Name: name, Error: rerr.Error()})
+			emit(agentSyncEvent{Type: "file_done", Name: name, Index: idx, Total: totalTargets, OK: false, Error: rerr.Error()})
 			continue
 		}
 		s.agentMetaMu.Lock()
 		delete(s.agentMetaCache, dest)
 		s.agentMetaMu.Unlock()
 		synced = append(synced, name)
+		emit(agentSyncEvent{
+			Type:         "file_done",
+			Name:         name,
+			Index:        idx,
+			Total:        totalTargets,
+			Percent:      100,
+			OK:           true,
+			HostedAgents: s.listHostedAgents(),
+		})
 	}
 	return synced, failed, nil
 }
@@ -1071,6 +1181,49 @@ func (s *Server) handleAdminSyncAgents(w http.ResponseWriter, r *http.Request) {
 		relBase = "https://github.com/" + defaultPharosGitHubRepo + "/releases/download/" + verTag
 	}
 	client := &http.Client{Timeout: 240 * time.Second}
+	streamMode := r.URL.Query().Get("stream") == "1" || strings.Contains(r.Header.Get("Accept"), "application/x-ndjson")
+
+	if streamMode {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+
+		writeEvent := func(ev agentSyncEvent) {
+			b, merr := json.Marshal(ev)
+			if merr != nil {
+				return
+			}
+			_, _ = w.Write(append(b, '\n'))
+			_ = rc.Flush()
+		}
+
+		synced, failed, err := s.syncAgentTargetsFromBaseWithProgress(r.Context(), client, relBase, mirrorPrefix, targets, writeEvent)
+		if err != nil {
+			writeEvent(agentSyncEvent{Type: "error", Error: err.Error()})
+			return
+		}
+		if len(synced) == 0 && len(failed) > 0 {
+			writeEvent(agentSyncEvent{
+				Type:         "error",
+				Error:        fmt.Sprintf("拉取失败：%s (%s)", failed[0].Name, failed[0].Error),
+				Synced:       synced,
+				Failed:       failed,
+				HostedAgents: s.listHostedAgents(),
+			})
+			return
+		}
+		writeEvent(agentSyncEvent{
+			Type:         "done",
+			OK:           true,
+			Synced:       synced,
+			Failed:       failed,
+			HostedAgents: s.listHostedAgents(),
+		})
+		return
+	}
 
 	synced, failed, err := s.syncAgentTargetsFromBase(r.Context(), client, relBase, mirrorPrefix, targets)
 	if err != nil {

@@ -43,7 +43,11 @@ func (r *Runner) startAutoUpdater(ctx context.Context) {
 	if !r.cfg.Agent.AutoUpdate {
 		return
 	}
-	r.logger.Info("agent auto-update enabled", "current_version", version.AgentVersion, "interval", updateCheckInterval.String())
+	r.logger.Info("agent auto-update enabled",
+		"current_version", version.AgentVersion,
+		"source", effectiveUpdateSource(r.cfg.Agent.UpdateSource),
+		"interval", updateCheckInterval.String(),
+	)
 
 	go func() {
 		// Wait briefly after boot before first check so initial telemetry flows immediately.
@@ -52,7 +56,7 @@ func (r *Runner) startAutoUpdater(ctx context.Context) {
 			return
 		case <-time.After(1 * time.Minute):
 		}
-		r.triggerUpdate(ctx, false)
+		r.triggerUpdate(ctx, false, "")
 
 		ticker := time.NewTicker(updateCheckInterval)
 		defer ticker.Stop()
@@ -61,7 +65,7 @@ func (r *Runner) startAutoUpdater(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				r.triggerUpdate(ctx, false)
+				r.triggerUpdate(ctx, false, "")
 			}
 		}
 	}()
@@ -79,16 +83,55 @@ func (r *Runner) httpBaseURL() string {
 	return u.String()
 }
 
-func (r *Runner) triggerUpdate(ctx context.Context, manual bool) {
+// NormalizeUpdateSource validates an agent update source ("auto", "controller", or "github").
+func NormalizeUpdateSource(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "auto", nil
+	case "controller":
+		return "controller", nil
+	case "github":
+		return "github", nil
+	default:
+		return "", fmt.Errorf("invalid update source %q (must be auto, controller, or github)", raw)
+	}
+}
+
+func effectiveUpdateSource(raw string) string {
+	s, err := NormalizeUpdateSource(raw)
+	if err != nil {
+		return "auto"
+	}
+	return s
+}
+
+// NormalizeUpdateMirror validates an optional HTTPS GitHub mirror prefix.
+func NormalizeUpdateMirror(raw string) (string, error) {
+	m := strings.TrimSpace(raw)
+	if m == "" {
+		return "", nil
+	}
+	u, err := url.Parse(m)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("mirror must be a valid https:// prefix URL (no credentials or query params)")
+	}
+	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+	if host == "localhost" || strings.HasSuffix(host, ".local") || isLoopbackHost(host) {
+		return "", errors.New("mirror cannot point to localhost")
+	}
+	return strings.TrimRight(m, "/") + "/", nil
+}
+
+func (r *Runner) triggerUpdate(ctx context.Context, manual bool, sourceOverride string) {
 	if !r.updating.CompareAndSwap(false, true) {
 		r.logger.Info("agent update already in progress, skipping duplicate trigger")
 		return
 	}
 	defer r.updating.Store(false)
-	r.checkAndApplyUpdate(ctx, manual)
+	r.checkAndApplyUpdate(ctx, manual, sourceOverride)
 }
 
-func (r *Runner) checkAndApplyUpdate(ctx context.Context, manual bool) {
+func (r *Runner) checkAndApplyUpdate(ctx context.Context, manual bool, sourceOverride string) {
 	if runtime.GOOS != "linux" {
 		if manual {
 			r.logger.Info("ignoring remote update trigger on non-Linux platform", "os", runtime.GOOS)
@@ -96,14 +139,29 @@ func (r *Runner) checkAndApplyUpdate(ctx context.Context, manual bool) {
 		return
 	}
 
+	source := effectiveUpdateSource(r.cfg.Agent.UpdateSource)
+	if strings.TrimSpace(sourceOverride) != "" {
+		if s, err := NormalizeUpdateSource(sourceOverride); err == nil {
+			source = s
+		}
+	}
+	mirror, _ := NormalizeUpdateMirror(r.cfg.Agent.UpdateMirror)
+
 	if manual {
-		r.logger.Info("remote update check triggered by controller", "current", version.AgentVersion)
+		r.logger.Info("remote update check triggered by controller",
+			"current", version.AgentVersion,
+			"source", source,
+		)
 	}
 
-	downloadURL, targetVersion, expectedSHA := r.resolveUpdateSource(ctx)
+	downloadURL, targetVersion, expectedSHA, resolvedFrom := r.resolveUpdateSource(ctx, source, mirror, false, false)
 	if downloadURL == "" || !isNewerVersion(targetVersion, version.AgentVersion) {
 		if manual {
-			r.logger.Info("no newer agent version available", "current", version.AgentVersion, "target", targetVersion)
+			r.logger.Info("no newer agent version available",
+				"current", version.AgentVersion,
+				"target", targetVersion,
+				"source", source,
+			)
 		}
 		return
 	}
@@ -111,11 +169,12 @@ func (r *Runner) checkAndApplyUpdate(ctx context.Context, manual bool) {
 	r.logger.Info("newer agent version detected, downloading",
 		"current", version.AgentVersion,
 		"target", targetVersion,
+		"from", resolvedFrom,
 		"url", downloadURL,
 		"manual", manual,
 	)
 
-	if err := applyBinaryUpdate(ctx, downloadURL, expectedSHA, r.logger); err != nil {
+	if err := applyBinaryUpdate(ctx, downloadURL, expectedSHA, false, false, true, nil, r.logger); err != nil {
 		r.logger.Warn("agent update failed", "err", err)
 	}
 }
@@ -227,29 +286,84 @@ func fetchGitHubAgentVersion(ctx context.Context, client *http.Client, assetURL 
 	return strings.TrimPrefix(strings.TrimSpace(string(body)), "v")
 }
 
-func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVersion, expectedSHA string) {
-	// 1. Prefer controller-hosted agent binary only over TLS (or loopback in local dev) to prevent HTTP MITM binary tampering.
-	if r.cfg.Server.TLS || isLoopbackHost(r.cfg.Server.Host) {
-		latestURL := fmt.Sprintf("%s/api/agent/latest?os=%s&arch=%s", r.httpBaseURL(), runtime.GOOS, runtime.GOARCH)
-		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil); err == nil {
-			ctrlClient := newUpdateHTTPClient(15*time.Second, r.cfg.Server.TLS)
-			if resp, err := ctrlClient.Do(req); err == nil {
-				var info controllerLatestResp
-				errDec := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&info)
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK && errDec == nil && info.Available &&
-					strings.HasPrefix(info.DownloadPath, "/downloads/") &&
-					!strings.Contains(info.DownloadPath, "..") &&
-					isValidSHA256Hex(info.SHA256) &&
-					isNewerVersion(info.Version, version.AgentVersion) {
-					return r.httpBaseURL() + info.DownloadPath, info.Version, strings.ToLower(strings.TrimSpace(info.SHA256))
-				}
-			}
+func fetchTextOverHTTPS(ctx context.Context, client *http.Client, rawURL string, maxBytes int64) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "pharos-agent/"+version.AgentVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return string(body)
+}
+
+func (r *Runner) resolveControllerSource(ctx context.Context, allowHTTP, force bool) (downloadURL, targetVersion, expectedSHA string) {
+	if strings.TrimSpace(r.cfg.Server.Host) == "" {
+		return "", "", ""
+	}
+	if !r.cfg.Server.TLS && !isLoopbackHost(r.cfg.Server.Host) && !allowHTTP {
+		return "", "", ""
+	}
+	latestURL := fmt.Sprintf("%s/api/agent/latest?os=%s&arch=%s", r.httpBaseURL(), runtime.GOOS, runtime.GOARCH)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return "", "", ""
+	}
+	ctrlClient := newUpdateHTTPClient(15*time.Second, r.cfg.Server.TLS)
+	resp, err := ctrlClient.Do(req)
+	if err != nil {
+		return "", "", ""
+	}
+	var info controllerLatestResp
+	errDec := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&info)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || errDec != nil || !info.Available {
+		return "", "", ""
+	}
+	if !strings.HasPrefix(info.DownloadPath, "/downloads/") || strings.Contains(info.DownloadPath, "..") || !isValidSHA256Hex(info.SHA256) {
+		return "", "", ""
+	}
+	if !force && !isNewerVersion(info.Version, version.AgentVersion) {
+		return "", info.Version, ""
+	}
+	return r.httpBaseURL() + info.DownloadPath, info.Version, strings.ToLower(strings.TrimSpace(info.SHA256))
+}
+
+func resolveGitHubSource(ctx context.Context, mirror string, force bool) (downloadURL, targetVersion, expectedSHA string) {
+	wantAsset := fmt.Sprintf("pharos-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
+	ghClient := newUpdateHTTPClient(20*time.Second, true)
+
+	// When a mirror prefix is specified, pull directly from releases/latest/download
+	// via the mirror without needing api.github.com access.
+	if mirror != "" {
+		relBase := fmt.Sprintf("https://github.com/%s/releases/latest/download", defaultGitHubRepo)
+		remoteAgentVer := strings.TrimPrefix(strings.TrimSpace(fetchTextOverHTTPS(ctx, ghClient, mirror+relBase+"/agent-version.txt", 128)), "v")
+		if remoteAgentVer != "" && !force && !isNewerVersion(remoteAgentVer, version.AgentVersion) {
+			return "", remoteAgentVer, ""
 		}
+		csText := fetchTextOverHTTPS(ctx, ghClient, mirror+relBase+"/checksums.txt", 128<<10)
+		sha := parseChecksumForAsset(strings.NewReader(csText), wantAsset)
+		if !isValidSHA256Hex(sha) {
+			return "", remoteAgentVer, ""
+		}
+		return mirror + relBase + "/" + wantAsset, remoteAgentVer, sha
 	}
 
-	// 2. Fallback to GitHub Releases over HTTPS with mandatory checksums.txt verification.
-	ghClient := newUpdateHTTPClient(15*time.Second, true)
+	// Direct GitHub Releases over HTTPS with mandatory checksums.txt verification.
 	ghURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", defaultGitHubRepo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ghURL, nil)
 	if err != nil {
@@ -276,7 +390,6 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 		return "", "", ""
 	}
 
-	wantAsset := fmt.Sprintf("pharos-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
 	var assetURL, checksumsURL, agentVerURL string
 	for _, a := range rel.Assets {
 		if a.Name == wantAsset && isTrustedGitHubDownloadURL(a.BrowserDownloadURL) {
@@ -296,18 +409,41 @@ func (r *Runner) resolveUpdateSource(ctx context.Context) (downloadURL, targetVe
 			remoteAgentVer = v
 		}
 	}
-	if !isNewerVersion(remoteAgentVer, version.AgentVersion) {
-		return "", "", ""
+	if !force && !isNewerVersion(remoteAgentVer, version.AgentVersion) {
+		return "", remoteAgentVer, ""
 	}
 
 	if assetURL == "" || checksumsURL == "" {
-		return "", "", ""
+		return "", remoteAgentVer, ""
 	}
 	sha := fetchGitHubAssetSHA256(ctx, ghClient, checksumsURL, wantAsset)
 	if !isValidSHA256Hex(sha) {
-		return "", "", ""
+		return "", remoteAgentVer, ""
 	}
 	return assetURL, remoteAgentVer, sha
+}
+
+func (r *Runner) resolveUpdateSource(ctx context.Context, source, mirror string, allowHTTP, force bool) (downloadURL, targetVersion, expectedSHA, resolvedFrom string) {
+	if source == "auto" || source == "controller" {
+		dl, ver, sha := r.resolveControllerSource(ctx, allowHTTP, force)
+		if dl != "" {
+			return dl, ver, sha, "controller"
+		}
+		if source == "controller" {
+			return "", ver, "", "controller"
+		}
+	}
+	if source == "auto" || source == "github" {
+		dl, ver, sha := resolveGitHubSource(ctx, mirror, force)
+		if dl != "" {
+			if mirror != "" {
+				return dl, ver, sha, "github(" + mirror + ")"
+			}
+			return dl, ver, sha, "github"
+		}
+		return "", ver, "", "github"
+	}
+	return "", "", "", source
 }
 
 func copyExecutableFile(src, dst string) error {
@@ -355,7 +491,41 @@ func verifyBinaryHealth(ctx context.Context, binPath string) (string, error) {
 	return "", nil
 }
 
-func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, logger *slog.Logger) error {
+type cliProgressWriter struct {
+	out        io.Writer
+	total      int64
+	downloaded int64
+	lastPrint  time.Time
+}
+
+func (p *cliProgressWriter) Write(b []byte) (int, error) {
+	n := len(b)
+	p.downloaded += int64(n)
+	if p.out != nil && (p.lastPrint.IsZero() || time.Since(p.lastPrint) >= 120*time.Millisecond) {
+		p.lastPrint = time.Now()
+		p.render()
+	}
+	return n, nil
+}
+
+func (p *cliProgressWriter) render() {
+	if p.out == nil {
+		return
+	}
+	if p.total > 0 {
+		pct := int(p.downloaded * 100 / p.total)
+		if pct > 100 {
+			pct = 100
+		}
+		filled := pct / 5
+		bar := strings.Repeat("#", filled) + strings.Repeat("-", 20-filled)
+		fmt.Fprintf(p.out, "\r  [%s] %3d%%  %.2f / %.2f MB", bar, pct, float64(p.downloaded)/(1<<20), float64(p.total)/(1<<20))
+	} else {
+		fmt.Fprintf(p.out, "\r  Downloading... %.2f MB", float64(p.downloaded)/(1<<20))
+	}
+}
+
+func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, allowHTTP, force, reexec bool, progressOut io.Writer, logger *slog.Logger) error {
 	expectedSHA = strings.ToLower(strings.TrimSpace(expectedSHA))
 	if !isValidSHA256Hex(expectedSHA) {
 		return errors.New("refusing update without valid sha256 checksum")
@@ -364,8 +534,8 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	if err != nil {
 		return fmt.Errorf("invalid update url: %w", err)
 	}
-	if parsedURL.Scheme != "https" && !isLoopbackHost(parsedURL.Hostname()) {
-		return fmt.Errorf("refusing non-HTTPS update url: %s", parsedURL.Scheme)
+	if parsedURL.Scheme != "https" && !isLoopbackHost(parsedURL.Hostname()) && !allowHTTP {
+		return fmt.Errorf("refusing non-HTTPS update url: %s (pass --allow-http to override)", parsedURL.Scheme)
 	}
 
 	exePath, err := os.Executable()
@@ -376,7 +546,7 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 		exePath = resolved
 	}
 
-	dlCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	dlCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, downloadURL, nil)
@@ -385,7 +555,7 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	}
 	req.Header.Set("User-Agent", "pharos-agent/"+version.AgentVersion)
 
-	client := newUpdateHTTPClient(2*time.Minute, parsedURL.Scheme == "https")
+	client := newUpdateHTTPClient(3*time.Minute, parsedURL.Scheme == "https")
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download update: %w", err)
@@ -405,7 +575,18 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	}()
 
 	hasher := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(resp.Body, maxUpdateBinarySize+1))
+	var writers []io.Writer
+	writers = append(writers, tmpFile, hasher)
+	var pw *cliProgressWriter
+	if progressOut != nil {
+		pw = &cliProgressWriter{out: progressOut, total: resp.ContentLength}
+		writers = append(writers, pw)
+	}
+	n, err := io.Copy(io.MultiWriter(writers...), io.LimitReader(resp.Body, maxUpdateBinarySize+1))
+	if pw != nil {
+		pw.render()
+		fmt.Fprintln(progressOut)
+	}
 	if err != nil {
 		_ = tmpFile.Close()
 		return fmt.Errorf("write update: %w", err)
@@ -450,11 +631,16 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 	if err != nil {
 		return err
 	}
-	if detectedVer != "" && !isNewerVersion(detectedVer, version.AgentVersion) {
-		logger.Info("downloaded agent binary is not newer than current, skipping replace",
-			"current", version.AgentVersion,
-			"downloaded", detectedVer,
-		)
+	if !force && detectedVer != "" && !isNewerVersion(detectedVer, version.AgentVersion) {
+		if logger != nil {
+			logger.Info("downloaded agent binary is not newer than current, skipping replace",
+				"current", version.AgentVersion,
+				"downloaded", detectedVer,
+			)
+		}
+		if progressOut != nil {
+			fmt.Fprintf(progressOut, "Already up to date (current v%s, remote v%s). Pass --force to reinstall.\n", version.AgentVersion, detectedVer)
+		}
 		return nil
 	}
 
@@ -467,15 +653,112 @@ func applyBinaryUpdate(ctx context.Context, downloadURL, expectedSHA string, log
 		return fmt.Errorf("replace binary: %w", err)
 	}
 
-	logger.Info("agent binary updated, restarting in place", "path", exePath)
+	if !reexec {
+		if progressOut != nil {
+			if detectedVer != "" {
+				fmt.Fprintf(progressOut, "Updated pharos-agent: v%s -> v%s (%s)\n", version.AgentVersion, detectedVer, exePath)
+			} else {
+				fmt.Fprintf(progressOut, "Updated pharos-agent binary (%s)\n", exePath)
+			}
+		}
+		return nil
+	}
+
+	if logger != nil {
+		logger.Info("agent binary updated, restarting in place", "path", exePath)
+	}
 	if err := reexecSelf(exePath); err != nil {
 		// Roll back to previous working binary if exec fails.
 		if rbErr := os.Rename(backupPath, exePath); rbErr != nil {
-			logger.Error("agent update rollback failed", "exec_err", err, "rollback_err", rbErr)
-		} else {
+			if logger != nil {
+				logger.Error("agent update rollback failed", "exec_err", err, "rollback_err", rbErr)
+			}
+		} else if logger != nil {
 			logger.Warn("agent reexec failed, rolled back binary", "err", err)
 		}
 		return fmt.Errorf("reexec updated binary: %w", err)
+	}
+	return nil
+}
+
+// ManualUpdateOptions configures a CLI-initiated agent update (`pharos-agent update`).
+type ManualUpdateOptions struct {
+	Config    config.AgentConfig
+	Source    string // auto | controller | github (overrides Config.Agent.UpdateSource)
+	Mirror    string // optional https:// GitHub mirror prefix
+	Force     bool
+	AllowHTTP bool
+	NoRestart bool
+	Out       io.Writer
+}
+
+// RunManualUpdate checks, downloads, verifies, replaces the pharos-agent binary,
+// and optionally restarts the pharos-agent systemd service.
+func RunManualUpdate(ctx context.Context, opts ManualUpdateOptions) error {
+	if runtime.GOOS != "linux" {
+		return fmt.Errorf("self-update is currently supported on Linux only (detected %s)", runtime.GOOS)
+	}
+	out := opts.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	rawSource := opts.Source
+	if strings.TrimSpace(rawSource) == "" {
+		rawSource = opts.Config.Agent.UpdateSource
+	}
+	source, err := NormalizeUpdateSource(rawSource)
+	if err != nil {
+		return err
+	}
+	rawMirror := opts.Mirror
+	if strings.TrimSpace(rawMirror) == "" {
+		rawMirror = opts.Config.Agent.UpdateMirror
+	}
+	mirror, err := NormalizeUpdateMirror(rawMirror)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(out, "Current pharos-agent version: v%s (%s/%s)\n", version.AgentVersion, runtime.GOOS, runtime.GOARCH)
+	if mirror != "" {
+		fmt.Fprintf(out, "Checking updates (source=%s, mirror=%s)...\n", source, mirror)
+	} else {
+		fmt.Fprintf(out, "Checking updates (source=%s)...\n", source)
+	}
+
+	runner := &Runner{cfg: opts.Config}
+	downloadURL, targetVer, expectedSHA, resolvedFrom := runner.resolveUpdateSource(ctx, source, mirror, opts.AllowHTTP, opts.Force)
+	if downloadURL == "" {
+		if targetVer != "" && !opts.Force && !isNewerVersion(targetVer, version.AgentVersion) {
+			fmt.Fprintf(out, "Already up to date (current v%s, remote v%s). Use --force to reinstall.\n", version.AgentVersion, targetVer)
+			return nil
+		}
+		if source == "controller" && !opts.Config.Server.TLS && !isLoopbackHost(opts.Config.Server.Host) && !opts.AllowHTTP {
+			return errors.New("controller uses plain HTTP; pass --allow-http to download from an HTTP controller, or use --source github")
+		}
+		return fmt.Errorf("failed to locate verifiable agent binary from source=%s", source)
+	}
+
+	if targetVer != "" {
+		fmt.Fprintf(out, "Downloading v%s from %s:\n  %s\n", targetVer, resolvedFrom, downloadURL)
+	} else {
+		fmt.Fprintf(out, "Downloading from %s:\n  %s\n", resolvedFrom, downloadURL)
+	}
+
+	if err := applyBinaryUpdate(ctx, downloadURL, expectedSHA, opts.AllowHTTP, opts.Force, false, out, nil); err != nil {
+		return err
+	}
+
+	if !opts.NoRestart {
+		if _, err := exec.LookPath("systemctl"); err == nil {
+			if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "pharos-agent").Run() == nil {
+				fmt.Fprintln(out, "Restarting pharos-agent.service...")
+				if rerr := exec.CommandContext(ctx, "systemctl", "restart", "pharos-agent").Run(); rerr != nil {
+					return fmt.Errorf("binary updated, but failed to restart pharos-agent.service: %w", rerr)
+				}
+				fmt.Fprintln(out, "pharos-agent.service restarted.")
+			}
+		}
 	}
 	return nil
 }

@@ -80,6 +80,9 @@ if [[ "${UNINSTALL}" == "true" ]]; then
     systemctl daemon-reload || true
   fi
   rm -rf "${INSTALL_DIR}"
+  if [[ -L "/usr/local/bin/pharos-agent" && "$(readlink -f /usr/local/bin/pharos-agent 2>/dev/null || true)" == "${INSTALL_DIR}/pharos-agent" ]]; then
+    rm -f "/usr/local/bin/pharos-agent"
+  fi
   echo "Pharos Agent uninstalled."
   exit 0
 fi
@@ -329,6 +332,8 @@ if [[ -f "${INSTALL_DIR}/pharos-agent" ]]; then
   cp -f "${INSTALL_DIR}/pharos-agent" "${INSTALL_DIR}/pharos-agent.bak"
 fi
 install -m 0755 "${TMP_BIN}" "${INSTALL_DIR}/pharos-agent"
+mkdir -p /usr/local/bin
+ln -sf "${INSTALL_DIR}/pharos-agent" /usr/local/bin/pharos-agent
 
 cat > "${INSTALL_DIR}/config.yml" <<EOF
 server:
@@ -340,6 +345,12 @@ agent:
   id: "${AGENT_ID}"
   token: "${AGENT_TOKEN}"
   auto_update: ${AUTO_UPDATE}
+  update_source: "${SOURCE}"
+EOF
+if [[ -n "${MIRROR}" && "${MIRROR}" != "auto" && "${MIRROR}" != "none" ]]; then
+  printf '  update_mirror: "%s"\n' "${MIRROR}" >> "${INSTALL_DIR}/config.yml"
+fi
+cat >> "${INSTALL_DIR}/config.yml" <<EOF
 
 report:
   interval_sec: ${INTERVAL}
@@ -379,6 +390,7 @@ echo ""
 echo "Pharos Agent installed and started!"
 echo "  Binary:      ${INSTALL_DIR}/pharos-agent"
 echo "  Config:      ${INSTALL_DIR}/config.yml"
-echo "  Auto-Update: ${AUTO_UPDATE}"
+echo "  Auto-Update: ${AUTO_UPDATE} (source: ${SOURCE})"
 echo "  Service:     ${SERVICE_NAME}.service"
+echo "  Manual Upd:  sudo pharos-agent update --source github|controller"
 echo "  Logs:        journalctl -u ${SERVICE_NAME} -f"

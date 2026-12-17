@@ -298,10 +298,19 @@ export function AdminView({
   )
   const [updatingAll, setUpdatingAll] = useState(false)
 
-  async function handleTriggerNodeUpdate(n: AdminNode) {
+  async function handleTriggerNodeUpdate(
+    n: AdminNode,
+    source?: 'auto' | 'controller' | 'github',
+  ) {
     try {
-      await api.adminTriggerNodeUpdate(n.id)
-      toast.success(tf('已向「{0}」下发更新指令，节点将自动校验并热重启', n.name))
+      await api.adminTriggerNodeUpdate(n.id, source)
+      toast.success(
+        source === 'github'
+          ? tf('已向「{0}」下发 GitHub 更新指令，节点将直接从 GitHub Releases 更新', n.name)
+          : source === 'controller'
+            ? tf('已向「{0}」下发主控更新指令，节点将从主控托管目录更新', n.name)
+            : tf('已向「{0}」下发更新指令，节点将自动校验并热重启', n.name),
+      )
       scheduleUpdateBurstRefresh()
     } catch (err) {
       toast.danger(err instanceof Error ? err.message : t('下发更新失败'))
@@ -1043,6 +1052,20 @@ export function AdminView({
                                 {t('立即更新 Agent')}
                               </MenuItem>
                               <MenuItem
+                                icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
+                                disabled={!n.online}
+                                onSelect={() => void handleTriggerNodeUpdate(n, 'github')}
+                              >
+                                {t('从 GitHub 更新 Agent')}
+                              </MenuItem>
+                              <MenuItem
+                                icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
+                                disabled={!n.online}
+                                onSelect={() => void handleTriggerNodeUpdate(n, 'controller')}
+                              >
+                                {t('从主控更新 Agent')}
+                              </MenuItem>
+                              <MenuItem
                                 icon={<RotateCcw className="w-3.5 h-3.5" />}
                                 onSelect={() => requestResetCycleUsage(n)}
                               >
@@ -1281,6 +1304,20 @@ export function AdminView({
                                     onSelect={() => void handleTriggerNodeUpdate(n)}
                                   >
                                     {t('立即更新 Agent')}
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
+                                    disabled={!n.online}
+                                    onSelect={() => void handleTriggerNodeUpdate(n, 'github')}
+                                  >
+                                    {t('从 GitHub 更新 Agent')}
+                                  </MenuItem>
+                                  <MenuItem
+                                    icon={<ArrowUpCircle className="w-3.5 h-3.5" />}
+                                    disabled={!n.online}
+                                    onSelect={() => void handleTriggerNodeUpdate(n, 'controller')}
+                                  >
+                                    {t('从主控更新 Agent')}
                                   </MenuItem>
                                   <MenuItem
                                     icon={<RotateCcw className="w-3.5 h-3.5" />}

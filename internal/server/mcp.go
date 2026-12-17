@@ -1961,20 +1961,26 @@ func (s *Server) mcpTriggerNodeUpdate(ctx context.Context, rawArgs json.RawMessa
 	var args struct {
 		NodeID string `json:"node_id"`
 		Force  bool   `json:"force"`
+		Source string `json:"source"`
 	}
 	if len(rawArgs) > 0 {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, fmt.Errorf("invalid arguments: %w", err)
 		}
 	}
+	source, err := parseOptionalUpdateSource(args.Source)
+	if err != nil {
+		return nil, err
+	}
 	target := strings.TrimSpace(args.NodeID)
 	if target == "" || strings.EqualFold(target, "all") {
-		sent, skipped := s.hub.TriggerUpdateAll(!args.Force, version.AgentVersion)
+		sent, skipped := s.hub.TriggerUpdateAll(!args.Force, version.AgentVersion, source)
 		return map[string]any{
 			"ok":             true,
 			"sent_count":     len(sent),
 			"node_ids":       sent,
 			"skipped_count":  skipped,
+			"source":         source,
 			"target_version": version.AgentVersion,
 		}, nil
 	}
@@ -1982,12 +1988,13 @@ func (s *Server) mcpTriggerNodeUpdate(ctx context.Context, rawArgs json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	if !s.hub.TriggerNodeUpdate(id) {
+	if !s.hub.TriggerNodeUpdate(id, source) {
 		return nil, errors.New("node is offline")
 	}
 	return map[string]any{
 		"ok":             true,
 		"node_id":        id,
+		"source":         source,
 		"target_version": version.AgentVersion,
 	}, nil
 }

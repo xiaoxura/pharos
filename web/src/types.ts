@@ -421,3 +421,28 @@ export interface AgentSyncResult {
   failed: AgentSyncFailure[]
   hosted_agents: HostedAgentInfo[]
 }
+
+export interface AgentSyncProgressEvent {
+  type:
+    | 'start'
+    | 'checksums'
+    | 'file_start'
+    | 'file_progress'
+    | 'file_verifying'
+    | 'file_done'
+    | 'done'
+    | 'error'
+  stage?: string
+  name?: string
+  index?: number
+  total?: number
+  downloaded?: number
+  total_bytes?: number
+  percent?: number
+  ok?: boolean
+  error?: string
+  targets?: string[]
+  synced?: string[]
+  failed?: AgentSyncFailure[]
+  hosted_agents?: HostedAgentInfo[]
+}

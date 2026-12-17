@@ -8,6 +8,8 @@ agent:
   id: ""
   token: ""
   auto_update: false
+  update_source: auto # auto | controller | github
+  # update_mirror: https://gh-proxy.org/
 
 report:
   interval_sec: 2

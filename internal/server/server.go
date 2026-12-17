@@ -874,8 +874,28 @@ func (s *Server) handleAdminUpdateNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, node)
 }
 
+func parseOptionalUpdateSource(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case "auto", "controller", "github":
+		return strings.ToLower(strings.TrimSpace(raw)), nil
+	default:
+		return "", fmt.Errorf("无效的更新源 %q（仅支持 auto、controller 或 github）", raw)
+	}
+}
+
 func (s *Server) handleAdminTriggerNodeUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	var req struct {
+		Source string `json:"source"`
+	}
+	_ = decodeJSON(r, &req)
+	source, err := parseOptionalUpdateSource(req.Source)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := s.store.GetNode(r.Context(), id, false); errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "node not found")
 		return
@@ -883,28 +903,36 @@ func (s *Server) handleAdminTriggerNodeUpdate(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
-	if !s.hub.TriggerNodeUpdate(id) {
+	if !s.hub.TriggerNodeUpdate(id, source) {
 		writeError(w, http.StatusConflict, "节点当前离线，无法下发更新指令")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"node_id":        id,
+		"source":         source,
 		"target_version": version.AgentVersion,
 	})
 }
 
 func (s *Server) handleAdminTriggerUpdateAll(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Force bool `json:"force"`
+		Force  bool   `json:"force"`
+		Source string `json:"source"`
 	}
 	_ = decodeJSON(r, &req)
-	sent, skipped := s.hub.TriggerUpdateAll(!req.Force, version.AgentVersion)
+	source, err := parseOptionalUpdateSource(req.Source)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	sent, skipped := s.hub.TriggerUpdateAll(!req.Force, version.AgentVersion, source)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"sent_count":     len(sent),
 		"node_ids":       sent,
 		"skipped_count":  skipped,
+		"source":         source,
 		"target_version": version.AgentVersion,
 	})
 }

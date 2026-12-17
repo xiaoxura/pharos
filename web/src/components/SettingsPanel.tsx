@@ -25,6 +25,7 @@ import {
   Code,
   Group,
   Input,
+  Progress,
   Row,
   Segmented,
   Select,
@@ -59,19 +60,45 @@ interface Props {
   onError: (msg: string) => void
 }
 
+const MIRROR_DIRECT_VALUE = '__direct__'
+const MIRROR_CUSTOM_VALUE = '__custom__'
+
 const GITHUB_MIRROR_PRESETS: { label: string; value: string }[] = [
   { label: 'gh-proxy.org', value: 'https://gh-proxy.org/' },
   { label: 'gh-proxy.com', value: 'https://gh-proxy.com/' },
   { label: 'hk.gh-proxy.org', value: 'https://hk.gh-proxy.org/' },
   { label: 'cdn.gh-proxy.org', value: 'https://cdn.gh-proxy.org/' },
+  { label: 'edgeone.gh-proxy.org', value: 'https://edgeone.gh-proxy.org/' },
+  { label: 'v6.gh-proxy.org', value: 'https://v6.gh-proxy.org/' },
   { label: 'tvv.tw', value: 'https://tvv.tw/' },
   { label: 'git.yylx.win', value: 'https://git.yylx.win/' },
+  { label: 'gh.dpik.top', value: 'https://gh.dpik.top/' },
   { label: 'wget.la', value: 'https://wget.la/' },
+  { label: 'ghfile.geekertao.top', value: 'https://ghfile.geekertao.top/' },
+  { label: 'gh.nxnow.top', value: 'https://gh.nxnow.top/' },
 ]
 
 function normalizeMirrorCompare(raw: string): string {
   const s = raw.trim()
   return s ? `${s.replace(/\/+$/, '')}/` : ''
+}
+
+function isPresetMirror(raw: string): boolean {
+  const norm = normalizeMirrorCompare(raw)
+  return GITHUB_MIRROR_PRESETS.some((p) => p.value === norm)
+}
+
+interface AgentSyncProgressState {
+  stage: 'checksums' | 'downloading' | 'verifying'
+  total: number
+  completed: number
+  currentName?: string
+  currentIndex: number
+  downloaded: number
+  totalBytes: number
+  filePercent: number
+  targets: string[]
+  doneMap: Record<string, { ok: boolean; error?: string }>
 }
 
 export function SettingsPanel({
@@ -125,6 +152,10 @@ export function SettingsPanel({
   const [checkResult, setCheckResult] = useState<SystemUpdateCheckResult | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updateMirror, setUpdateMirror] = useState(settings.github_mirror ?? '')
+  const [customMirrorMode, setCustomMirrorMode] = useState(() => {
+    const norm = normalizeMirrorCompare(settings.github_mirror ?? '')
+    return norm !== '' && !isPresetMirror(norm)
+  })
   const [savingMirror, setSavingMirror] = useState(false)
   const [syncAgentsOnUpdate, setSyncAgentsOnUpdate] = useState(true)
   const [updatingController, setUpdatingController] = useState(false)
@@ -137,6 +168,7 @@ export function SettingsPanel({
   const [selectedAgentTargets, setSelectedAgentTargets] = useState<string[]>([])
   const [syncingAgents, setSyncingAgents] = useState(false)
   const [syncingTargetName, setSyncingTargetName] = useState<string | null>(null)
+  const [syncProgress, setSyncProgress] = useState<AgentSyncProgressState | null>(null)
   const [deletingTargetName, setDeletingTargetName] = useState<string | null>(null)
   const controllerFileRef = useRef<HTMLInputElement | null>(null)
   const agentFileRef = useRef<HTMLInputElement | null>(null)
@@ -157,7 +189,9 @@ export function SettingsPanel({
     setPublicView(settings.public_view)
     setOfflineThreshold(String(settings.offline_threshold_sec ?? 45))
     setRetentionDays(String(settings.retention_days))
-    setUpdateMirror(settings.github_mirror ?? '')
+    const nextMirror = settings.github_mirror ?? ''
+    setUpdateMirror(nextMirror)
+    setCustomMirrorMode(normalizeMirrorCompare(nextMirror) !== '' && !isPresetMirror(nextMirror))
   }, [settingsKey, settings])
 
   useEffect(() => {
@@ -252,8 +286,10 @@ export function SettingsPanel({
         github_mirror: updateMirror.trim(),
       })
       onSettingsUpdated(updated)
-      setUpdateMirror(updated.github_mirror ?? '')
-      toast.success(updated.github_mirror ? t('镜像前缀已保存') : t('已恢复 GitHub 直连'))
+      const saved = updated.github_mirror ?? ''
+      setUpdateMirror(saved)
+      setCustomMirrorMode(normalizeMirrorCompare(saved) !== '' && !isPresetMirror(saved))
+      toast.success(saved ? t('镜像前缀已保存') : t('已恢复 GitHub 直连'))
     } catch (err) {
       const msg = err instanceof Error ? err.message : t('保存镜像前缀失败')
       onError(msg)
@@ -491,13 +527,105 @@ export function SettingsPanel({
   }
 
   async function handleSyncAgents(targets?: string[], singleLabel?: string) {
+    const plannedTargets = targets && targets.length > 0 ? targets : allowedAgentTargets
     setSyncingAgents(true)
     setSyncingTargetName(singleLabel ?? null)
+    setSyncProgress({
+      stage: 'checksums',
+      total: plannedTargets.length,
+      completed: 0,
+      currentName: plannedTargets.length === 1 ? plannedTargets[0] : undefined,
+      currentIndex: plannedTargets.length === 1 ? 1 : 0,
+      downloaded: 0,
+      totalBytes: 0,
+      filePercent: 0,
+      targets: plannedTargets,
+      doneMap: {},
+    })
     try {
-      const res = await api.adminSyncAgents({
-        targets: targets && targets.length > 0 ? targets : undefined,
-        mirror: updateMirror.trim(),
-      })
+      const res = await api.adminSyncAgentsStream(
+        {
+          targets: targets && targets.length > 0 ? targets : undefined,
+          mirror: updateMirror.trim(),
+        },
+        (ev) => {
+          if (ev.hosted_agents) {
+            setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: ev.hosted_agents! } : prev))
+          }
+          setSyncProgress((prev) => {
+            const base: AgentSyncProgressState = prev ?? {
+              stage: 'checksums',
+              total: ev.total ?? plannedTargets.length,
+              completed: 0,
+              currentIndex: 0,
+              downloaded: 0,
+              totalBytes: 0,
+              filePercent: 0,
+              targets: ev.targets ?? plannedTargets,
+              doneMap: {},
+            }
+            switch (ev.type) {
+              case 'start':
+                return {
+                  ...base,
+                  total: ev.total ?? base.total,
+                  targets: ev.targets ?? base.targets,
+                }
+              case 'checksums':
+                return {
+                  ...base,
+                  stage: 'checksums',
+                }
+              case 'file_start':
+                return {
+                  ...base,
+                  stage: 'downloading',
+                  currentName: ev.name,
+                  currentIndex: ev.index ?? base.currentIndex + 1,
+                  total: ev.total ?? base.total,
+                  downloaded: 0,
+                  totalBytes: 0,
+                  filePercent: 0,
+                }
+              case 'file_progress':
+                return {
+                  ...base,
+                  stage: 'downloading',
+                  currentName: ev.name ?? base.currentName,
+                  currentIndex: ev.index ?? base.currentIndex,
+                  total: ev.total ?? base.total,
+                  downloaded: ev.downloaded ?? base.downloaded,
+                  totalBytes: ev.total_bytes ?? base.totalBytes,
+                  filePercent: ev.percent ?? base.filePercent,
+                }
+              case 'file_verifying':
+                return {
+                  ...base,
+                  stage: 'verifying',
+                  currentName: ev.name ?? base.currentName,
+                  currentIndex: ev.index ?? base.currentIndex,
+                  filePercent: 100,
+                }
+              case 'file_done': {
+                const nextDone = { ...base.doneMap }
+                if (ev.name) {
+                  nextDone[ev.name] = { ok: Boolean(ev.ok), error: ev.error }
+                }
+                return {
+                  ...base,
+                  completed: Object.keys(nextDone).length,
+                  filePercent: 0,
+                  downloaded: 0,
+                  totalBytes: 0,
+                  doneMap: nextDone,
+                }
+              }
+              default:
+                return base
+            }
+          })
+        },
+      )
       setUpdateInfo((prev) => (prev ? { ...prev, hosted_agents: res.hosted_agents } : prev))
       if (res.failed && res.failed.length > 0) {
         toast.warning(
@@ -516,6 +644,7 @@ export function SettingsPanel({
     } finally {
       setSyncingAgents(false)
       setSyncingTargetName(null)
+      setSyncProgress(null)
     }
   }
 
@@ -939,14 +1068,41 @@ export function SettingsPanel({
           >
             <div className="space-y-2 w-full sm:min-w-[360px]">
               <div className="flex items-center gap-2 w-full">
-                <Input
-                  size="sm"
-                  value={updateMirror}
-                  onChange={setUpdateMirror}
-                  placeholder={t('可选镜像前缀，如 https://gh-proxy.org/')}
-                  clearable
-                  className="flex-1 min-w-0"
-                />
+                <div className="flex-1 min-w-0">
+                  <Select
+                    size="sm"
+                    value={
+                      customMirrorMode
+                        ? MIRROR_CUSTOM_VALUE
+                        : normalizeMirrorCompare(updateMirror) === ''
+                          ? MIRROR_DIRECT_VALUE
+                          : isPresetMirror(updateMirror)
+                            ? normalizeMirrorCompare(updateMirror)
+                            : MIRROR_CUSTOM_VALUE
+                    }
+                    onChange={(v) => {
+                      const val = String(v)
+                      if (val === MIRROR_DIRECT_VALUE) {
+                        setCustomMirrorMode(false)
+                        setUpdateMirror('')
+                      } else if (val === MIRROR_CUSTOM_VALUE) {
+                        setCustomMirrorMode(true)
+                      } else {
+                        setCustomMirrorMode(false)
+                        setUpdateMirror(val)
+                      }
+                    }}
+                    aria-label={t('GitHub 镜像前缀')}
+                    options={[
+                      { value: MIRROR_DIRECT_VALUE, label: t('直连 GitHub（不使用镜像）') },
+                      ...GITHUB_MIRROR_PRESETS.map((p) => ({
+                        value: p.value,
+                        label: p.label,
+                      })),
+                      { value: MIRROR_CUSTOM_VALUE, label: t('自定义镜像前缀...') },
+                    ]}
+                  />
+                </div>
                 <Button
                   type="button"
                   variant={mirrorDirty ? 'primary' : 'outline'}
@@ -958,37 +1114,15 @@ export function SettingsPanel({
                   {t('保存')}
                 </Button>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="ph-text-3">{t('常用镜像：')}</span>
-                <button
-                  type="button"
-                  onClick={() => setUpdateMirror('')}
-                  className={`px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
-                    normalizeMirrorCompare(updateMirror) === ''
-                      ? 'border-[var(--ok-accent)] text-[var(--ok-accent-deep)] bg-[var(--ok-fill)]'
-                      : 'ph-border ph-text-2 hover:ph-text'
-                  }`}
-                >
-                  {t('直连')}
-                </button>
-                {GITHUB_MIRROR_PRESETS.map((preset) => {
-                  const active = normalizeMirrorCompare(updateMirror) === preset.value
-                  return (
-                    <button
-                      key={preset.value}
-                      type="button"
-                      onClick={() => setUpdateMirror(preset.value)}
-                      className={`px-2 py-0.5 rounded-full border transition-colors cursor-pointer ${
-                        active
-                          ? 'border-[var(--ok-accent)] text-[var(--ok-accent-deep)] bg-[var(--ok-fill)]'
-                          : 'ph-border ph-text-2 hover:ph-text'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  )
-                })}
-              </div>
+              {customMirrorMode && (
+                <Input
+                  size="sm"
+                  value={updateMirror}
+                  onChange={setUpdateMirror}
+                  placeholder={t('输入自定义 https:// 镜像前缀，如 https://gh-proxy.org/')}
+                  clearable
+                />
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2 text-xs ph-text-2">
                   <Switch
@@ -1105,12 +1239,67 @@ export function SettingsPanel({
           <Row
             label={t('在线拉取子节点文件')}
             description={
-              targetAgentVer
-                ? tf(
-                    '从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（目标版本 v{0}，自动复用上方镜像前缀）',
-                    targetAgentVer,
+              <div className="space-y-2">
+                <div>
+                  {targetAgentVer
+                    ? tf(
+                        '从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（目标版本 v{0}，自动复用上方镜像前缀）',
+                        targetAgentVer,
+                      )
+                    : t('从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（自动复用上方镜像前缀）')}
+                </div>
+                {syncProgress && syncProgress.total > 1 && (() => {
+                  const overallPct =
+                    syncProgress.stage === 'checksums'
+                      ? 2
+                      : Math.min(
+                          99,
+                          Math.round(
+                            ((syncProgress.completed + syncProgress.filePercent / 100) /
+                              Math.max(1, syncProgress.total)) *
+                              100,
+                          ),
+                        )
+                  return (
+                    <div className="space-y-1 pt-0.5 max-w-md">
+                      <div className="flex items-center justify-between gap-2 text-[11px] ph-text-2 tabular">
+                        <span className="truncate">
+                          {syncProgress.stage === 'checksums'
+                            ? t('正在获取校验清单 checksums.txt...')
+                            : syncProgress.stage === 'verifying'
+                              ? tf(
+                                  '正在校验 ({0}/{1}) {2}...',
+                                  syncProgress.currentIndex,
+                                  syncProgress.total,
+                                  syncProgress.currentName ?? '',
+                                )
+                              : tf(
+                                  '正在拉取 ({0}/{1}) {2}',
+                                  syncProgress.currentIndex,
+                                  syncProgress.total,
+                                  syncProgress.currentName ?? '',
+                                )}
+                          {syncProgress.stage === 'downloading' && syncProgress.downloaded > 0 && (
+                            <span className="ph-text-3 ml-1.5">
+                              {syncProgress.totalBytes > 0
+                                ? `${formatBytes(syncProgress.downloaded)} / ${formatBytes(syncProgress.totalBytes)}`
+                                : formatBytes(syncProgress.downloaded)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 font-medium">{overallPct}%</span>
+                      </div>
+                      <Progress
+                        size="sm"
+                        value={overallPct}
+                        tone="accent"
+                        noDoneState
+                        label={t('拉取进度')}
+                      />
+                    </div>
                   )
-                : t('从 GitHub Releases 校验 SHA-256 拉取到 pharos-data/agents/（自动复用上方镜像前缀）')
+                })()}
+              </div>
             }
             controlWidth={420}
             stack="auto"
@@ -1163,7 +1352,17 @@ export function SettingsPanel({
               ag && agVer && targetAgentVer && isSemverNewer(targetAgentVer, agVer),
             )
             const checked = selectedAgentTargets.includes(item.name)
-            const rowSyncing = syncingAgents && syncingTargetName === item.name
+            const isRowActiveSync = Boolean(
+              syncProgress && syncProgress.currentName === item.name && !syncProgress.doneMap[item.name],
+            )
+            const isRowQueuedSync = Boolean(
+              syncProgress &&
+                syncProgress.targets.includes(item.name) &&
+                syncProgress.currentName !== item.name &&
+                !syncProgress.doneMap[item.name],
+            )
+            const rowSyncing =
+              syncingAgents && (syncingTargetName === item.name || isRowActiveSync)
             const rowDeleting = deletingTargetName === item.name
 
             return (
@@ -1210,7 +1409,41 @@ export function SettingsPanel({
                   </div>
                 }
                 description={
-                  ag ? (
+                  isRowActiveSync && syncProgress ? (
+                    <div className="pl-6.5 space-y-1 max-w-md pt-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px] ph-text-2 tabular">
+                        <span>
+                          {syncProgress.stage === 'verifying'
+                            ? t('校验 SHA-256 与平台签名中...')
+                            : syncProgress.totalBytes > 0
+                              ? `${formatBytes(syncProgress.downloaded)} / ${formatBytes(syncProgress.totalBytes)}`
+                              : syncProgress.downloaded > 0
+                                ? formatBytes(syncProgress.downloaded)
+                                : t('正在获取校验清单 checksums.txt...')}
+                        </span>
+                        <span className="font-medium">
+                          {syncProgress.stage === 'verifying' || syncProgress.totalBytes > 0
+                            ? `${syncProgress.filePercent}%`
+                            : ''}
+                        </span>
+                      </div>
+                      <Progress
+                        size="sm"
+                        value={
+                          syncProgress.stage === 'verifying'
+                            ? 100
+                            : syncProgress.totalBytes > 0
+                              ? syncProgress.filePercent
+                              : 15
+                        }
+                        tone="accent"
+                        noDoneState
+                        label={item.name}
+                      />
+                    </div>
+                  ) : isRowQueuedSync ? (
+                    <span className="pl-6.5 block ph-text-3">{t('等待拉取...')}</span>
+                  ) : ag ? (
                     <span className="tabular pl-6.5 block">
                       {formatBytes(ag.size_bytes)} · SHA-256: {ag.sha256.slice(0, 12)}… ·{' '}
                       {new Date(ag.updated_at * 1000).toLocaleString()}

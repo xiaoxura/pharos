@@ -207,7 +207,7 @@ func (r *Runner) runSession(ctx context.Context) error {
 				case "probes":
 					prober.SetTargets(srvMsg.Probes)
 				case "update":
-					go r.triggerUpdate(ctx, true)
+					go r.triggerUpdate(ctx, true, srvMsg.Source)
 				}
 			}
 		}
