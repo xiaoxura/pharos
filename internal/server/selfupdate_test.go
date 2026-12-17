@@ -222,3 +222,28 @@ func TestAdminUpdateInfoAndAgentUpload(t *testing.T) {
 		t.Fatalf("expected /api/agent/latest to match uploaded agent, got %+v", latest)
 	}
 }
+
+func TestParseVersionFromLDFlagsAndTargetPlatform(t *testing.T) {
+	cases := []struct {
+		ldflags string
+		want    string
+	}{
+		{"-s -w -X github.com/xiaoxura/pharos/internal/version.Version=0.1.2 -X github.com/xiaoxura/pharos/internal/version.Commit=56e1c05", "0.1.2"},
+		{"-X 'github.com/xiaoxura/pharos/internal/version.Version=v0.2.0'", "0.2.0"},
+		{"-s -w", ""},
+	}
+	for _, tc := range cases {
+		if got := parseVersionFromLDFlags(tc.ldflags); got != tc.want {
+			t.Errorf("parseVersionFromLDFlags(%q) = %q, want %q", tc.ldflags, got, tc.want)
+		}
+	}
+
+	osName, archName := parseAgentTargetPlatform("pharos-agent-windows-amd64.exe")
+	if osName != "windows" || archName != "amd64" {
+		t.Fatalf("unexpected platform parsed: %s/%s", osName, archName)
+	}
+	osName, archName = parseAgentTargetPlatform("pharos-agent-linux-arm64")
+	if osName != "linux" || archName != "arm64" {
+		t.Fatalf("unexpected platform parsed: %s/%s", osName, archName)
+	}
+}

@@ -53,6 +53,8 @@ type Server struct {
 	startedAt      time.Time
 	authLimit      *authRateLimiter
 	selfRestart    func()
+	agentMetaMu    sync.Mutex
+	agentMetaCache map[string]cachedAgentMeta
 	mux            *http.ServeMux
 }
 
@@ -1357,7 +1359,7 @@ func (s *Server) handleAgentLatest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sum, err := fileSHA256(p)
+	sum, agentVer, err := s.inspectHostedAgent(p, name)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"version":   version.Version,
@@ -1365,9 +1367,12 @@ func (s *Server) handleAgentLatest(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if agentVer == "" {
+		agentVer = version.Version
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":       version.Version,
+		"version":       agentVer,
 		"download_path": "/downloads/" + name,
 		"sha256":        sum,
 		"available":     true,

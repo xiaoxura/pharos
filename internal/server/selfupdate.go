@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -34,9 +35,17 @@ var selfUpdateInProgress atomic.Bool
 
 type hostedAgentInfo struct {
 	Name      string `json:"name"`
+	Version   string `json:"version,omitempty"`
 	SizeBytes int64  `json:"size_bytes"`
 	SHA256    string `json:"sha256"`
 	UpdatedAt int64  `json:"updated_at"`
+}
+
+type cachedAgentMeta struct {
+	size    int64
+	modNano int64
+	sha256  string
+	version string
 }
 
 func (s *Server) SetSelfRestartHandler(fn func()) {
@@ -79,6 +88,129 @@ func canSelfUpdateExecutable() (string, bool, string) {
 	return exePath, true, ""
 }
 
+func parseAgentTargetPlatform(assetName string) (goos, goarch string) {
+	trimmed := strings.TrimPrefix(assetName, "pharos-agent-")
+	trimmed = strings.TrimSuffix(trimmed, ".exe")
+	parts := strings.Split(trimmed, "-")
+	if len(parts) == 2 {
+		return parts[0], parts[1]
+	}
+	return "", ""
+}
+
+func parseVersionFromLDFlags(ldflags string) string {
+	// Handles forms like:
+	//   -s -w -X github.com/xiaoxura/pharos/internal/version.Version=0.1.2 -X ...
+	//   -X 'github.com/xiaoxura/pharos/internal/version.Version=0.1.2'
+	const key = "internal/version.Version="
+	idx := strings.Index(ldflags, key)
+	if idx < 0 {
+		return ""
+	}
+	rest := ldflags[idx+len(key):]
+	end := strings.IndexAny(rest, " \t'\"\r\n")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	return strings.TrimPrefix(strings.TrimSpace(rest), "v")
+}
+
+func inspectGoAgentBuildInfo(path, assetName string) (detectedVer string, isGoBin bool, err error) {
+	bi, rerr := buildinfo.ReadFile(path)
+	if rerr != nil {
+		return "", false, nil
+	}
+	if bi.Path != "" && !strings.HasSuffix(bi.Path, "/cmd/pharos-agent") {
+		return "", true, fmt.Errorf("上传的文件不是 pharos-agent 二进制（检测到 %s）", bi.Path)
+	}
+	wantOS, wantArch := parseAgentTargetPlatform(assetName)
+	var gotOS, gotArch, ldflags string
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "GOOS":
+			gotOS = s.Value
+		case "GOARCH":
+			gotArch = s.Value
+		case "-ldflags":
+			ldflags = s.Value
+		}
+	}
+	if wantOS != "" && gotOS != "" && gotOS != wantOS {
+		return "", true, fmt.Errorf("二进制平台不匹配：期望 %s，实际为 %s", wantOS, gotOS)
+	}
+	if wantArch != "" && gotArch != "" && gotArch != wantArch {
+		return "", true, fmt.Errorf("二进制架构不匹配：期望 %s，实际为 %s", wantArch, gotArch)
+	}
+	return parseVersionFromLDFlags(ldflags), true, nil
+}
+
+func detectAgentVersionExec(path string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(line, "pharos-agent ") {
+		return ""
+	}
+	fields := strings.Fields(line)
+	if len(fields) >= 2 {
+		return strings.TrimPrefix(fields[1], "v")
+	}
+	return ""
+}
+
+func detectHostedAgentVersion(path, assetName string) string {
+	ver, isGoBin, err := inspectGoAgentBuildInfo(path, assetName)
+	if err != nil {
+		return ""
+	}
+	if ver != "" {
+		return ver
+	}
+	wantOS, wantArch := parseAgentTargetPlatform(assetName)
+	if isGoBin && wantOS == runtime.GOOS && wantArch == runtime.GOARCH {
+		return detectAgentVersionExec(path)
+	}
+	return ""
+}
+
+func (s *Server) inspectHostedAgent(path, assetName string) (sum string, agentVer string, err error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
+	}
+	s.agentMetaMu.Lock()
+	if s.agentMetaCache != nil {
+		if c, ok := s.agentMetaCache[path]; ok && c.size == info.Size() && c.modNano == info.ModTime().UnixNano() {
+			s.agentMetaMu.Unlock()
+			return c.sha256, c.version, nil
+		}
+	}
+	s.agentMetaMu.Unlock()
+
+	sum, err = fileSHA256(path)
+	if err != nil {
+		return "", "", err
+	}
+	agentVer = detectHostedAgentVersion(path, assetName)
+
+	s.agentMetaMu.Lock()
+	if s.agentMetaCache == nil {
+		s.agentMetaCache = make(map[string]cachedAgentMeta)
+	}
+	s.agentMetaCache[path] = cachedAgentMeta{
+		size:    info.Size(),
+		modNano: info.ModTime().UnixNano(),
+		sha256:  sum,
+		version: agentVer,
+	}
+	s.agentMetaMu.Unlock()
+	return sum, agentVer, nil
+}
+
 func (s *Server) listHostedAgents() []hostedAgentInfo {
 	order := []string{
 		"pharos-agent-linux-amd64",
@@ -97,9 +229,10 @@ func (s *Server) listHostedAgents() []hostedAgentInfo {
 		if err != nil || info.IsDir() {
 			continue
 		}
-		sum, _ := fileSHA256(p)
+		sum, ver, _ := s.inspectHostedAgent(p, name)
 		out = append(out, hostedAgentInfo{
 			Name:      name,
+			Version:   ver,
 			SizeBytes: info.Size(),
 			SHA256:    sum,
 			UpdatedAt: info.ModTime().Unix(),
@@ -678,9 +811,20 @@ func (s *Server) handleAdminUploadAgentBinary(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	detectedVer, isGoBin, err := inspectGoAgentBuildInfo(tmpPath, targetName)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, "设置文件权限失败")
 		return
+	}
+	if detectedVer == "" && isGoBin {
+		wantOS, wantArch := parseAgentTargetPlatform(targetName)
+		if wantOS == runtime.GOOS && wantArch == runtime.GOARCH {
+			detectedVer = detectAgentVersionExec(tmpPath)
+		}
 	}
 	dest := filepath.Join(s.agentsDir, targetName)
 	if err := os.Rename(tmpPath, dest); err != nil {
@@ -692,6 +836,7 @@ func (s *Server) handleAdminUploadAgentBinary(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"name":          targetName,
+		"version":       detectedVer,
 		"size_bytes":    n,
 		"sha256":        hex.EncodeToString(h.Sum(nil)),
 		"hosted_agents": s.listHostedAgents(),
