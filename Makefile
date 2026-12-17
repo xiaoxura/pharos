@@ -1,4 +1,4 @@
-VERSION ?= 0.1.6
+VERSION ?= 0.1.7
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/xiaoxura/pharos/internal/version.Version=$(VERSION) -X github.com/xiaoxura/pharos/internal/version.Commit=$(COMMIT)
 
