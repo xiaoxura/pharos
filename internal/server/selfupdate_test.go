@@ -254,6 +254,35 @@ func TestParseVersionFromLDFlagsAndTargetPlatform(t *testing.T) {
 	}
 }
 
+func TestShouldSkipHostedAgentSync(t *testing.T) {
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+
+	// Matching SHA always skips
+	if !shouldSkipHostedAgentSync(shaA, shaA, "", "") {
+		t.Fatalf("expected matching SHA to skip")
+	}
+	// Different SHA (rebuilt in newer controller release), but same AgentVersion -> skip!
+	if !shouldSkipHostedAgentSync(shaA, shaB, "0.1.9", "0.1.9") {
+		t.Fatalf("expected unchanged AgentVersion 0.1.9 to skip even when SHA differs")
+	}
+	if !shouldSkipHostedAgentSync(shaA, shaB, "v0.1.9", "0.1.9") {
+		t.Fatalf("expected v0.1.9 vs 0.1.9 to skip")
+	}
+	// Local hosted agent already newer than target -> skip
+	if !shouldSkipHostedAgentSync(shaA, shaB, "0.1.10", "0.1.9") {
+		t.Fatalf("expected newer local AgentVersion to skip")
+	}
+	// Remote AgentVersion advanced -> must NOT skip
+	if shouldSkipHostedAgentSync(shaA, shaB, "0.1.9", "0.1.10") {
+		t.Fatalf("expected newer target AgentVersion 0.1.10 to require sync")
+	}
+	// Unknown local version with different SHA -> must NOT skip
+	if shouldSkipHostedAgentSync(shaA, shaB, "", "0.1.9") {
+		t.Fatalf("expected unknown local version with differing SHA to sync")
+	}
+}
+
 func TestSyncAgentTargetsAndDelete(t *testing.T) {
 	// Validate version tag helper
 	if got, err := validateReleaseVersionTag(""); err != nil || got != "latest" {

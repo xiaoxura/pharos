@@ -5,7 +5,6 @@ import {
   Cpu,
   Download,
   EyeOff,
-  RefreshCw,
   Server,
   Star,
   Upload,
@@ -13,20 +12,13 @@ import {
 import { useI18n } from '../i18n'
 import type { NodeOverview, ProbeBarSlot, ProbeCardLine } from '../types'
 import {
-  billingCycleLabel,
-  currencySymbol,
   daysUntil,
-  expiryDaysLeft,
   formatBytes,
-  formatFullDate,
   formatPercent,
   formatSpeed,
-  formatUptime,
-  splitTags,
   trafficModeLabel,
 } from '../utils/format'
 import { normalizeRegionCode, regionName } from '../utils/regions'
-import { BandwidthBadge } from './BandwidthBadge'
 import { DistroIcon } from './DistroIcon'
 import { FlagSvg } from './RegionBadge'
 
@@ -121,7 +113,6 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
   const hasMetric = Boolean(n.online || m)
 
   const regionCode = normalizeRegionCode(n.region || hi?.geo_country_code)
-  const uptimeDays = Math.floor((m?.uptime ?? 0) / 86400)
   const memTotal = m?.mem_total || hi?.mem_total || 0
   const diskTotal = m?.disk_total || hi?.disk_total || 0
 
@@ -131,9 +122,6 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
   const txBytes = hasCycleCounters ? n.traffic.used_out : (m?.net_out_total ?? 0)
   const rxBytes = hasCycleCounters ? n.traffic.used_in : (m?.net_in_total ?? 0)
 
-  const tagList = splitTags(n.tags)
-  const expDays = expiryDaysLeft(n.billing?.expires_at)
-  const hasPrice = (n.billing?.price ?? 0) > 0
   const hasProbes = Boolean(n.probes && n.probes.lines && n.probes.lines.length > 0)
   const probeBadgeText = n.probes?.mode === 'three_net' ? t('三网') : t('拨测')
   const lossTitle = lang === 'en' ? t('丢包率') : '丢包'
@@ -157,12 +145,13 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
   return (
     <article
       onClick={() => onSelect(n.id)}
-      className="text-left ph-card-interactive p-4 space-y-3.5 cursor-pointer flex flex-col"
+      className="text-left ph-card-interactive p-4 space-y-3.5 cursor-pointer flex flex-col h-full"
     >
       {/* 1. Header: Glowing status dot + name | Star + Distro + Flag */}
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <span
+            title={n.online ? t('在线') : t('离线')}
             aria-hidden="true"
             className={`inline-flex items-center justify-center w-4 h-4 rounded-full shrink-0 ${
               n.online ? 'bg-emerald-500/20' : 'bg-zinc-500/15'
@@ -223,58 +212,7 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
         </div>
       </div>
 
-      {/* 2. Sub-header pills: Online days + optional bandwidth / tags / billing */}
-      <div className="flex flex-wrap items-center gap-1.5 -mt-1">
-        <span
-          title={
-            n.online && m?.uptime ? `${t('运行时间')}: ${formatUptime(m.uptime)}` : undefined
-          }
-          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] tabular leading-relaxed ph-pill ${
-            n.online ? 'ph-text' : 'text-[var(--ok-danger-text)]'
-          }`}
-        >
-          {n.online ? tf('在线 {0} 天', uptimeDays) : t('离线')}
-        </span>
-
-        <BandwidthBadge inMbps={n.bandwidth_in_mbps} outMbps={n.bandwidth_out_mbps} />
-
-        {tagList.map((tag) => (
-          <span
-            key={tag}
-            className="px-2 py-0.5 rounded-full ph-pill text-[10px] ph-text-2 leading-relaxed"
-          >
-            {tag}
-          </span>
-        ))}
-
-        {hasPrice && n.billing && (
-          <span className="px-2 py-0.5 rounded-full ph-pill text-[10px] ph-text-2 tabular leading-relaxed">
-            {currencySymbol(n.billing.currency)}
-            {n.billing.price}
-            {n.billing.cycle ? `/${t(billingCycleLabel(n.billing.cycle))}` : ''}
-          </span>
-        )}
-
-        {expDays !== null && (
-          <span
-            title={`${formatFullDate(n.billing?.expires_at)}${n.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full ph-pill text-[10px] tabular leading-relaxed"
-            style={{
-              color:
-                expDays <= 0
-                  ? 'var(--ok-danger-text)'
-                  : expDays <= 7
-                    ? 'var(--ok-warning-text)'
-                    : 'var(--ok-text-2)',
-            }}
-          >
-            {n.billing?.auto_renew && <RefreshCw className="w-2.5 h-2.5" />}
-            <span>{expDays <= 0 ? t('已到期') : tf('剩余 {0} 天', expDays)}</span>
-          </span>
-        )}
-      </div>
-
-      {/* 3. 2x2 Resource Grid: CPU / Memory / Disk / Traffic */}
+      {/* 2. 2x2 Resource Grid: CPU / Memory / Disk / Traffic */}
       <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         {/* CPU */}
         <div className="space-y-1.5 min-w-0">
@@ -346,22 +284,16 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
               <span className="font-semibold text-sm leading-none ph-text shrink-0">∞</span>
             )}
           </div>
-          {hasQuota ? (
-            <>
-              <MetricBar value={n.traffic.used_percent} active />
-              <div className="text-[11px] ph-text-2 tabular truncate">
-                {formatBytes(n.traffic.used_total)} / {formatBytes(limitBytes)}
-              </div>
-            </>
-          ) : (
-            <div className="text-[11px] ph-text-2 tabular truncate pt-0.5">
-              {formatBytes(n.traffic?.used_total)} / ∞
-            </div>
-          )}
+          <MetricBar value={hasQuota ? n.traffic.used_percent : 0} active={hasQuota} />
+          <div className="text-[11px] ph-text-2 tabular truncate">
+            {hasQuota
+              ? `${formatBytes(n.traffic.used_total)} / ${formatBytes(limitBytes)}`
+              : `${formatBytes(n.traffic?.used_total)} / ∞`}
+          </div>
         </div>
       </div>
 
-      {/* 4. Middle 3 Mini Stat Sub-cards: Live Speed | Cumulative Traffic | System Load */}
+      {/* 3. Middle 3 Mini Stat Sub-cards: Live Speed | Cumulative Traffic | System Load */}
       <div className="grid grid-cols-3 gap-2 text-[11px] tabular">
         <div className="ph-subcard px-2.5 py-2 space-y-1 min-w-0">
           <div className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium min-w-0">
@@ -393,7 +325,7 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
         </div>
       </div>
 
-      {/* 5. Bottom 2 Probe Sub-cards: Latency & Packet Loss 18-slot strips */}
+      {/* 4. Bottom 2 Probe Sub-cards: Latency & Packet Loss 18-slot strips */}
       {hasProbes && n.probes && (
         <div className="grid grid-cols-2 gap-2">
           {/* Latency panel */}

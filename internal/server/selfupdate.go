@@ -139,6 +139,49 @@ func parseVersionFromLDFlags(ldflags string) string {
 	return ""
 }
 
+// extractEmbeddedAgentVersion reads internal/version.AgentVersion directly from a compiled
+// controller binary's Go buildinfo -ldflags (ignoring internal/version.Version, which on a
+// controller binary is the controller version rather than the agent version).
+func extractEmbeddedAgentVersion(binPath string) string {
+	bi, err := buildinfo.ReadFile(binPath)
+	if err != nil {
+		return ""
+	}
+	const key = "internal/version.AgentVersion="
+	for _, s := range bi.Settings {
+		if s.Key != "-ldflags" {
+			continue
+		}
+		idx := strings.Index(s.Value, key)
+		if idx < 0 {
+			continue
+		}
+		rest := s.Value[idx+len(key):]
+		if end := strings.IndexAny(rest, " \t'\"\r\n"); end >= 0 {
+			rest = rest[:end]
+		}
+		if v := strings.TrimPrefix(strings.TrimSpace(rest), "v"); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// shouldSkipHostedAgentSync reports whether an existing hosted agent binary can be skipped
+// because either its SHA-256 already matches checksums.txt OR its detected AgentVersion is
+// already at (or newer than) the release's target AgentVersion.
+func shouldSkipHostedAgentSync(curSHA, wantSHA, curVer, targetAgentVer string) bool {
+	if curSHA != "" && wantSHA != "" && strings.EqualFold(curSHA, wantSHA) {
+		return true
+	}
+	cleanCur := strings.TrimPrefix(strings.TrimSpace(curVer), "v")
+	cleanTarget := strings.TrimPrefix(strings.TrimSpace(targetAgentVer), "v")
+	if cleanCur != "" && cleanTarget != "" && !compareSemver(cleanTarget, cleanCur) {
+		return true
+	}
+	return false
+}
+
 func inspectGoAgentBuildInfo(path, assetName string) (detectedVer string, isGoBin bool, err error) {
 	bi, rerr := buildinfo.ReadFile(path)
 	if rerr != nil {
@@ -400,8 +443,16 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 }
 
 func fetchRemoteAgentVersion(ctx context.Context, rawURL string) string {
-	client := &http.Client{Timeout: 8 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	return fetchRemoteAgentVersionWithClient(ctx, &http.Client{Timeout: 8 * time.Second}, rawURL)
+}
+
+func fetchRemoteAgentVersionWithClient(ctx context.Context, client *http.Client, rawURL string) string {
+	if client == nil {
+		client = &http.Client{Timeout: 8 * time.Second}
+	}
+	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return ""
 	}
@@ -774,83 +825,91 @@ func (s *Server) handleAdminUpdateFromGitHub(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Optionally sync hosted agent binaries (Linux defaults + any already-hosted platforms) before restarting
+	// Optionally sync already-hosted agent binaries before restarting, skipping altogether
+	// when the release's AgentVersion has not advanced past the hosted binaries' version.
 	syncedAgents := make([]string, 0, len(allAgentTargets))
 	if req.SyncAgents && s.agentsDir != "" {
-		_ = os.MkdirAll(s.agentsDir, 0o755)
-		targetSet := map[string]bool{
-			"pharos-agent-linux-amd64": true,
-			"pharos-agent-linux-arm64": true,
-		}
-		for _, h := range s.listHostedAgents() {
-			if isAllowedAgentTarget(h.Name) {
-				targetSet[h.Name] = true
-			}
-		}
-		pendingAgents := make([]string, 0, len(targetSet))
-		for _, agName := range allAgentTargets {
-			if !targetSet[agName] {
-				continue
-			}
-			agSHA := checksums[agName]
-			if agSHA == "" {
-				continue
-			}
-			dest := filepath.Join(s.agentsDir, agName)
-			if curSHA, _, err := s.inspectHostedAgent(dest, agName); err == nil && strings.EqualFold(curSHA, agSHA) {
-				continue
-			}
-			pendingAgents = append(pendingAgents, agName)
-		}
-		for idx, agName := range pendingAgents {
-			agSHA := checksums[agName]
-			dest := filepath.Join(s.agentsDir, agName)
-			emit(controllerUpdateEvent{
-				Type:    "progress",
-				Stage:   "syncing_agent",
-				Name:    agName,
-				Index:   idx + 1,
-				Total:   len(pendingAgents),
-				Percent: 0,
-			})
-			agTmp, _, err := downloadVerifiedToTempWithProgress(
-				r.Context(),
-				client,
-				applyMirror(mirrorPrefix, relBase+"/"+agName),
-				agSHA,
-				s.agentsDir,
-				".agent-sync-*",
-				maxAgentUploadSize,
-				func(downloaded, total int64) {
-					pct := 0
-					if total > 0 {
-						pct = int(min(100, downloaded*100/total))
-					}
-					emit(controllerUpdateEvent{
-						Type:       "progress",
-						Stage:      "syncing_agent",
-						Name:       agName,
-						Index:      idx + 1,
-						Total:      len(pendingAgents),
-						Downloaded: downloaded,
-						TotalBytes: total,
-						Percent:    pct,
-					})
-				},
-			)
-			if err != nil {
-				continue
-			}
-			if err := os.Chmod(agTmp, 0o755); err == nil {
-				if err := os.Rename(agTmp, dest); err == nil {
-					s.agentMetaMu.Lock()
-					delete(s.agentMetaCache, dest)
-					s.agentMetaMu.Unlock()
-					syncedAgents = append(syncedAgents, agName)
-					continue
+		hosted := s.listHostedAgents()
+		if len(hosted) > 0 {
+			hostedMap := make(map[string]hostedAgentInfo, len(hosted))
+			for _, h := range hosted {
+				if isAllowedAgentTarget(h.Name) {
+					hostedMap[h.Name] = h
 				}
 			}
-			_ = os.Remove(agTmp)
+			releaseAgentVer := extractEmbeddedAgentVersion(tmpPath)
+			if releaseAgentVer == "" {
+				releaseAgentVer = fetchRemoteAgentVersionWithClient(
+					r.Context(),
+					client,
+					applyMirror(mirrorPrefix, relBase+"/agent-version.txt"),
+				)
+			}
+			pendingAgents := make([]string, 0, len(hostedMap))
+			for _, agName := range allAgentTargets {
+				cur, ok := hostedMap[agName]
+				if !ok {
+					continue
+				}
+				agSHA := checksums[agName]
+				if agSHA == "" {
+					continue
+				}
+				if shouldSkipHostedAgentSync(cur.SHA256, agSHA, cur.Version, releaseAgentVer) {
+					continue
+				}
+				pendingAgents = append(pendingAgents, agName)
+			}
+			for idx, agName := range pendingAgents {
+				agSHA := checksums[agName]
+				dest := filepath.Join(s.agentsDir, agName)
+				emit(controllerUpdateEvent{
+					Type:    "progress",
+					Stage:   "syncing_agent",
+					Name:    agName,
+					Index:   idx + 1,
+					Total:   len(pendingAgents),
+					Percent: 0,
+				})
+				agTmp, _, err := downloadVerifiedToTempWithProgress(
+					r.Context(),
+					client,
+					applyMirror(mirrorPrefix, relBase+"/"+agName),
+					agSHA,
+					s.agentsDir,
+					".agent-sync-*",
+					maxAgentUploadSize,
+					func(downloaded, total int64) {
+						pct := 0
+						if total > 0 {
+							pct = int(min(100, downloaded*100/total))
+						}
+						emit(controllerUpdateEvent{
+							Type:       "progress",
+							Stage:      "syncing_agent",
+							Name:       agName,
+							Index:      idx + 1,
+							Total:      len(pendingAgents),
+							Downloaded: downloaded,
+							TotalBytes: total,
+							Percent:    pct,
+						})
+					},
+				)
+				if err != nil {
+					continue
+				}
+				if err := os.Chmod(agTmp, 0o755); err == nil {
+					if err := os.Rename(agTmp, dest); err == nil {
+						s.agentMetaMu.Lock()
+						delete(s.agentMetaCache, dest)
+						s.agentMetaMu.Unlock()
+						syncedAgents = append(syncedAgents, agName)
+						continue
+					}
+				}
+				_ = os.Remove(agTmp)
+			}
 		}
 	}
 
@@ -1176,6 +1235,11 @@ func (s *Server) syncAgentTargetsFromBaseWithProgress(ctx context.Context, clien
 	}
 	emit(agentSyncEvent{Type: "checksums", Stage: "ready", Total: totalTargets})
 
+	remoteAgentVer := ""
+	if skipUnchanged {
+		remoteAgentVer = fetchRemoteAgentVersionWithClient(ctx, client, applyMirror(mirrorPrefix, relBase+"/agent-version.txt"))
+	}
+
 	synced = make([]string, 0, len(targets))
 	skipped = make([]string, 0)
 	failed = make([]agentSyncFailure, 0)
@@ -1192,7 +1256,7 @@ func (s *Server) syncAgentTargetsFromBaseWithProgress(ctx context.Context, clien
 		}
 		dest := filepath.Join(s.agentsDir, name)
 		if skipUnchanged {
-			if curSHA, _, ierr := s.inspectHostedAgent(dest, name); ierr == nil && strings.EqualFold(curSHA, wantSHA) {
+			if curSHA, curVer, ierr := s.inspectHostedAgent(dest, name); ierr == nil && shouldSkipHostedAgentSync(curSHA, wantSHA, curVer, remoteAgentVer) {
 				skipped = append(skipped, name)
 				emit(agentSyncEvent{
 					Type:    "file_done",
