@@ -1,175 +1,167 @@
 <p align="center">
-  <img src="web/public/logo.png" alt="Pharos Logo" width="88" height="88" style="border-radius: 20px;" />
+  <img src="web/public/logo.png" alt="Pharos Logo" width="84" height="84" style="border-radius: 20px;" />
 </p>
 
 <h1 align="center">Pharos</h1>
 
 <p align="center">
+  <strong>轻量级、零 CGO 服务器探针与 VPS 集群监控平台</strong><br />
+  单二进制 Go 主控 · 被控端纯出站连接 · 三网延迟/丢包热力条 · 流量账单管理 · 原生内置 MCP Server
+</p>
+
+<p align="center">
+  <a href="https://github.com/xiaoxura/pharos/releases/latest"><img src="https://img.shields.io/github/v/release/xiaoxura/pharos?style=flat-square&color=18181b" alt="最新版本" /></a>
+  <a href="https://github.com/xiaoxura/pharos/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/xiaoxura/pharos/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 状态" /></a>
+  <img src="https://img.shields.io/badge/Go-零_CGO-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Zero CGO" />
+  <img src="https://img.shields.io/badge/SQLite-内嵌_WAL-0F80CC?style=flat-square&logo=sqlite&logoColor=white" alt="Embedded SQLite WAL" />
+  <img src="https://img.shields.io/badge/MCP-2025--06--18-7C3AED?style=flat-square" alt="MCP Ready" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p align="center">
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
-轻量级 Go 服务器探针与 VPS 监控面板：单仓库零 CGO 双二进制（`pharos` 主控 + 轻量 `pharos-agent`）、实时硬件与网络监控、节点分组管理、月流量配额统计、网络延迟/丢包探针、VPS 账单管理、内置 MCP Server（AI Agent 运维）以及内嵌极简 Web 控制台（`go:embed`）。
+---
+
+## 项目概览
+
+**Pharos** 是一款专为个人与中小基础设施集群打造的自托管服务器探针与 VPS 运维监控面板。单仓库编译为两个**零 CGO、零外部数据库依赖**的纯静态 Go 二进制文件，**被监控服务器无需开放任何入站防火墙端口**：
+
+- **`pharos`（主控端）** — 单文件内嵌前端 Web 控制台（`go:embed`）、纯 Go SQLite（`WAL` 模式）、阈值告警引擎、Prometheus `/metrics` 指标端点、Streamable HTTP MCP 服务及自托管安装源，同时集成 `server`、`agent`、`mcp`、`update` 子命令。
+- **`pharos-agent`（节点探针）** — 极轻量独立二进制（支持 `linux` / `darwin` / `windows` 的 `amd64` 与 `arm64`），不含前端资源与 SQLite，通过单条出站 WebSocket 长连接完成实时指标上报与分布式网络拨测，极低内存与 CPU 占用。
 
 ```mermaid
 flowchart LR
-    Web["Web 控制台"] -->|HTTP / WS| Server["pharos 主控 (SQLite WAL)"]
-    AI["AI Agent (MCP Client)"] -->|Streamable HTTP / pharos mcp| Server
-    Agent["pharos-agent (Linux 节点)"] -->|WS 指标上报 + 探针下发| Server
+    subgraph Clients["访问与集成层"]
+        UI["Web / PWA 控制台"]
+        Prom["Prometheus 采集"]
+        MCP["AI Agent (Claude / Cursor)"]
+    end
+
+    subgraph Controller["pharos 主控端 (单二进制)"]
+        API["HTTP / SSE / WS Hub"]
+        DB[("SQLite WAL + 自动备份")]
+        Alert["告警与维护窗口引擎"]
+        Dist["自托管 Agent 分发仓"]
+    end
+
+    subgraph Fleet["被监控节点 (零入站端口)"]
+        A1["pharos-agent · Linux"]
+        A2["pharos-agent · macOS / Win"]
+    end
+
+    UI <-->|"REST + 2s SSE"| API
+    Prom -->|"GET /metrics"| API
+    MCP <-->|"POST /mcp 或 stdio"| API
+    API <--> DB
+    API --> Alert
+    Alert -->|"Webhook / 飞书 / 钉钉 / 企微 / TG"| Ops["告警通知渠道"]
+    A1 <-->|"纯出站 WS (/api/agent/ws)"| API
+    A2 <-->|"纯出站 WS (/api/agent/ws)"| API
+    A1 -.->|"按源热更新 (/downloads/*)"| Dist
 ```
 
-## 核心特性
+---
 
-- **单仓库双二进制（零 CGO）**
-  - `pharos`：主控端单二进制，内嵌前端静态资源、纯 Go SQLite（`modernc.org/sqlite`）与安装脚本托管，同时包含 `server`、`agent`、`mcp`、`update` 子命令。
-  - `pharos-agent`：独立轻量被监控端二进制，不含 SQLite 与前端资源，适合低配 VPS。
-- **极简界面与交互**
-  - 支持亮色 / 暖暗色主题、卡片 / 表格双视图切换、全站统一数据分页与 `Ctrl+K` / `⌘K` 全局命令面板。
-  - 内置 80+ 国家/地区离线矢量国旗，支持按公网 IP 直连识别节点归属地（自动绕过代理环境变量）。
-  - 完整前端 URL 路由（`/`、`/nodes/:id`、`/admin/*`），刷新页面或直接分享链接均可保持当前视图。
-- **节点分组管理**
-  - 支持独立的节点分组管理（新建、重命名自动同步成员节点、自定义排序权重、成员勾选与安全删除）、控制台多选批量移组，以及首页与控制台按分组筛选。
-- **实时监控与历史趋势**
-  - 采集 CPU、内存 / Swap、磁盘容量、磁盘整盘 I/O 读写速率、主机硬件温度（Linux `hwmon`）、系统负载、实时上下行速率、TCP/UDP 连接数与进程数。
-  - 支持 `1h` / `6h` / `24h` / `7d` / `30d` 与自定义时间段历史曲线查看，数据保留天数可在后台配置。
-- **VPS 月流量配额与周期校准**
-  - 支持每节点独立设置月流量上限（GB/TB）、4 种计费口径（双向合计 / 仅出站 / 仅入站 / 单向最大值）、自定义每月重置日（1–31 日）、重启安全的增量累加，以及手动校准或清零当前周期流量。
-- **网络延迟与丢包探针**
-  - 支持在后台配置 TCPing（`host:port`）、HTTP(S)（支持期望状态码与关键词校验）、ICMP Ping、DNS 解析（`域名@DNS服务器`）与 TLS 证书有效期探测，内置一键导入国内外常用预设，通过 WebSocket 实时下发至全部或指定节点执行。
-- **账单与到期管理**
-  - 记录节点续费周期、价格、多币种（CNY/USD/EUR/HKD/JPY）与到期日期；公网 IP、账单、备注等隐私字段对未登录访客自动脱敏。
-- **内置 MCP Server（AI Agent 运维）**
-  - 原生提供 Streamable HTTP 端点（`POST /mcp`）与零依赖本地 stdio 桥接命令（`pharos mcp`），支持 `read`（只读巡检）与 `admin`（完整管理）分级 Token。
-- **一键 `systemd` 安装与多源无缝更新**
-  - 主控与 Agent 版本号独立维护，仅更新主控或前端时不触发节点误报；主控内置 `/install-agent.sh` 与 `/downloads/pharos-agent-linux-{arch}`，支持后台一键拉取（带实时字节进度条、按 SHA-256 自动跳过已是最新项）或上传托管各平台二进制。
-  - 安装脚本内置多条可用 GitHub 镜像自动回退；Agent 支持按节点配置更新源（`auto` / `controller` / `github`），海外节点直连 GitHub、国内节点走主控，且支持每 6 小时自动更新、后台按源推送与服务器命令行 `pharos update` / `pharos-agent update` 手动更新（升级前校验 SHA-256 与 ELF 头并原子热替换）。
-- **告警与通知**
-  - 告警控制台按「告警中 / 告警历史 / 规则与通知」三栏 Tab 清晰分区，支持全局阈值告警：节点离线、CPU / 内存 / 磁盘 / 温度超限（支持连续触发防抖避免毛刺误报）、周期流量超限、账单临期/到期、近 10 分钟拨测丢包率超限、TLS 证书临期；恢复时自动标记并推送恢复通知。
-  - 通知渠道极简：Webhook 支持自动适配通用 JSON / 飞书 / 钉钉 / 企业微信 / Bark / Discord 格式，另支持 Telegram Bot（Token + Chat ID），留空则只记录告警；后台支持未保存直接发送测试通知。
-  - 告警历史保留触发与恢复记录，支持分页查看、删除单条或清空已恢复记录；维护窗口期间自动暂停全部告警评估与通知。
-- **事件公告与维护窗口**
-  - 后台「事件公告」支持事件 / 公告 / 维护窗口的启停、级别与时间范围；监控首页顶部同步展示最新公告。
-- **细粒度运维巡检**
-  - Agent 每 10 秒附带细粒度巡检快照（仅管理员可见，公开访客自动脱敏）：每核 CPU、多磁盘挂载点、多网卡实时速率、Top 进程、监听端口、Docker 容器状态（读取本机 `/var/run/docker.sock`）、systemd 失败服务、Linux md RAID 状态与可选 SMART 健康（检测到 `smartctl` 时）。
-- **多节点对比与 Prometheus 指标**
-  - 监控首页支持多节点同指标对比；`/metrics` 暴露 Prometheus 指标（`public_view` 开启时无需额外认证，否则需管理员会话或 MCP Token）。
-- **备份恢复与数据导出**
-  - 自动每 24 小时将 SQLite 在线快照备份到 `pharos-data/backups/`（保留最近 7 份），支持立即创建、下载当前 `.db` 快照，以及上传 `.db` 备份原子恢复（自动保留 `.pre-restore` 副本并让 Agent 重新连接）。
-  - 支持脱敏 JSON 配置导出、节点/流量/账单 CSV 导出、按节点与时间范围导出指标历史 CSV。
-- **PWA、移动端与多语言**
-  - 提供 Web App Manifest 与 Service Worker，可添加到桌面/主屏幕；移动端自适应布局与可横向滚动导航。
-  - 界面支持中文 / English 即时切换（记住语言偏好）。
-- **跨平台 Agent 与 HTTPS**
-  - `make build-agents` 产出 `linux` / `darwin`（amd64、arm64）与 `windows/amd64` 轻量 Agent；主控可选配置证书直出 HTTPS 或内置 ACME（Let's Encrypt）自动证书。
-- **系统设置与维护工具**
-  - 支持配置对外访问地址（`public_url`，自动拼接 Agent 一键安装命令与 MCP 地址）、GitHub 加速镜像前缀、站点副标题、默认视图、离线判定阈值热更新、管理员账号密码修改、注销其他会话、数据库统计、手动清理压缩与脱敏 JSON 配置导出。
+## 核心能力
 
-## 构建
+### 高密度监控视图与交互体验
+- **等高高密度节点卡片**：采用 `2×2` 核心资源网格（CPU + 三段负载、内存、硬盘、周期流量配额或 `∞` 无限流量）、中部三联实时速率/累计流量/负载微卡片，以及底部 **18 格延迟与丢包热力状态条**（自动识别并合并联通 / 电信 / 移动「三网」拨测，或展示自定义拨测目标）。
+- **全离线矢量图标与国旗**：内置 Debian、Ubuntu、Alpine、Arch、Rocky、AlmaLinux、CentOS、Fedora、RHEL、openSUSE、macOS、Windows、FreeBSD 等系统发行版矢量图标与 **80+ 国家/地区离线矢量国旗**（支持绕过代理环境变量直连识别公网归属地）。
+- **现代化导航体验**：支持亮色 / 暖暗色主题、卡片 / 紧凑表格双视图、无需登录的本地 `localStorage` 星标置顶（`☆`）、多节点历史曲线同屏对比、`Ctrl+K` / `⌘K` 全局命令面板、中英双语即时切换与桌面/移动端 PWA 安装。
+- **独立节点分组管理**：支持分组新建、重命名自动同步成员、自定义排序权重、成员勾选、后台批量移组及首页分组实时筛选。
 
-需要 Go 与 Node.js（`pnpm`）：
+### 秒级遥测、分布式拨测与深度巡检
+- **2 秒级实时采集与趋势**：覆盖 CPU、内存 / Swap、磁盘容量与整盘 I/O 吞吐、Linux `hwmon` 硬件温度、系统负载、实时上下行速率、TCP/UDP 连接数与进程数；支持 `1h` / `6h` / `24h` / `7d` / `30d` 及自定义时间段 ECharts 曲线。
+- **5 类协议分布式拨测**：后台统一配置 **ICMP Ping**、**TCPing**（`host:port`）、**HTTP(S)**（支持期望状态码与响应体关键词校验）、**DNS 解析**（`域名@DNS服务器`）及 **TLS 证书剩余有效期**探测；内置国内三网与海外常用预设一键导入，通过 WebSocket 秒级下发至全部或指定节点。
+- **管理员专享主机深度巡检**：每 10 秒附带细粒度运维快照（对未登录访客自动剥离）：每核 CPU、挂载点明细、多网卡独立速率、Top 进程、监听端口、Docker 容器状态（`/var/run/docker.sock`）、异常 `systemd` 服务、Linux `md` 软阵列健康及 `smartctl` 磁盘 SMART 状态。
 
-```bash
-# 构建主控 bin/pharos（含前端构建）与本机轻量 bin/pharos-agent
-make build
+### VPS 流量计费与续费账单管理
+- **重启安全的周期流量统计**：支持每节点独立设置月流量配额（GB/TB）或不重置流量包、**4 种计费口径**（双向合计 / 仅出站 / 仅入站 / 单向最大值）、自定义每月重置日（`1–31` 日）或按月叠加流量、手动读数校准与一键周期清零。
+- **多币种账单与到期提醒**：支持记录续费周期、金额（`CNY` / `USD` / `EUR` / `HKD` / `JPY`）、自动续费标记与到期日；公开访问模式下所有账单、公网 IP 与备注自动脱敏。
 
-# 交叉编译 linux / darwin (amd64, arm64) 与 windows/amd64 的 Agent 二进制
-make build-agents
+### 多渠道告警、事件公告与无缝自更新
+- **防抖阈值告警与恢复通知**：告警中心按「告警中 / 告警历史 / 规则与通知」清晰分栏，覆盖节点离线、CPU / 内存 / 磁盘 / 温度超限（支持连续触发次数防抖）、周期流量超限、账单临期、近 10 分钟拨测丢包率及 TLS 证书临期，恢复时自动推送恢复通知。
+- **免拼装多平台通知与维护窗口**：原生适配 **飞书**、**钉钉**、**企业微信**、**Bark**、**Discord**、**通用 JSON Webhook** 与 **Telegram Bot**（支持保存前一键发送测试通知）；开启维护窗口期间自动静默告警。
+- **主控与节点版本号解耦更新**：主控（`pharos`）与节点（`pharos-agent`）独立维护版本号，仅更新主控或前端时既不会误报节点过期，也不会重复拉取未变更的托管 Agent 文件。支持内置 GitHub 镜像自动回退、主控自托管跨平台分发、网页上传热替换，以及命令行 `pharos update` / `pharos-agent update` 原地升级。
 
-# 交叉编译全套 linux amd64/arm64 发行包（pharos + pharos-agent）
-make release
+---
 
-# 运行单元测试
-make test
-```
+## 快速上手
 
-## 快速启动
-
-### 1. 一键安装主控端（Linux systemd）
+### 1. 一键部署主控端（Linux `systemd`）
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xiaoxura/pharos/main/scripts/install.sh | sudo bash
 ```
 
-运行脚本时会交互提示选择 **中文 / English** 以及是否顺带将 **全部 5 个平台的子节点二进制**（Linux / macOS / Windows）拉取到主控托管目录。常用参数：
+安装向导支持交互选择 **中文 / English** 及是否顺带预拉取跨平台子节点二进制。安装完成后打开 `http://<服务器IP>:28080`，输入终端打印的一次性 `setup_token` 即可创建管理员账号并完成初始化。
 
-- `--lang zh|en`：非交互指定脚本语言。
-- `--port 28080` / `--host 0.0.0.0` / `--dir /opt/pharos`：自定义监听端口、地址与安装目录（升级时自动保留已有 `config.yml` 与数据）。
-- `--with-agents` / `--no-agents`：显式指定是否同步拉取全部 5 个平台子节点二进制到 `pharos-data/agents/`。
-- `--mirror https://<代理前缀>|auto|none`：GitHub 下载加速镜像前缀（默认 `auto`：直连失败时自动回退内置的 `gh-proxy.org` 等多条公益镜像；传 `none` 强制仅直连）。
-- `--local /path/to/pharos-linux-amd64`：离线或手动上传主控二进制后一键安装/原地升级。
-- `--uninstall`（加 `--purge` 连同数据一并清理）：停止并卸载 `pharos` 服务。
+| 安装脚本参数 | 说明 |
+| --- | --- |
+| `--lang zh\|en` | 非交互指定安装脚本语言 |
+| `--host 0.0.0.0` / `--port 28080` | 自定义监听地址与端口（升级时自动保留已有配置） |
+| `--dir /opt/pharos` | 指定安装目录（`config.yml` 与 `pharos-data/` 均位于该目录） |
+| `--with-agents` / `--no-agents` | 显式开启或跳过拉取全部 5 个平台的子节点二进制到托管目录 |
+| `--mirror <https前缀>\|auto\|none` | GitHub 下载镜像策略（默认 `auto` 直连失败自动回退多条内置镜像） |
+| `--local /path/to/pharos-linux-amd64` | 使用本地已下载的主控二进制离线安装或原地升级 |
+| `--uninstall`（可加 `--purge`） | 停止并卸载服务与二进制（加 `--purge` 连同数据一并清理） |
 
-如需直接手动运行：
+不使用 `systemd` 时可直接手动运行：
 
 ```bash
-./bin/pharos server
-# 常用参数：
-# ./bin/pharos server --host 0.0.0.0 --port 28080 --config ./config.yml --data-dir ./pharos-data
+./bin/pharos server --host 0.0.0.0 --port 28080 --config ./config.yml --data-dir ./pharos-data
 ```
 
-打开 `http://<你的服务器>:28080`：
+### 2. 一键接入被监控节点
 
-1. 首次访问自动进入初始化引导，需填写一次性 `setup_token`（脚本安装完成后会自动打印，手动运行时见启动日志；也可用 `PHAROS_SETUP_TOKEN` 环境变量或配置项 `server.setup_token` 指定，设为 `disabled` 可关闭保护），创建管理员账号密码，并可选填写**对外访问地址**（如 `https://probe.example.com` 或 `http://1.2.3.4:28080`，后续可在后台「系统设置」随时修改）。
-2. 初始化完成后登录后台，在「节点管理」点击「添加节点」即可获取一键接入命令；如需在主控托管各平台子节点文件，可在「系统设置 -> 存储维护」中一键拉取全部或指定平台，也可手动上传。
-
-### 2. 被监控节点一键安装（Linux systemd）
-
-在目标 Linux（`amd64` / `arm64`）服务器上执行后台「接入」弹窗生成的命令：
+登录后台进入 **节点管理 → 添加节点**，复制生成的专属接入命令在目标 Linux（`amd64` / `arm64`）服务器上执行：
 
 ```bash
 curl -fsSL http://<主控地址>:28080/install-agent.sh | sudo bash -s -- \
   --host <主控地址> --port 28080 --id <节点ID> --token <节点Token>
 ```
 
-常用安装脚本参数：
+| 节点脚本参数 | 说明 |
+| --- | --- |
+| `--tls` | 主控启用 HTTPS 时开启（通过 `wss://` 加密连接） |
+| `--interval 2` | 遥测上报间隔秒数（范围 `1–300`） |
+| `--source auto\|controller\|github` | 下载与后续更新源（海外机器推荐 `github`，国内/内网机器推荐 `controller` 或 `auto`） |
+| `--mirror <https前缀>\|auto\|none` | GitHub 加速镜像回退前缀（自定义地址会持久化至 `agent.update_mirror`） |
+| `--auto-update` / `--no-auto-update` | 开启或关闭每 6 小时自动检查更新 |
+| `--uninstall` | 卸载 `pharos-agent` 服务与 `/opt/pharos-agent` 目录 |
 
-- `--tls`：主控启用 HTTPS 时开启（使用 `wss://` 连接）。
-- `--interval 2`：指标上报间隔（秒，范围 1–300）。
-- `--source auto|controller|github`：指定下载源并写入 `config.yml` 的 `agent.update_source`（海外节点推荐 `github`，国内节点推荐 `controller` 或 `auto`）。
-- `--mirror https://<代理前缀>|auto|none`：GitHub 回退下载加速镜像前缀（默认 `auto` 自动回退内置镜像；自定义地址也会写入 `agent.update_mirror`）。
-- `--auto-update` / `--no-auto-update`：显式开启或关闭 Agent 自动更新（省略时若在交互式终端中会提示选择，非交互环境默认关闭）。
-- `--uninstall`：停止并卸载 `pharos-agent` 服务与 `/opt/pharos-agent` 目录。
-
-> **自托管跨架构分发**：若希望国内节点直接从主控下载而不依赖 GitHub，可在后台「系统设置 → 存储维护」中一键拉取（支持配置镜像前缀并显示实时进度条）或手动上传各平台二进制到 `pharos-data/agents/`。
-
-### 3. 手动运行 Agent
-
-除 `systemd` 外，也可直接使用独立二进制或主控内置子命令运行：
+在 macOS、Windows 或无 `systemd` 环境下可直接手动运行：
 
 ```bash
-# 独立轻量二进制
 ./bin/pharos-agent --host 127.0.0.1 --port 28080 --id <节点ID> --token <节点Token>
-
-# 或使用主控二进制内置子命令
+# 或使用主控二进制内置子命令：
 ./bin/pharos agent --config /path/to/agent.yml
 ```
 
-### 4. 命令行手动更新（主控 / 节点）
+### 3. 在线与命令行升级
 
-通过一键安装脚本部署后会自动创建 `/usr/local/bin/pharos`（主控）与 `/usr/local/bin/pharos-agent`（节点）软链接，可直接在服务器上手动触发更新（带终端进度条、SHA-256 与 ELF 校验，替换后自动重启对应 `systemd` 服务）：
+除了在后台 **系统设置 → 存储维护** 中一键在线更新或上传二进制热更新外，也可直接在服务器终端执行手动升级（带终端实时进度条、SHA-256 与 ELF 头校验，仅保留单份固定名称回滚副本 `pharos.prev` / `pharos-agent.bak`，不堆积旧文件）：
 
 ```bash
-# 1) 更新主控端（默认 --mirror auto，直连失败自动回退内置 GitHub 镜像）
+# 升级主控端（默认 --mirror auto 自动回退可用镜像，替换后自动重启 pharos.service）
 sudo pharos update
-sudo pharos update --mirror https://gh-proxy.org/   # 指定镜像前缀
-sudo pharos update --mirror none                     # 强制仅直连 GitHub
-sudo pharos update --version v0.1.10 --force         # 指定版本 / 强制重装
-sudo pharos update --no-restart                      # 仅替换二进制，不重启服务
+sudo pharos update --mirror https://gh-proxy.org/
 
-# 2) 更新被监控节点（默认读取 config.yml 中的 agent.update_source）
+# 升级被监控节点（默认按 config.yml 中的 agent.update_source 路由）
 sudo pharos-agent update
-sudo pharos-agent update --source github             # 海外节点强制走 GitHub Releases
-sudo pharos-agent update --source controller         # 国内节点强制走主控（明文 HTTP 主控需加 --allow-http）
-sudo pharos-agent update --source github --mirror https://gh-proxy.org/  # 通过指定镜像更新
-sudo pharos-agent update --force --no-restart        # 强制重装同版本 / 不重启服务
+sudo pharos-agent update --source controller   # 国内节点走主控拉取（明文 HTTP 主控需加 --allow-http）
+sudo pharos-agent update --source github       # 海外节点直连 GitHub Releases
 ```
 
-> **关于旧版本文件占用**：每次更新仅保留固定名称的上一版回滚副本（主控为 `pharos.prev`、节点为 `pharos-agent.bak`），下一次更新会直接覆盖同名文件，临时下载文件也会自动清理，不会随更新次数不断累积占用磁盘。
+---
 
-## 配置与数据目录
+## 配置与目录结构
 
-Pharos 采用极简 YAML 配置（仅保留启动必需字段，不含数据库连接串；所有业务配置均在后台维护并持久化于 SQLite）：
+Pharos 遵循极简配置原则——**配置文件仅保留进程启动必需字段，不含业务参数与数据库连接串**；所有业务配置、拨测、告警规则均在 Web 后台维护并持久化于 SQLite。
 
-**主控最小配置**（参考 [configs/server.example.yml](configs/server.example.yml)）：
+**主控最小配置（[configs/server.example.yml](configs/server.example.yml)）：**
 
 ```yaml
 server:
@@ -180,7 +172,7 @@ log:
   level: info
 ```
 
-**Agent 最小配置**（参考 [configs/agent.example.yml](configs/agent.example.yml)）：
+**节点最小配置（[configs/agent.example.yml](configs/agent.example.yml)）：**
 
 ```yaml
 server:
@@ -193,39 +185,36 @@ agent:
   token: ""
   auto_update: false
   update_source: auto # auto | controller | github
-  # update_mirror: https://gh-proxy.org/
 
 report:
   interval_sec: 2
 ```
 
-主控启动时会自动在二进制同级目录（或 `--data-dir` 指定路径）创建分类目录：
+主控启动时会自动在可执行文件所在目录（或 `--data-dir` 指定路径）下初始化分类数据目录：
 
 ```text
 pharos-data/
-├── db/       # SQLite 数据库（pharos.db，WAL 模式，权限 0700）
+├── db/       # SQLite 数据库（pharos.db，WAL 模式，目录权限 0700）
 ├── logs/     # 运行日志（server.log，目录 0700 / 文件 0600）
 ├── agents/   # 主控自托管的跨架构 pharos-agent 二进制
-├── backups/  # 自动/手动 SQLite 备份（保留最近 7 份）
-├── certs/    # ACME 证书缓存
-├── exports/  # 导出文件目录
-└── tmp/      # 临时目录
+├── backups/  # 每 24 小时自动与手动 SQLite 在线快照（保留最近 7 份）
+├── certs/    # ACME（Let's Encrypt）自动证书缓存
+├── exports/  # CSV / 脱敏 JSON 导出目录
+└── tmp/      # 原子写入与校验临时目录
 ```
+
+---
 
 ## MCP 接入（AI Agent 运维）
 
-Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）的服务端，允许 Claude、Cursor、Windsurf 或其他 MCP 客户端直接查询节点状态、分析历史趋势或管理节点与探针。
+Pharos 原生内置符合 **MCP（Model Context Protocol）** 规范（`2025-06-18` / `2025-03-26` / `2024-11-05`）的服务端，支持 Claude Desktop、Cursor、Windsurf 等客户端直接巡检集群健康、分析负载趋势或管理节点与拨测任务。
 
-### 启用与签发 Token
+1. 登录后台进入 **MCP 接入**（`/admin/mcp`）并确认启用开关开启。
+2. 创建分级 API Token（`phm_...`，明文仅展示一次，数据库仅存 SHA-256 哈希）：
+   - **`read`（只读巡检）** — 适用于日常健康诊断、流量续费审计与历史趋势分析。
+   - **`admin`（完整运维）** — 可增删改节点、轮换密钥、下发拨测与维护公告（高危写操作强制要求 `confirm: true`）。
 
-1. 登录后台进入 **MCP 接入**（`/admin/mcp`），开启 MCP 开关。
-2. 创建 API Token（格式为 `phm_...`，仅在创建时展示明文，数据库仅存 SHA-256 哈希）：
-   - `read`：只读权限，适合日常巡检、容量分析与故障排查。
-   - `admin`：完整管理权限，可创建/修改/删除节点、轮换 Token、管理网络探针与站点设置（危险操作强制要求 `confirm: true`）。
-
-### 方式一：Streamable HTTP 直连（推荐）
-
-直接指向主控 `/mcp` 端点，使用 `Authorization: Bearer <TOKEN>`（或 `X-API-Key`）鉴权：
+**方式一 — Streamable HTTP 直连（推荐）：**
 
 ```json
 {
@@ -240,15 +229,13 @@ Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）�
 }
 ```
 
-### 方式二：本地 CLI stdio 桥接（零 Node.js 依赖）
-
-对于仅支持 stdio 的客户端，可直接使用 `pharos mcp` 子命令作为本地桥接（也支持环境变量 `PHAROS_URL` 与 `PHAROS_MCP_TOKEN`）：
+**方式二 — 本地 CLI `stdio` 桥接（零 Node.js 依赖）：**
 
 ```json
 {
   "mcpServers": {
     "pharos": {
-      "command": "/path/to/pharos",
+      "command": "/usr/local/bin/pharos",
       "args": [
         "mcp",
         "--url", "https://probe.example.com",
@@ -259,55 +246,102 @@ Pharos 内置符合 MCP 协议（`2025-06-18` / `2025-03-26` / `2024-11-05`）�
 }
 ```
 
-### 内置能力一览
-
-| 类别 | 权限 | 名称 | 说明 |
+| 类别 | 权限 | 名称 | 功能说明 |
 | --- | --- | --- | --- |
-| 只读工具 | `read` | `get_cluster_summary` | 集群总览、在线率、费用汇总与自动告警（离线/流量 ≥80%/临期/丢包） |
-| | `read` | `list_nodes` | 按分组、地区、在线状态或关键词列出节点实时状态与流量/账单 |
-| | `read` | `get_node_detail` | 查询单个节点完整规格、流量配额、账单与近 1 小时探针摘要 |
-| | `read` | `get_node_metrics` | 查询节点 `1h/6h/24h/7d/30d` 历史性能指标与均值/峰值统计 |
-| | `read` | `get_node_probes` | 查询节点各探测目标的延迟与丢包率历史统计 |
-| | `read` | `list_probes` | 列出全部已配置的 TCP / HTTP / ICMP / DNS / TLS 探测目标 |
-| | `read` | `list_alerts` / `list_incidents` / `get_settings` | 查询活跃与历史告警、事件维护公告及站点配置 |
-| 管理工具 | `admin` | `create_node` / `update_node` / `delete_node` | 创建、局部更新（含流量校准/清零）或删除节点 |
-| | `admin` | `get_node_deploy_command` / `rotate_node_token` / `trigger_node_update` | 获取部署命令、轮换 Agent 密钥或推送节点在线更新 |
-| | `admin` | `create_probe` / `update_probe` / `delete_probe` | 管理网络探测目标并即时广播给所有在线 Agent |
-| | `admin` | `create_incident` / `update_incident` / `delete_incident` | 创建或结束维护窗口、事件与首页公告 |
-| | `admin` | `update_settings` | 局部更新站点名称、副标题、对外地址、公开可见性、阈值与保留天数 |
-| 只读资源 (3) | `read` | `pharos://summary`、`pharos://nodes`、`pharos://probes` | 直接作为上下文读取的实时 JSON 快照 |
-| 提示词 (1) | `read` | `cluster_health_audit` | 一键执行全集群健康、流量、续费与网络延迟巡检（支持 `range` 参数） |
+| **只读工具** | `read` | `get_cluster_summary` | 集群在线率、实时总带宽、月度账单折算及异常预警汇总 |
+| | `read` | `list_nodes` | 按分组、地区、在线状态或关键词检索节点实时指标与流量配额 |
+| | `read` | `get_node_detail` | 查询单节点完整硬件信息、公网 IP、账单及近 1 小时拨测摘要 |
+| | `read` | `get_node_metrics` | 查询 `1h / 6h / 24h / 7d / 30d` 时序指标及均值/峰值统计 |
+| | `read` | `get_node_probes` / `list_probes` | 查询各拨测目标延迟（ms）、丢包率（%）及任务配置 |
+| | `read` | `list_alerts` / `list_incidents` / `get_settings` | 查询当前与历史告警、维护公告及系统站点设置 |
+| **管理工具** | `admin` | `create_node` / `update_node` / `delete_node` | 创建、修改（含流量校准与周期清零）或删除节点 |
+| | `admin` | `get_node_deploy_command` / `rotate_node_token` / `trigger_node_update` | 获取一键接入脚本、轮换节点密钥或远程推送 Agent 更新 |
+| | `admin` | `create_probe` / `update_probe` / `delete_probe` | 管理拨测任务并即时广播下发至在线节点 |
+| | `admin` | `create_incident` / `update_incident` / `delete_incident` | 发布、更新或结束故障公告与计划维护窗口 |
+| | `admin` | `update_settings` | 更新站点标题、对外地址、公开可见性、离线阈值与保留期 |
+| **上下文资源** | `read` | `pharos://summary` · `pharos://nodes` · `pharos://probes` | 可直接挂载为上下文的实时 JSON 快照 |
+| **预设提示词** | `read` | `cluster_health_audit` | 一键生成全集群健康、流量配额、续费临期与三网延迟巡检报告 |
 
-## 安全机制
+---
 
-- **访客隐私脱敏**：未登录公开看板自动剥离节点公网 IPv4/IPv6、续费价格、到期时间、管理员备注与 Agent 凭证。
-- **凭证安全存储**：管理员密码采用 `bcrypt` 哈希；Web 会话 Token 与 MCP API Token 均仅以 SHA-256 哈希落库；Agent WebSocket 鉴权仅接受 HTTP Header（不接受 URL query 传递密钥）并采用常量时间比对。
-- **防爆破与同源防护**：登录与密码修改接口内置按 IP 的滑动窗口限流（5 分钟内连续失败 10 次触发 `429`）；管理接口强制校验同源 `Origin` / `Sec-Fetch-Site`，会话 Cookie 启用 `HttpOnly`、`SameSite=Lax` 与 HTTPS 下自动 `Secure`。
-- **更新与安装校验**：Agent 自动更新仅允许 HTTPS（或本地回环）来源与受信 GitHub 域名，并在覆盖前校验 SHA-256 与 ELF 魔数；`install-agent.sh` 对全部参数执行严格正则校验，生成的 systemd unit 默认开启 `NoNewPrivileges=true` 与 `PrivateTmp=true`。
-- **巡检隐私与恢复安全**：进程、端口、容器、服务等巡检详情仅随管理员会话返回，公开访客拿到的节点快照不含此类数据；`/metrics` 按公开只读 / 管理员会话 / MCP Token 鉴权；数据库恢复前校验 SQLite 魔数、完整性与必需数据表，失败自动回滚。
-- **生产部署建议**：公网部署时建议在 Nginx / Caddy 等反向代理前启用 HTTPS，并在后台填写对应的 `https://` 对外访问地址。反代部署务必配置 `trusted_proxies`（见下节）。
+## 安全机制与反向代理
+
+### 安全设计基线
+- **接口层访客隐私剥离**：公开只读模式下，API 响应自动抹除公网 IPv4/IPv6、主机名、续费金额、到期日、管理员备注、主机深度巡检明细及一切凭证字段。
+- **凭证零明文落库**：管理员密码采用 `bcrypt` 哈希；Web 会话与 MCP Token 仅存储 SHA-256 摘要；Agent WebSocket 握手强制通过 HTTP Header 常量时间校验（拒绝 URL Query 传参，防止代理日志泄露）。
+- **防爆破与跨站防护**：登录与改密接口内置按客户端 IP 的滑动窗口限流（5 分钟连续失败 10 次返回 `429`）；写接口严格校验 `Origin` / `Sec-Fetch-Site` 同源头；Cookie 默认启用 `HttpOnly`、`SameSite=Lax` 及 HTTPS 下自动 `Secure`。
+- **更新与备份完整性校验**：所有在线更新与托管 Agent 拉取均严格校验 SHA-256、可执行文件魔数（`ELF` / `Mach-O` / `PE`）及 Go 构建元数据后原子重命名；SQLite 数据库恢复前执行魔数校验、`PRAGMA integrity_check` 与核心表结构验证，异常自动回滚。
 
 ### 反向代理配置
 
-主控只信任 `server.trusted_proxies` 中列出的代理发来的转发头。未配置时所有访客在主控看来都是代理的 IP：任何人连续输错 10 次密码就会把所有人（包括管理员）锁在外面 5 分钟，HTTPS 下的会话 Cookie 也拿不到 `Secure` 标志。
+主控仅在直连对端命中 `server.trusted_proxies` 时才会采信 `X-Forwarded-For`、`X-Forwarded-Proto` 与 `X-Forwarded-Host`（避免客户端伪造请求头绕过限流或导致所有人共享反代 IP 被误锁）：
 
 ```yaml
 server:
-  host: 127.0.0.1          # 只通过反代访问
+  host: 127.0.0.1
   port: 28080
   trusted_proxies:
     - 127.0.0.1
     - ::1
-  # 可选：仅当代理总是用真实客户端 IP 覆盖该头时才填写
-  # client_ip_header: X-Real-IP          # Nginx: proxy_set_header X-Real-IP $remote_addr;
-  # client_ip_header: CF-Connecting-IP   # 前面是 Cloudflare，且 trusted_proxies 含 Cloudflare 网段
+  # 可选：仅当前置反代始终用真实客户端 IP 覆盖该单值头时才配置
+  # client_ip_header: X-Real-IP          # 本机 Nginx / OpenResty
+  # client_ip_header: CF-Connecting-IP   # 前置 Cloudflare（需将 Cloudflare 网段加入 trusted_proxies）
 ```
 
-- 客户端 IP 默认取自 `X-Forwarded-For`，**从右往左**跳过受信代理，取第一个不受信的地址。最左侧的值可能是客户端伪造的，不会被采信。Nginx 需要 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`，Caddy 默认已设置。
-- `X-Real-IP` / `CF-Connecting-IP` 默认**不采信**，只在配置 `client_ip_header` 后使用；如果代理不覆盖这个头，客户端就能随意伪造。
-- 还需转发 `X-Forwarded-Proto` 和 `Host`（或 `X-Forwarded-Host`），否则 `Secure` Cookie 与同源校验会判断错误。WebSocket 路径 `/api/agent/ws` 和 SSE 路径 `/api/stream` 需要开启 Upgrade 并关闭缓冲。
+- **右向左解析 `X-Forwarded-For`**：默认从最右侧逐跳剥离受信代理地址，取第一个非受信地址作为真实访客 IP，客户端伪造的最左侧地址会被安全忽略。
+- **长连接与流式接口**：反代需为 `/api/agent/ws` 开启 WebSocket `Upgrade`，并为 `/api/stream`（SSE）及在线更新流式进度接口关闭响应缓冲（`proxy_buffering off;`）。
 
-## 前端与技术栈说明
+**Caddy (`Caddyfile`)：**
 
-- **后端**：纯 Go（零 CGO），基于 `modernc.org/sqlite`（WAL 模式）并通过 `go:embed` 内嵌静态资源。
-- **前端**：基于 React、TypeScript、**Oink UI**、**ECharts** 与 `Maple Mono NF CN` 构建。
+```caddyfile
+probe.example.com {
+    reverse_proxy 127.0.0.1:28080
+}
+```
+
+**Nginx：**
+
+```nginx
+location /api/agent/ws {
+    proxy_pass http://127.0.0.1:28080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 300s;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:28080;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    client_max_body_size 128m;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+}
+```
+
+---
+
+## 源码构建
+
+需要 **Go 1.24+** 与 **Node.js 22+（`pnpm`）**：
+
+```bash
+make build          # 构建前端 + 主控 bin/pharos + 本机轻量 bin/pharos-agent
+make build-agents   # 交叉编译 linux/darwin (amd64, arm64) 与 windows/amd64 子节点二进制
+make release        # 交叉编译 Linux amd64/arm64 主控与全平台 Agent 发行套件
+make test           # 运行全量 Go 单元测试
+```
+
+---
+
+## 技术栈与开源协议
+
+- **后端**：纯 Go（零 CGO）、[`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite)（WAL 模式）、[`coder/websocket`](https://github.com/coder/websocket)、[`gopsutil/v4`](https://github.com/shirou/gopsutil)，通过 `go:embed` 单文件打包静态资源。
+- **前端**：React 19、TypeScript、Tailwind CSS v4、**Oink UI**、**Apache ECharts 6** 与 `Maple Mono NF CN` 字体。
+- **开源协议**：基于 [MIT License](./LICENSE) 发布。

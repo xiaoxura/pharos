@@ -1,172 +1,167 @@
 <p align="center">
-  <img src="web/public/logo.png" alt="Pharos Logo" width="88" height="88" style="border-radius: 20px;" />
+  <img src="web/public/logo.png" alt="Pharos Logo" width="84" height="84" style="border-radius: 20px;" />
 </p>
 
 <h1 align="center">Pharos</h1>
 
 <p align="center">
+  <strong>Lightweight, Zero-CGO Server Probe &amp; VPS Fleet Monitoring Platform</strong><br />
+  Single-binary Go controller · Outbound-only agent · 3-ISP latency &amp; loss strips · Traffic billing · Built-in MCP Server
+</p>
+
+<p align="center">
+  <a href="https://github.com/xiaoxura/pharos/releases/latest"><img src="https://img.shields.io/github/v/release/xiaoxura/pharos?style=flat-square&color=18181b" alt="Latest Release" /></a>
+  <a href="https://github.com/xiaoxura/pharos/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/xiaoxura/pharos/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
+  <img src="https://img.shields.io/badge/Go-Zero_CGO-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Zero CGO" />
+  <img src="https://img.shields.io/badge/SQLite-Embedded_WAL-0F80CC?style=flat-square&logo=sqlite&logoColor=white" alt="Embedded SQLite WAL" />
+  <img src="https://img.shields.io/badge/MCP-2025--06--18-7C3AED?style=flat-square" alt="MCP Ready" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+</p>
+
+<p align="center">
   <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-Lightweight Go server probe & VPS monitoring dashboard: zero-CGO dual binaries in a single monorepo (`pharos` controller + lightweight `pharos-agent`), real-time hardware and network telemetry, managed node groups, monthly traffic quotas, network latency/packet-loss probing, VPS billing tracker, built-in MCP Server for AI Agent ops, and a minimalist web console embedded via `go:embed`.
+---
+
+## Overview
+
+**Pharos** is a self-hosted infrastructure probe and VPS fleet dashboard engineered for minimal operational overhead. It compiles from a single monorepo into two pure-Go static binaries — **zero CGO, zero external database daemons, and zero inbound firewall ports required on monitored servers**:
+
+- **`pharos` (Controller)** — Packs the web dashboard (`go:embed`), pure-Go SQLite (`WAL` mode), threshold alerting engine, Prometheus `/metrics` exporter, Streamable HTTP MCP server, and self-hosted agent installer into one executable.
+- **`pharos-agent` (Node Probe)** — Ultra-lightweight telemetry & network prober (`linux`, `darwin`, `windows` across `amd64`/`arm64`) that streams metrics outbound over WebSocket with negligible RAM/CPU footprint.
 
 ```mermaid
 flowchart LR
-    Web["Web Console"] -->|HTTP / WS| Server["pharos Controller (SQLite WAL)"]
-    AI["AI Agent (MCP Client)"] -->|Streamable HTTP / pharos mcp| Server
-    Agent["pharos-agent (Monitored Node)"] -->|WS Metrics + Probe Push| Server
+    subgraph Clients["Observers & Ops"]
+        UI["Web / PWA Console"]
+        Prom["Prometheus Scraper"]
+        MCP["AI Agent (Claude / Cursor)"]
+    end
+
+    subgraph Controller["pharos Controller (Single Binary)"]
+        API["HTTP / SSE / WS Hub"]
+        DB[("SQLite WAL + Backups")]
+        Alert["Alert & Incident Engine"]
+        Dist["Hosted Agent Registry"]
+    end
+
+    subgraph Fleet["Monitored Servers (Zero Inbound Ports)"]
+        A1["pharos-agent · Linux"]
+        A2["pharos-agent · macOS / Win"]
+    end
+
+    UI <-->|"REST + 2s SSE"| API
+    Prom -->|"GET /metrics"| API
+    MCP <-->|"POST /mcp or stdio"| API
+    API <--> DB
+    API --> Alert
+    Alert -->|"Webhook / IM / Telegram"| Ops["Notification Channels"]
+    A1 <-->|"Outbound WS (/api/agent/ws)"| API
+    A2 <-->|"Outbound WS (/api/agent/ws)"| API
+    A1 -.->|"Self-Update (/downloads/*)"| Dist
 ```
 
-## Key Features
+---
 
-- **Single Monorepo, Dual Zero-CGO Binaries**
-  - `pharos`: Single controller binary with embedded web UI, pure-Go SQLite (`modernc.org/sqlite`), self-hosted install scripts, plus built-in `server`, `agent`, `mcp`, and `update` subcommands.
-  - `pharos-agent`: Ultra-lightweight standalone agent without SQLite or web assets — ideal for low-spec VPS instances.
-- **Minimalist UI & Navigation**
-  - Clean responsive interface featuring Light / Warm Dark themes, Card / Table views, unified pagination across all data views, and a `Ctrl+K` / `⌘K` global command palette.
-  - Built-in offline SVG flags for 80+ countries/regions with automatic GeoIP lookup (bypassing proxy environment variables).
-  - Full client-side URL routing (`/`, `/nodes/:id`, `/admin/*`) so refreshing or sharing links preserves the exact view.
-- **Node Group Management**
-  - First-class node group manager: create, rename (atomically syncing member nodes), customize display sort order, assign members via checklist, safely delete (ungroups nodes without deleting them), batch-assign selected nodes in Admin Console, and filter by group with live counts on both the public dashboard and console.
-- **Real-Time Metrics & Historical Trends**
-  - Collects CPU, Memory / Swap, Disk usage & whole-disk I/O throughput, hardware temperatures (Linux `hwmon`), load averages, live RX/TX network speeds, TCP/UDP connections, and process count.
-  - Interactive `1h` / `6h` / `24h` / `7d` / `30d` and custom time-range charts with configurable retention days.
-- **VPS Monthly Traffic Quotas & Calibration**
-  - Per-node monthly traffic limits (GB/TB), 4 billing modes (`both` / `out` / `in` / `max`), custom monthly reset day (1–31), reboot-safe delta accumulation, and manual usage calibration or cycle reset.
-- **Network Latency & Packet-Loss Probing**
-  - Supports **TCPing** (`host:port`), **HTTP(S)** (with expected status code & response keyword checks), **ICMP Ping**, **DNS** (`domain@server`), and **TLS certificate expiry** probes, plus one-click preset imports pushed in real time over WebSocket to all or selected nodes.
-- **Billing & Expiry Tracking**
-  - Track renewal cycle, price, multi-currency totals (`CNY`/`USD`/`EUR`/`HKD`/`JPY`), and expiration dates. Sensitive fields (public IPs, pricing, notes, credentials) are automatically stripped for unauthenticated guests.
-- **Built-in MCP Server (AI Agent Ops)**
-  - Native Streamable HTTP endpoint (`POST /mcp`) and zero-dependency local stdio bridge (`pharos mcp`) with scoped `read` and `admin` API tokens.
-- **One-Click `systemd` Install & Multi-Source Seamless Updates**
-  - Independent versioning for Controller (`pharos`) and Agent (`pharos-agent`) so controller/UI releases never trigger false agent update prompts.
-  - Built-in `/install-agent.sh` and `/downloads/pharos-agent-*` hosting with streaming byte-level pull progress, SHA-256 skip-if-current, and manual binary upload.
-  - Automatic fallback across multiple verified GitHub mirror prefixes; per-node update source (`auto` / `controller` / `github`), 6-hour auto-update, on-demand source-specific push from Admin Console, and CLI `pharos update` / `pharos-agent update` with SHA-256 + ELF header verification and atomic hot-swap.
-- **Alerts & Notifications**
-  - Tabbed Alerts console (**Active**, **History**, **Rules & Notifications**) covering node offline, CPU / Memory / Disk / Temperature (with consecutive hold-count debounce), traffic quota, billing expiry, 10-minute probe packet loss, and TLS certificate expiry — with automatic recovery notifications.
-  - Webhook adapters for Generic JSON, Feishu, DingTalk, WeCom, Bark, and Discord, plus Telegram Bot (`Token` + `Chat ID`), with one-click test delivery before saving.
-  - Maintenance windows automatically suppress alert evaluation and notifications.
-- **Incidents & Maintenance Notices**
-  - Publish incidents, announcements, and scheduled maintenance windows with severity levels and time ranges displayed at the top of the dashboard.
-- **Fine-Grained Host Inspection (Admin Only)**
-  - Every 10 seconds, agents attach detailed inspection snapshots (stripped for public guests): per-core CPU, mountpoints, per-interface live NIC rates, top processes, listening ports, Docker containers (via `/var/run/docker.sock`), failed systemd units, Linux md RAID status, and optional SMART health (when `smartctl` is present).
-- **Multi-Node Comparison & Prometheus Metrics**
-  - Side-by-side multi-node metric comparison on the dashboard and Prometheus `/metrics` exposition (open when `public_view` is enabled; requires admin session or MCP token otherwise).
-- **Backup, Restore & Data Export**
-  - Automated 24-hour online SQLite snapshots to `pharos-data/backups/` (keeping the latest 7), manual backup/download, atomic `.db` restore (keeping a `.pre-restore` safety copy), plus redacted JSON config export and CSV exports for nodes, billing, and metric history.
-- **PWA, Mobile & Bilingual UI**
-  - Web App Manifest & Service Worker for home-screen installation, responsive mobile layout, and instant English / 简体中文 UI switching.
-- **Cross-Platform Agents & HTTPS**
-  - `make build-agents` builds lightweight agents for `linux` / `darwin` (`amd64`, `arm64`) and `windows/amd64`. Controller supports custom TLS certificates or built-in ACME (Let's Encrypt).
+## Feature Highlights
 
-## Building from Source
+### High-Density Dashboard & Fleet UX
+- **Uniform Server Cards**: High-density cards featuring a `2×2` core resource grid (CPU + load averages, Memory, Disk, Traffic quota or `∞`), three live throughput/cumulative/load mini-panels, and dual **18-slot latency & packet-loss heat strips** (auto-aggregating China 3-carrier `CU / CT / CM` probes or custom targets).
+- **Offline Vector Assets**: Crisp built-in SVG distribution emblems (Debian, Ubuntu, Alpine, Arch, Rocky, AlmaLinux, CentOS, Fedora, RHEL, openSUSE, macOS, Windows, FreeBSD) and **80+ offline country/region flags** with proxy-bypassing GeoIP detection.
+- **Modern Navigation**: Light & Warm Dark themes, Card / Compact Table views, zero-login `localStorage` star pinning (`☆`), multi-node metric comparison, `Ctrl+K` / `⌘K` command palette, bilingual UI (English / 简体中文), and installable PWA support.
+- **Managed Node Groups**: Dedicated group manager with custom sort weights, atomic group renames, member checklists, batch group moves, and live group filter chips.
 
-Requires Go and Node.js (`pnpm`):
+### Telemetry, Distributed Probing & Deep Inspection
+- **2-Second Real-Time Telemetry**: CPU, Memory/Swap, Disk capacity & whole-disk I/O throughput, Linux `hwmon` temperatures, load averages (`1/5/15m`), live NIC RX/TX speeds, TCP/UDP connections, and process count — with `1h` / `6h` / `24h` / `7d` / `30d` & custom range ECharts trends.
+- **5-Protocol Distributed Probing**: Centrally configure **ICMP Ping**, **TCPing** (`host:port`), **HTTP(S)** (status code + body keyword), **DNS** (`domain@server`), and **TLS certificate expiry** checks; push instantly over WebSocket with one-click domestic 3-carrier & global presets.
+- **Admin-Only Host Inspection**: Every 10 seconds, agents attach operational snapshots (stripped for guests): per-core CPU, mountpoints, per-NIC throughput, top processes, listening ports, Docker container states (`/var/run/docker.sock`), failed `systemd` units, Linux `md` RAID health, and optional `smartctl` SMART status.
 
-```bash
-# Build controller bin/pharos (including frontend) and local lightweight bin/pharos-agent
-make build
+### VPS Traffic Billing & Renewal Tracking
+- **Reboot-Safe Traffic Accounting**: Per-node monthly quotas (GB/TB) or cumulative packs, **4 accounting modes** (`both`, `out`, `in`, `max`), custom reset days (`1–31`) or monthly rollover additions, manual byte calibration, and one-click cycle reset.
+- **Multi-Currency Cost & Expiry**: Track renewal cycles, prices (`CNY` / `USD` / `EUR` / `HKD` / `JPY`), auto-renew flags, and remaining days — automatically stripped from unauthenticated guest responses.
 
-# Cross-compile agent binaries for linux / darwin (amd64, arm64) and windows/amd64
-make build-agents
+### Alerting, Incidents & Multi-Source Self-Updates
+- **Debounced Alerting**: Tabbed console (**Active** · **History** · **Rules & Notifications**) covering node offline, CPU, Memory, Disk, Temperature (with consecutive hold-count debounce), traffic quota, renewal expiry, 10-minute probe packet loss, and TLS expiry, with automatic recovery alerts.
+- **Zero-Config Webhook Adapters**: Out-of-the-box payload formatting for **Feishu**, **DingTalk**, **WeCom**, **Bark**, **Discord**, **Generic JSON**, and **Telegram Bot**, plus scheduled maintenance windows that silence alerts automatically.
+- **Decoupled Multi-Source Updates**: Controller (`pharos`) and Agent (`pharos-agent`) track versions independently — UI/controller releases never trigger unnecessary agent downloads. Supports automatic GitHub mirror fallback, controller-hosted distribution (`pharos-data/agents/`), web hot-upload, and `pharos update` / `pharos-agent update` CLI self-upgrades.
 
-# Cross-compile release binaries for linux amd64/arm64 (pharos + pharos-agent)
-make release
-
-# Run unit tests
-make test
-```
+---
 
 ## Quick Start
 
-### 1. One-Click Controller Install (Linux systemd)
+### 1. Deploy the Controller (Linux `systemd`)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xiaoxura/pharos/main/scripts/install.sh | sudo bash
 ```
 
-The installer interactively prompts for **English / 中文** and whether to pre-fetch **all 5 platform agent binaries** (Linux / macOS / Windows) into the controller's hosted directory. Common flags:
+The interactive wizard prompts for language (**English / 中文**) and optional pre-fetching of cross-platform agent binaries. Once complete, open `http://<server-ip>:28080` and enter the one-time `setup_token` printed in the terminal to create your administrator account.
 
-- `--lang en|zh`: Select installer language non-interactively.
-- `--port 28080` / `--host 0.0.0.0` / `--dir /opt/pharos`: Customize listen port, bind host, and install directory (upgrades preserve existing `config.yml` and data).
-- `--with-agents` / `--no-agents`: Explicitly control whether all 5 platform agent binaries are synced to `pharos-data/agents/`.
-- `--mirror https://<prefix>|auto|none`: GitHub download mirror prefix (default `auto`: falls back to built-in public mirrors if direct download fails; pass `none` for direct GitHub only).
-- `--local /path/to/pharos-linux-amd64`: Offline install or in-place upgrade from a local binary.
-- `--uninstall` (add `--purge` to also remove data): Stop and remove the `pharos` service.
+| Installer Flag | Description |
+| --- | --- |
+| `--lang en\|zh` | Run non-interactively in English or Simplified Chinese |
+| `--host 0.0.0.0` / `--port 28080` | Bind address and HTTP port (preserved across upgrades) |
+| `--dir /opt/pharos` | Installation root (`config.yml` and `pharos-data/` live here) |
+| `--with-agents` / `--no-agents` | Pre-fetch or skip hosting all 5 platform agent binaries |
+| `--mirror <https-url>\|auto\|none` | GitHub mirror prefix (`auto` falls back across verified public mirrors) |
+| `--local /path/to/pharos-linux-amd64` | Offline install or in-place upgrade from a local binary |
+| `--uninstall` (`--purge`) | Remove systemd service & binary (`--purge` also deletes data) |
 
-To run manually instead of `systemd`:
+To run manually without `systemd`:
 
 ```bash
-./bin/pharos server
-# Common flags:
-# ./bin/pharos server --host 0.0.0.0 --port 28080 --config ./config.yml --data-dir ./pharos-data
+./bin/pharos server --host 0.0.0.0 --port 28080 --config ./config.yml --data-dir ./pharos-data
 ```
 
-Open `http://<your-server>:28080`:
+### 2. Connect Monitored Nodes
 
-1. Complete the first-run setup wizard using the one-time `setup_token` printed by the installer or server startup log (can also be set via `PHAROS_SETUP_TOKEN` or `server.setup_token`; set to `disabled` to bypass). Create your admin account and optionally configure your **Public URL** (e.g. `https://probe.example.com` or `http://1.2.3.4:28080`).
-2. Sign in to Admin Console → **Nodes** → **Add Node** to get the one-click deploy command. To host agent binaries directly from your controller, pull or upload them under **Settings → Storage**.
-
-### 2. One-Click Agent Install (Linux systemd)
-
-Run the command generated by Admin Console → **Deploy** on each target Linux (`amd64` / `arm64`) server:
+In **Admin Console → Nodes → Add Node**, copy the generated one-liner and run it on your target Linux (`amd64` / `arm64`) server:
 
 ```bash
 curl -fsSL http://<controller>:28080/install-agent.sh | sudo bash -s -- \
   --host <controller> --port 28080 --id <node-id> --token <node-token>
 ```
 
-Common flags:
+| Agent Installer Flag | Description |
+| --- | --- |
+| `--tls` | Connect over `wss://` when the controller is served behind HTTPS |
+| `--interval 2` | Telemetry reporting interval in seconds (`1–300`) |
+| `--source auto\|controller\|github` | Binary download & update origin (`github` for overseas, `controller`/`auto` for mainland China) |
+| `--mirror <https-url>\|auto\|none` | GitHub mirror fallback prefix (saved to `agent.update_mirror`) |
+| `--auto-update` / `--no-auto-update` | Toggle 6-hour background agent version checks |
+| `--uninstall` | Remove `pharos-agent` service and `/opt/pharos-agent` |
 
-- `--tls`: Enable `wss://` when the controller is behind HTTPS.
-- `--interval 2`: Metric reporting interval in seconds (1–300).
-- `--source auto|controller|github`: Set download source and persist `agent.update_source` in `config.yml` (`github` recommended for overseas nodes; `controller` or `auto` for mainland China / intranet nodes).
-- `--mirror https://<prefix>|auto|none`: GitHub mirror fallback prefix (default `auto`; custom URLs are also saved to `agent.update_mirror`).
-- `--auto-update` / `--no-auto-update`: Enable or disable background auto-updates (prompts interactively when omitted in a TTY; defaults to disabled in non-interactive shells).
-- `--uninstall`: Stop and remove the `pharos-agent` service and `/opt/pharos-agent`.
-
-> **Self-Hosted Distribution**: To serve agent binaries directly from your controller without relying on GitHub from monitored nodes, pull (with mirror support and live byte progress) or upload platform binaries under **Settings → Storage** (`pharos-data/agents/`).
-
-### 3. Running the Agent Manually
-
-Outside of `systemd`, you can run the standalone agent binary or the controller's built-in subcommand:
+For macOS, Windows, or non-`systemd` environments, run the standalone binary directly:
 
 ```bash
-# Standalone lightweight binary
 ./bin/pharos-agent --host 127.0.0.1 --port 28080 --id <node-id> --token <node-token>
-
-# Or via the controller binary's built-in agent subcommand
+# Or via the controller binary's built-in subcommand:
 ./bin/pharos agent --config /path/to/agent.yml
 ```
 
-### 4. Manual CLI Updates (Controller & Agent)
+### 3. Seamless Upgrades (Web & CLI)
 
-One-click installations create `/usr/local/bin/pharos` (controller) and `/usr/local/bin/pharos-agent` (agent) symlinks so you can trigger verified updates directly on any server (with terminal progress bar, SHA-256 & ELF checks, and automatic `systemd` restart):
+Upgrade in-place via **Admin Console → Settings → Storage** (with real-time byte progress) or via CLI (verifies SHA-256 & ELF header, keeps only a single fixed-name rollback file `pharos.prev` / `pharos-agent.bak`, and restarts `systemd` automatically):
 
 ```bash
-# 1) Update controller (defaults to --mirror auto with built-in mirror fallback)
+# Upgrade controller (defaults to --mirror auto fallback)
 sudo pharos update
-sudo pharos update --mirror https://gh-proxy.org/   # Custom mirror prefix
-sudo pharos update --mirror none                     # Direct GitHub only
-sudo pharos update --version v0.1.10 --force         # Pin version / force reinstall
-sudo pharos update --no-restart                      # Replace binary without restarting service
+sudo pharos update --mirror https://gh-proxy.org/
 
-# 2) Update agent (reads agent.update_source from config.yml by default)
+# Upgrade monitored node (follows agent.update_source in config.yml by default)
 sudo pharos-agent update
-sudo pharos-agent update --source github             # Force GitHub Releases (great for overseas nodes)
-sudo pharos-agent update --source controller         # Force controller download (add --allow-http for plain HTTP)
-sudo pharos-agent update --source github --mirror https://gh-proxy.org/  # Custom mirror
-sudo pharos-agent update --force --no-restart        # Force reinstall / skip restart
+sudo pharos-agent update --source controller   # Pull from controller (add --allow-http for plain HTTP)
+sudo pharos-agent update --source github       # Pull from GitHub Releases
 ```
 
-> **Rollback Backup Disk Usage**: Each update keeps only a single fixed-name rollback copy (`pharos.prev` for controller, `pharos-agent.bak` for agent). Subsequent updates overwrite the same file and clean up temporary downloads automatically, so old versions never accumulate on disk.
+---
 
 ## Configuration & Data Layout
 
-Pharos uses minimal YAML files (startup settings only — no database connection strings; all runtime settings live in SQLite and are managed in the Admin Console):
+Pharos keeps `config.yml` strictly minimal — **no database DSNs or business parameters in config files**. All runtime rules, probes, alerts, and tokens are managed in the web console and stored in SQLite.
 
-**Minimal Controller Config** (see [configs/server.example.yml](configs/server.example.yml)):
+**Controller (`configs/server.example.yml`):**
 
 ```yaml
 server:
@@ -177,7 +172,7 @@ log:
   level: info
 ```
 
-**Minimal Agent Config** (see [configs/agent.example.yml](configs/agent.example.yml)):
+**Agent (`configs/agent.example.yml`):**
 
 ```yaml
 server:
@@ -190,39 +185,36 @@ agent:
   token: ""
   auto_update: false
   update_source: auto # auto | controller | github
-  # update_mirror: https://gh-proxy.org/
 
 report:
   interval_sec: 2
 ```
 
-On startup, the controller automatically creates categorized data directories next to the binary (or under `--data-dir`):
+On startup, `pharos` automatically provisions a categorized data folder next to the executable (or at `--data-dir`):
 
 ```text
 pharos-data/
-├── db/       # SQLite database (pharos.db, WAL mode, 0700)
-├── logs/     # Server logs (server.log, dir 0700 / file 0600)
-├── agents/   # Self-hosted cross-platform pharos-agent binaries
-├── backups/  # Automatic/manual SQLite snapshots (latest 7 kept)
-├── certs/    # ACME TLS certificate cache
-├── exports/  # Generated exports
-└── tmp/      # Temporary staging files
+├── db/       # SQLite WAL database (pharos.db, mode 0700)
+├── logs/     # Structured runtime logs (server.log, dir 0700 / file 0600)
+├── agents/   # Controller-hosted cross-platform pharos-agent binaries
+├── backups/  # Automated 24h & manual SQLite snapshots (latest 7 retained)
+├── certs/    # ACME (Let's Encrypt) certificate cache
+├── exports/  # Generated CSV / JSON exports
+└── tmp/      # Atomic staging workspace
 ```
+
+---
 
 ## MCP Integration (AI Agent Ops)
 
-Pharos includes a built-in MCP server (`2025-06-18` / `2025-03-26` / `2024-11-05`) allowing Claude, Cursor, Windsurf, or any MCP client to inspect cluster health, analyze trends, or manage nodes and probes.
+Pharos natively implements the **Model Context Protocol** (`2025-06-18` / `2025-03-26` / `2024-11-05`), enabling Claude Desktop, Cursor, Windsurf, or custom AI agents to audit fleet health, inspect anomalies, and manage nodes or probes.
 
-### Enable & Issue Tokens
+1. Open **Admin Console → MCP** (`/admin/mcp`) and enable the MCP server.
+2. Mint a scoped token (`phm_...`, shown once; stored as SHA-256):
+   - **`read`** — Read-only inspection, metric queries, and `cluster_health_audit` prompts.
+   - **`admin`** — Full node, probe, incident, and settings lifecycle management (destructive calls require `confirm: true`).
 
-1. Open Admin Console → **MCP** (`/admin/mcp`) and enable the MCP server.
-2. Create an API Token (`phm_...`, displayed once; only SHA-256 hash is stored):
-   - `read`: Read-only access for monitoring, capacity checks, and diagnostics.
-   - `admin`: Full management access to nodes, tokens, probes, incidents, and settings (destructive actions require `confirm: true`).
-
-### Option 1: Streamable HTTP (Recommended)
-
-Connect directly to `/mcp` with `Authorization: Bearer <TOKEN>` (or `X-API-Key`):
+**Option A — Streamable HTTP (Recommended):**
 
 ```json
 {
@@ -237,15 +229,13 @@ Connect directly to `/mcp` with `Authorization: Bearer <TOKEN>` (or `X-API-Key`)
 }
 ```
 
-### Option 2: Local CLI stdio Bridge (Zero Node.js Dependency)
-
-For stdio-only clients, use the built-in `pharos mcp` subcommand (also supports `PHAROS_URL` and `PHAROS_MCP_TOKEN` env vars):
+**Option B — Local CLI `stdio` Bridge (Zero Node.js Dependency):**
 
 ```json
 {
   "mcpServers": {
     "pharos": {
-      "command": "/path/to/pharos",
+      "command": "/usr/local/bin/pharos",
       "args": [
         "mcp",
         "--url", "https://probe.example.com",
@@ -256,54 +246,102 @@ For stdio-only clients, use the built-in `pharos mcp` subcommand (also supports 
 }
 ```
 
-### Built-in MCP Capabilities
-
-| Category | Scope | Name | Description |
+| Category | Scope | Identifier | Capability |
 | --- | --- | --- | --- |
-| Read Tools | `read` | `get_cluster_summary` | Cluster health overview, online ratio, monthly spend & automatic warnings |
-| | `read` | `list_nodes` | Filter nodes by group, region, online state, or keyword with live metrics & billing |
-| | `read` | `get_node_detail` | Full node specs, IPs, traffic quota, billing & 1h probe summary |
-| | `read` | `get_node_metrics` | Query `1h/6h/24h/7d/30d` metric history with averages & peaks |
-| | `read` | `get_node_probes` | Latency (ms) & packet-loss stats per probe target |
-| | `read` | `list_probes` | List configured TCP / HTTP / ICMP / DNS / TLS probe targets |
-| | `read` | `list_alerts` / `list_incidents` / `get_settings` | Active & historical alerts, incidents/maintenance windows & site settings |
-| Admin Tools | `admin` | `create_node` / `update_node` / `delete_node` | Create, patch (including traffic calibration/reset), or delete nodes |
-| | `admin` | `get_node_deploy_command` / `rotate_node_token` / `trigger_node_update` | Get install scripts, rotate agent tokens, or push online agent updates |
-| | `admin` | `create_probe` / `update_probe` / `delete_probe` | Manage network probes and broadcast immediately to online agents |
-| | `admin` | `create_incident` / `update_incident` / `delete_incident` | Create, update, or close incidents & maintenance windows |
-| | `admin` | `update_settings` | Update site name, subtitle, public URL, visibility, thresholds & retention |
-| Resources (3) | `read` | `pharos://summary`, `pharos://nodes`, `pharos://probes` | Live JSON snapshots readable directly as context |
-| Prompt (1) | `read` | `cluster_health_audit` | One-click full-cluster health, quota, renewal & latency audit (`range` param) |
+| **Read Tools** | `read` | `get_cluster_summary` | Fleet online ratio, aggregate bandwidth, monthly spend & active warnings |
+| | `read` | `list_nodes` | Filter nodes by group, region, status, or keyword with live telemetry & quotas |
+| | `read` | `get_node_detail` | Full hardware specs, public IPs, billing, quota & 1h probe summary |
+| | `read` | `get_node_metrics` | Historical `1h / 6h / 24h / 7d / 30d` series with averages & peaks |
+| | `read` | `get_node_probes` / `list_probes` | Per-target latency (ms), packet loss (%) & probe definitions |
+| | `read` | `list_alerts` / `list_incidents` / `get_settings` | Active/historical alerts, maintenance windows & system config |
+| **Admin Tools** | `admin` | `create_node` / `update_node` / `delete_node` | Provision, patch (including traffic calibration/reset), or remove nodes |
+| | `admin` | `get_node_deploy_command` / `rotate_node_token` / `trigger_node_update` | Generate deploy scripts, rotate secrets, or push agent updates |
+| | `admin` | `create_probe` / `update_probe` / `delete_probe` | Manage probes and broadcast live over WebSocket |
+| | `admin` | `create_incident` / `update_incident` / `delete_incident` | Publish or close incidents & maintenance windows |
+| | `admin` | `update_settings` | Patch site metadata, public visibility, offline threshold & retention |
+| **Resources** | `read` | `pharos://summary` · `pharos://nodes` · `pharos://probes` | Direct JSON context snapshots |
+| **Prompts** | `read` | `cluster_health_audit` | End-to-end fleet health, traffic quota, renewal & latency audit |
 
-## Security
+---
 
-- **Guest Privacy Redaction**: Unauthenticated public views strip public IPv4/IPv6 addresses, pricing, expiry dates, admin notes, fine-grained inspection data, and agent credentials.
-- **Credential Hygiene**: Admin passwords use `bcrypt`; Web session tokens and MCP API tokens are stored strictly as SHA-256 hashes; Agent WebSocket auth accepts HTTP headers only (never URL queries) with constant-time comparison.
-- **Brute-Force & CSRF Protection**: Per-IP sliding-window rate limiter on login and password changes (10 consecutive failures in 5 minutes returns `429`); strict same-origin `Origin` / `Sec-Fetch-Site` validation on admin mutations; `HttpOnly`, `SameSite=Lax`, and automatic `Secure` cookies over HTTPS.
-- **Verified Updates & Hardened Units**: Auto-updates allow HTTPS (or loopback) sources and trusted GitHub domains only, verifying SHA-256 and ELF magic before atomic replacement; `install-agent.sh` validates all inputs strictly and enables `NoNewPrivileges=true` and `PrivateTmp=true` in the systemd unit.
-- **Safe Database Restore**: Uploads are validated for SQLite header magic, integrity, and required schema tables before atomic swap, with automatic rollback on error.
+## Production & Security
 
-### Reverse Proxy Configuration
+### Security Architecture
+- **Automatic Guest Redaction**: Public dashboard responses strip IPv4/IPv6 addresses, hostnames, renewal costs, expiry dates, admin notes, host inspection details, and tokens at the API layer.
+- **Zero Plaintext Credentials**: `bcrypt` for admin passwords; SHA-256 hashing for web sessions and MCP tokens; header-only constant-time token verification on Agent WebSockets (never leaked in URL query strings).
+- **Brute-Force & CSRF Hardening**: Per-IP sliding-window auth rate limiting (`429` after 10 failed attempts in 5 minutes), strict `Origin` / `Sec-Fetch-Site` checks on state-changing requests, and `HttpOnly` + `SameSite=Lax` + `Secure` session cookies.
+- **Cryptographic Binary Verification**: Every self-update and hosted agent pull validates SHA-256 digests, platform executable headers (`ELF` / `Mach-O` / `PE`), and Go build metadata prior to atomic rename. SQLite restores validate header magic, `PRAGMA integrity_check`, and required tables before swap.
 
-The controller only trusts forwarded headers from proxies listed in `server.trusted_proxies`. Without this configured, all visitors appear as the proxy's IP — 10 failed logins from anyone would lock everyone out for 5 minutes, and HTTPS cookies would miss the `Secure` flag.
+### Reverse Proxy Setup
+
+Pharos only trusts forwarded headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`) when the immediate TCP peer matches `server.trusted_proxies`:
 
 ```yaml
 server:
-  host: 127.0.0.1          # Listen on loopback behind reverse proxy
+  host: 127.0.0.1
   port: 28080
   trusted_proxies:
     - 127.0.0.1
     - ::1
-  # Optional: only set if your proxy ALWAYS overwrites this header with the real client IP
-  # client_ip_header: X-Real-IP          # Nginx: proxy_set_header X-Real-IP $remote_addr;
-  # client_ip_header: CF-Connecting-IP   # Behind Cloudflare with Cloudflare CIDRs in trusted_proxies
+  # Optional — set ONLY when your proxy unconditionally overwrites this header:
+  # client_ip_header: X-Real-IP          # Local Nginx / OpenResty
+  # client_ip_header: CF-Connecting-IP   # Cloudflare (include Cloudflare CIDRs in trusted_proxies)
 ```
 
-- By default, client IP is resolved from `X-Forwarded-For` **right-to-left**, skipping trusted proxies and picking the first untrusted hop (client-spoofed leftmost entries are ignored). Ensure Nginx sets `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (Caddy sets it automatically).
-- `X-Real-IP` / `CF-Connecting-IP` are **ignored by default** unless `client_ip_header` is explicitly configured.
-- Forward `X-Forwarded-Proto` and `Host` (or `X-Forwarded-Host`) for `Secure` cookies and same-origin checks, and enable WebSocket Upgrade + disable proxy buffering on `/api/agent/ws` and `/api/stream`.
+- **Right-to-Left `X-Forwarded-For`**: By default, Pharos walks `X-Forwarded-For` from right to left, skipping trusted proxy hops and selecting the first untrusted address so client-spoofed leftmost entries are ignored.
+- **Streaming Endpoints**: Enable WebSocket `Upgrade` on `/api/agent/ws` and disable proxy response buffering (`proxy_buffering off;`) on `/api/stream` and `/api/admin/system/*` NDJSON progress streams.
 
-## Frontend & Tech Stack
+**Caddy (`Caddyfile`):**
 
-- **Backend**: Pure Go (zero CGO) with `modernc.org/sqlite` (WAL mode) and embedded static assets via `go:embed`.
-- **Frontend**: Built with React, TypeScript, **Oink UI**, **ECharts**, and `Maple Mono NF CN`.
+```caddyfile
+probe.example.com {
+    reverse_proxy 127.0.0.1:28080
+}
+```
+
+**Nginx:**
+
+```nginx
+location /api/agent/ws {
+    proxy_pass http://127.0.0.1:28080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 300s;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:28080;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    client_max_body_size 128m;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 3600s;
+}
+```
+
+---
+
+## Building from Source
+
+Requires **Go 1.24+** and **Node.js 22+ (`pnpm`)**:
+
+```bash
+make build          # Build web UI + bin/pharos controller + local bin/pharos-agent
+make build-agents   # Cross-compile agents for linux/darwin (amd64, arm64) & windows/amd64
+make release        # Build full Linux amd64/arm64 controller + 5-platform agent suite
+make test           # Run full Go unit test suite
+```
+
+---
+
+## Tech Stack & License
+
+- **Backend**: Pure Go (zero CGO), [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite) (WAL), [`coder/websocket`](https://github.com/coder/websocket), [`gopsutil/v4`](https://github.com/shirou/gopsutil), embedded SPA via `go:embed`.
+- **Frontend**: React 19, TypeScript, Tailwind CSS v4, **Oink UI**, **Apache ECharts 6**, and `Maple Mono NF CN`.
+- **License**: Released under the [MIT License](./LICENSE).
