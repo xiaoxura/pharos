@@ -16,38 +16,42 @@ type DistroKey =
   | 'freebsd'
   | 'linux'
 
-function detectDistro(hi?: HostInfo): { key: DistroKey; label: string } | null {
+export function detectDistro(hi?: HostInfo): { key: DistroKey; name: string; label: string } | null {
   if (!hi) return null
   const raw = `${hi.platform || ''} ${hi.os || ''}`.toLowerCase().trim()
   if (!raw) return null
 
   const ver = hi.platform_version ? ` ${hi.platform_version}` : ''
   const arch = hi.arch ? ` (${hi.arch})` : ''
-  const buildLabel = (name: string) => `${name}${ver}${arch}`
+  const build = (key: DistroKey, name: string) => ({
+    key,
+    name,
+    label: `${name}${ver}${arch}`,
+  })
 
   if (raw.includes('debian') || raw.includes('raspbian')) {
-    return { key: 'debian', label: buildLabel('Debian') }
+    return build('debian', 'Debian')
   }
   if (raw.includes('ubuntu') || raw.includes('pop') || raw.includes('mint')) {
-    return { key: 'ubuntu', label: buildLabel('Ubuntu') }
+    return build('ubuntu', 'Ubuntu')
   }
   if (raw.includes('alpine')) {
-    return { key: 'alpine', label: buildLabel('Alpine Linux') }
+    return build('alpine', 'Alpine')
   }
   if (raw.includes('arch') || raw.includes('manjaro') || raw.includes('endeavour')) {
-    return { key: 'arch', label: buildLabel('Arch Linux') }
+    return build('arch', 'Arch')
   }
   if (raw.includes('rocky')) {
-    return { key: 'rocky', label: buildLabel('Rocky Linux') }
+    return build('rocky', 'Rocky')
   }
   if (raw.includes('alma')) {
-    return { key: 'almalinux', label: buildLabel('AlmaLinux') }
+    return build('almalinux', 'AlmaLinux')
   }
   if (raw.includes('centos')) {
-    return { key: 'centos', label: buildLabel('CentOS') }
+    return build('centos', 'CentOS')
   }
   if (raw.includes('fedora')) {
-    return { key: 'fedora', label: buildLabel('Fedora') }
+    return build('fedora', 'Fedora')
   }
   if (
     raw.includes('rhel') ||
@@ -57,25 +61,25 @@ function detectDistro(hi?: HostInfo): { key: DistroKey; label: string } | null {
     raw.includes('amzn') ||
     raw.includes('amazon')
   ) {
-    return { key: 'rhel', label: buildLabel(hi.platform ? hi.platform.toUpperCase() : 'RHEL') }
+    return build('rhel', hi.platform ? hi.platform.toUpperCase() : 'RHEL')
   }
   if (raw.includes('suse') || raw.includes('sles')) {
-    return { key: 'suse', label: buildLabel('openSUSE') }
+    return build('suse', 'openSUSE')
   }
   if (raw.includes('darwin') || raw.includes('mac')) {
-    return { key: 'darwin', label: buildLabel('macOS') }
+    return build('darwin', 'macOS')
   }
   if (raw.includes('windows') || raw.includes('win')) {
-    return { key: 'windows', label: buildLabel('Windows') }
+    return build('windows', 'Windows')
   }
   if (raw.includes('freebsd') || raw.includes('openbsd') || raw.includes('netbsd')) {
-    return { key: 'freebsd', label: buildLabel('FreeBSD') }
+    return build('freebsd', 'FreeBSD')
   }
 
   const fallbackName = hi.platform
     ? hi.platform.charAt(0).toUpperCase() + hi.platform.slice(1)
     : hi.os || 'Linux'
-  return { key: 'linux', label: buildLabel(fallbackName) }
+  return build('linux', fallbackName)
 }
 
 interface Props {

@@ -2,7 +2,6 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
-  EyeOff,
   GitCompare,
   LayoutDashboard,
   LayoutGrid,
@@ -10,7 +9,6 @@ import {
   LogIn,
   LogOut,
   Plus,
-  RefreshCw,
   Server,
   Star,
 } from 'lucide-react'
@@ -19,23 +17,20 @@ import {
   Button,
   Chip,
   EmptyState,
-  Progress,
   Segmented,
   Select,
   toast,
   type SelectOptions,
 } from 'oink-ui'
 import { api, setUnauthorizedHandler } from './api'
-import { BandwidthBadge } from './components/BandwidthBadge'
 import { DeployModal } from './components/DeployModal'
-import { DistroIcon } from './components/DistroIcon'
 import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
 import { GithubIcon, Logo } from './components/Logo'
 import { ConfirmModal } from './components/Modal'
 import { NodeCard } from './components/NodeCard'
 import { NodeFormModal } from './components/NodeFormModal'
-import { RegionBadge } from './components/RegionBadge'
+import { NodeTable } from './components/NodeTable'
 import { SetupView } from './components/SetupView'
 import { TablePagination, usePagination } from './components/TablePagination'
 import { ThemeToggle } from './components/ThemeToggle'
@@ -52,17 +47,7 @@ const NodeDetailView = lazyWithReload(() =>
 )
 import { useI18n } from './i18n'
 import type { AdminNode, BootstrapStatus, Incident, NodeOverview, SiteSettings } from './types'
-import {
-  billingCycleLabel,
-  currencySymbol,
-  expiryDaysLeft,
-  formatBytes,
-  formatFullDate,
-  formatPercent,
-  formatSpeed,
-  formatUptime,
-  splitTags,
-} from './utils/format'
+import { formatSpeed } from './utils/format'
 import {
   parseRoute,
   pushRoute,
@@ -85,12 +70,6 @@ const SORT_OPTIONS: SelectOptions = [
   { value: 'net_out', label: '上行速率' },
   { value: 'traffic', label: '月流量占比' },
 ]
-
-function metricTone(pct: number): 'accent' | 'warning' | 'danger' {
-  if (pct >= 90) return 'danger'
-  if (pct >= 75) return 'warning'
-  return 'accent'
-}
 
 export function App() {
   const { t, tf } = useI18n()
@@ -986,201 +965,13 @@ export function App() {
               </div>
             ) : viewMode === 'table' ? (
               <div className="ph-card overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[680px] text-left text-xs ph-table">
-                    <thead>
-                      <tr>
-                        <th className="py-3 px-4">{t('节点')}</th>
-                        <th className="py-3 px-3">CPU</th>
-                        <th className="py-3 px-3">{t('内存')}</th>
-                        <th className="py-3 px-3">{t('磁盘')}</th>
-                        <th className="py-3 px-3">{t('月流量')}</th>
-                        <th className="py-3 px-3">{t('实时网速')}</th>
-                        <th className="py-3 px-3">{t('负载 / 在线')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {dashboardPager.items.map((n) => {
-                        const m = n.latest
-                        const hi = n.host_info
-                        return (
-                          <tr
-                            key={n.id}
-                            onClick={() => navigate({ page: 'detail', nodeId: n.id })}
-                            className="ph-row-hover transition-colors cursor-pointer"
-                          >
-                            <td className="py-3 px-4">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor: n.online
-                                      ? 'var(--ok-success)'
-                                      : 'var(--ok-text-3)',
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    toggleFavorite(n.id)
-                                  }}
-                                  title={favoriteSet.has(n.id) ? t('取消收藏置顶') : t('收藏置顶')}
-                                  aria-label={favoriteSet.has(n.id) ? t('取消收藏置顶') : t('收藏置顶')}
-                                  className={`inline-flex items-center justify-center w-4 h-4 rounded transition-colors cursor-pointer shrink-0 ${
-                                    favoriteSet.has(n.id)
-                                      ? 'text-amber-400'
-                                      : 'ph-text-3 hover:text-[var(--ok-text)]'
-                                  }`}
-                                >
-                                  <Star
-                                    className={`w-3.5 h-3.5 ${favoriteSet.has(n.id) ? 'fill-amber-400' : ''}`}
-                                  />
-                                </button>
-                                <DistroIcon hostInfo={hi} className="w-3.5 h-3.5 shrink-0" />
-                                <RegionBadge code={n.region} />
-                                <span className="font-medium ph-text">{n.name}</span>
-                                {n.hide_for_guest && (
-                                  <span
-                                    title={t('对游客隐藏')}
-                                    className="inline-flex items-center ph-text-3"
-                                  >
-                                    <EyeOff className="w-3 h-3" />
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] ph-text-3 pl-4 mt-0.5">
-                                {hi
-                                  ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
-                                  : t('等待上报')}
-                              </div>
-                              {(() => {
-                                const tagList = splitTags(n.tags)
-                                const expDays = expiryDaysLeft(n.billing?.expires_at)
-                                const hasPrice = (n.billing?.price ?? 0) > 0
-                                const hasBw = (n.bandwidth_in_mbps ?? 0) > 0 || (n.bandwidth_out_mbps ?? 0) > 0
-                                if (!hasBw && tagList.length === 0 && expDays === null && !hasPrice) return null
-                                return (
-                                  <div className="pl-4 mt-1 flex flex-wrap items-center gap-1">
-                                    <BandwidthBadge
-                                      inMbps={n.bandwidth_in_mbps}
-                                      outMbps={n.bandwidth_out_mbps}
-                                    />
-                                    {tagList.map((tag) => (
-                                      <span
-                                        key={tag}
-                                        className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 leading-none"
-                                      >
-                                        {tag}
-                                      </span>
-                                    ))}
-                                    {hasPrice && n.billing && (
-                                      <span className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 tabular leading-none">
-                                        {currencySymbol(n.billing.currency)}
-                                        {n.billing.price}
-                                        {n.billing.cycle ? `/${t(billingCycleLabel(n.billing.cycle))}` : ''}
-                                      </span>
-                                    )}
-                                    {expDays !== null && (
-                                      <span
-                                        title={`${formatFullDate(n.billing?.expires_at)}${n.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
-                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] tabular leading-none"
-                                        style={{
-                                          color:
-                                            expDays <= 0
-                                              ? 'var(--ok-danger-text)'
-                                              : expDays <= 7
-                                                ? 'var(--ok-warning-text)'
-                                                : 'var(--ok-text-2)',
-                                        }}
-                                      >
-                                        {n.billing?.auto_renew && <RefreshCw className="w-2.5 h-2.5" />}
-                                        <span>{expDays <= 0 ? t('已到期') : tf('剩余 {0} 天', expDays)}</span>
-                                      </span>
-                                    )}
-                                  </div>
-                                )
-                              })()}
-                            </td>
-                            <td className="py-3 px-3 tabular">
-                              <div className="font-medium ph-text mb-1">
-                                {n.online || m ? formatPercent(m?.cpu_percent) : '-'}
-                              </div>
-                              <div className="w-16">
-                                <Progress
-                                  size="sm"
-                                  value={n.online ? Math.min(100, m?.cpu_percent ?? 0) : 0}
-                                  tone={metricTone(m?.cpu_percent ?? 0)}
-                                  noDoneState
-                                  label="CPU"
-                                />
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 tabular">
-                              <div className="font-medium ph-text mb-1">
-                                {n.online || m ? formatPercent(m?.mem_percent) : '-'}
-                              </div>
-                              <div className="w-16">
-                                <Progress
-                                  size="sm"
-                                  value={n.online ? Math.min(100, m?.mem_percent ?? 0) : 0}
-                                  tone={metricTone(m?.mem_percent ?? 0)}
-                                  noDoneState
-                                  label="内存"
-                                />
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 tabular">
-                              <div className="font-medium ph-text mb-1">
-                                {n.online || m ? formatPercent(m?.disk_percent) : '-'}
-                              </div>
-                              <div className="w-16">
-                                <Progress
-                                  size="sm"
-                                  value={n.online ? Math.min(100, m?.disk_percent ?? 0) : 0}
-                                  tone={metricTone(m?.disk_percent ?? 0)}
-                                  noDoneState
-                                  label="磁盘"
-                                />
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 tabular">
-                              {n.traffic && n.traffic.limit_bytes > 0 ? (
-                                <div className="min-w-28 space-y-1">
-                                  <div className="ph-text">
-                                    {formatBytes(n.traffic.used_total)} /{' '}
-                                    {formatBytes(n.traffic.limit_bytes)}
-                                  </div>
-                                  <Progress
-                                    size="sm"
-                                    value={Math.min(100, n.traffic.used_percent)}
-                                    tone={metricTone(n.traffic.used_percent)}
-                                    noDoneState
-                                    label="月流量"
-                                  />
-                                </div>
-                              ) : (
-                                <span className="ph-text-2">
-                                  {formatBytes(n.traffic?.used_total)} / {t('不限')}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 px-3 tabular ph-text-2 whitespace-nowrap">
-                              <div>↓ {formatSpeed(m?.net_in_speed)}</div>
-                              <div className="ph-text-3">↑ {formatSpeed(m?.net_out_speed)}</div>
-                            </td>
-                            <td className="py-3 px-3 tabular ph-text-2 whitespace-nowrap">
-                              <div>Load {m ? m.load1.toFixed(2) : '-'}</div>
-                              <div className="ph-text-3">
-                                {n.online ? formatUptime(m?.uptime) : t('离线')}
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <NodeTable
+                  items={dashboardPager.items}
+                  allNodes={filteredNodes}
+                  favoriteSet={favoriteSet}
+                  onToggleFavorite={toggleFavorite}
+                  onSelect={(nodeId) => navigate({ page: 'detail', nodeId })}
+                />
                 {showDashboardPagination && (
                   <TablePagination
                     total={dashboardPager.total}
