@@ -63,6 +63,12 @@ type Hub struct {
 	agents  map[string]*liveAgent
 	latest  map[string]*model.MetricSnapshot // survives brief disconnects
 	traffic map[string]*store.TrafficState   // real-time per-node cycle traffic state
+
+	probeCacheMu    sync.Mutex
+	probeCache      map[string]*model.NodeProbeSummary
+	probeCacheNodes map[string]struct{}
+	probeCacheAt    time.Time
+	probeCacheVer   uint64
 }
 
 func NewHub(st *store.Store, logger *slog.Logger) *Hub {
@@ -295,6 +301,8 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 				}
 				if err := h.store.InsertProbeResults(ctx, nodeID, sanitized); err != nil {
 					h.logger.Error("insert probe results failed", "node_id", nodeID, "err", err)
+				} else {
+					h.InvalidateProbeCache()
 				}
 			}
 		case "ping":
@@ -312,6 +320,7 @@ func (h *Hub) HandleAgent(ctx context.Context, nodeID string, conn *websocket.Co
 
 // BroadcastProbes pushes each online agent its latest assigned enabled probe targets.
 func (h *Hub) BroadcastProbes(ctx context.Context) {
+	h.InvalidateProbeCache()
 	allTargets, err := h.store.ListProbeTargets(ctx, true)
 	if err != nil {
 		return
@@ -418,6 +427,7 @@ func (h *Hub) ResetRuntime(ctx context.Context) {
 	h.latest = make(map[string]*model.MetricSnapshot)
 	h.traffic = make(map[string]*store.TrafficState)
 	h.mu.Unlock()
+	h.InvalidateProbeCache()
 
 	if cfg, err := h.store.GetSettings(ctx); err == nil {
 		h.SetOfflineThreshold(cfg.OfflineThresholdSec)
@@ -434,6 +444,7 @@ func (h *Hub) DisconnectNode(nodeID string) {
 	delete(h.latest, nodeID)
 	delete(h.traffic, nodeID)
 	h.mu.Unlock()
+	h.InvalidateProbeCache()
 	if la != nil {
 		closeAgentConnAsync(la.conn, websocket.StatusPolicyViolation, "token rotated or node deleted")
 	}
@@ -458,6 +469,14 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 	}
 
 	uptimeMap, _ := h.store.GetUptime30dMap(ctx)
+	nodeIDs := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if !includePrivate && n.HideForGuest {
+			continue
+		}
+		nodeIDs = append(nodeIDs, n.ID)
+	}
+	probeMap := h.getNodeProbeCards(ctx, nodeIDs)
 
 	now := time.Now()
 	threshold := h.OfflineThreshold()
@@ -484,6 +503,7 @@ func (h *Hub) BuildOverviews(ctx context.Context, includePrivate bool) ([]model.
 			HostInfo:     n.HostInfo,
 			Traffic:      n.Traffic,
 			Billing:      n.Billing,
+			Probes:       probeMap[n.ID],
 			Uptime30d:    uptimeMap[n.ID],
 			CreatedAt:    n.CreatedAt,
 		}
@@ -610,6 +630,9 @@ func (h *Hub) BuildNodeOverview(ctx context.Context, nodeID string, includePriva
 		ov.Region = ov.HostInfo.GeoCountryCode
 	}
 	ov.Uptime30d = h.store.GetUptime30d(ctx, n.ID)
+	if pm := h.getNodeProbeCards(ctx, []string{n.ID}); pm != nil {
+		ov.Probes = pm[n.ID]
+	}
 	if !includePrivate {
 		redactOverview(&ov)
 	}
@@ -646,6 +669,58 @@ func applyPeerIPFallback(hi *model.HostInfo, peerIP string) {
 	} else if addr.Is6() && hi.PublicIPv6 == "" {
 		hi.PublicIPv6 = addr.String()
 	}
+}
+
+func (h *Hub) InvalidateProbeCache() {
+	h.probeCacheMu.Lock()
+	h.probeCacheVer++
+	h.probeCache = nil
+	h.probeCacheNodes = nil
+	h.probeCacheAt = time.Time{}
+	h.probeCacheMu.Unlock()
+}
+
+func (h *Hub) getNodeProbeCards(ctx context.Context, nodeIDs []string) map[string]*model.NodeProbeSummary {
+	if len(nodeIDs) == 0 {
+		return nil
+	}
+	const probeCacheTTL = 4 * time.Second
+
+	h.probeCacheMu.Lock()
+	ver := h.probeCacheVer
+	if h.probeCache != nil && time.Since(h.probeCacheAt) <= probeCacheTTL {
+		allCovered := true
+		for _, id := range nodeIDs {
+			if _, ok := h.probeCacheNodes[id]; !ok {
+				allCovered = false
+				break
+			}
+		}
+		if allCovered {
+			cached := h.probeCache
+			h.probeCacheMu.Unlock()
+			return cached
+		}
+	}
+	h.probeCacheMu.Unlock()
+
+	cards, err := h.store.RecentNodeProbeCards(ctx, nodeIDs, store.DefaultProbeCardBars)
+	if err != nil {
+		return nil
+	}
+	covered := make(map[string]struct{}, len(nodeIDs))
+	for _, id := range nodeIDs {
+		covered[id] = struct{}{}
+	}
+
+	h.probeCacheMu.Lock()
+	if h.probeCacheVer == ver {
+		h.probeCache = cards
+		h.probeCacheNodes = covered
+		h.probeCacheAt = time.Now()
+	}
+	h.probeCacheMu.Unlock()
+	return cards
 }
 
 func (h *Hub) IsOnline(nodeID string) bool {

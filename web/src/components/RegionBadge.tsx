@@ -57,11 +57,11 @@ const NORDIC_FLAGS: Record<string, [string, string, string?]> = {
   IS: ['#02529c', '#ffffff', '#dc1e35'],
 }
 
-export function FlagSvg({ code }: { code: string }) {
+export function FlagSvg({ code, className = FLAG_CLS }: { code: string; className?: string }) {
   if (H3_FLAGS[code]) {
     const [c1, c2, c3] = H3_FLAGS[code]
     return (
-      <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+      <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
         <rect width="24" height="5.34" fill={c1} />
         <rect y="5.33" width="24" height="5.34" fill={c2} />
         <rect y="10.66" width="24" height="5.34" fill={c3} />
@@ -71,7 +71,7 @@ export function FlagSvg({ code }: { code: string }) {
   if (V3_FLAGS[code]) {
     const [c1, c2, c3] = V3_FLAGS[code]
     return (
-      <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+      <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
         <rect width="8" height="16" fill={c1} />
         <rect x="8" width="8" height="16" fill={c2} />
         <rect x="16" width="8" height="16" fill={c3} />
@@ -81,7 +81,7 @@ export function FlagSvg({ code }: { code: string }) {
   if (H2_FLAGS[code]) {
     const [c1, c2] = H2_FLAGS[code]
     return (
-      <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+      <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
         <rect width="24" height="8" fill={c1} />
         <rect y="8" width="24" height="8" fill={c2} />
       </svg>
@@ -90,7 +90,7 @@ export function FlagSvg({ code }: { code: string }) {
   if (NORDIC_FLAGS[code]) {
     const [bg, cross, inner] = NORDIC_FLAGS[code]
     return (
-      <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+      <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
         <rect width="24" height="16" fill={bg} />
         <rect x="6.5" width="3.8" height="16" fill={cross} />
         <rect y="6.1" width="24" height="3.8" fill={cross} />
@@ -107,14 +107,14 @@ export function FlagSvg({ code }: { code: string }) {
   switch (code) {
     case 'JP':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <circle cx="12" cy="8" r="4.5" fill="#bc002d" />
         </svg>
       )
     case 'CN':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#de2910" />
           <polygon
             points="5,2.4 5.7,4.5 7.9,4.5 6.1,5.8 6.8,7.9 5,6.6 3.2,7.9 3.9,5.8 2.1,4.5 4.3,4.5"
@@ -128,7 +128,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'HK':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#de2910" />
           <g fill="#fff" transform="translate(12,8)">
             <ellipse cx="0" cy="-3.2" rx="1.2" ry="2.4" />
@@ -141,7 +141,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'MO':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#00785e" />
           <circle cx="12" cy="8.8" r="3.2" fill="#fff" />
           <circle cx="12" cy="3.6" r="0.9" fill="#ffde00" />
@@ -151,7 +151,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'TW':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fe0000" />
           <rect width="12" height="8.5" fill="#000095" />
           <circle cx="6" cy="4.25" r="2.1" fill="#fff" />
@@ -159,7 +159,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'US':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <rect y="0" width="24" height="1.5" fill="#b22234" />
           <rect y="3" width="24" height="1.5" fill="#b22234" />
@@ -172,7 +172,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'SG':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="8" fill="#ef3340" />
           <rect y="8" width="24" height="8" fill="#fff" />
           <circle cx="5.2" cy="4" r="2.3" fill="#fff" />
@@ -184,7 +184,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'KR':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <path
             d="M12 4.2 A3.8 3.8 0 0 1 12 11.8 A1.9 1.9 0 0 1 12 8 A1.9 1.9 0 0 0 12 4.2 Z"
@@ -198,7 +198,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'GB':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#012169" />
           <path d="M0 0 L24 16 M24 0 L0 16" stroke="#fff" strokeWidth="3" />
           <path d="M0 0 L24 16 M24 0 L0 16" stroke="#c8102e" strokeWidth="1.4" />
@@ -208,7 +208,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'CA':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="6" height="16" fill="#ff0000" />
           <rect x="6" width="12" height="16" fill="#fff" />
           <rect x="18" width="6" height="16" fill="#ff0000" />
@@ -221,7 +221,7 @@ export function FlagSvg({ code }: { code: string }) {
     case 'AU':
     case 'NZ':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#00008b" />
           <path d="M0 0 L10 8 M10 0 L0 8" stroke="#fff" strokeWidth="1.4" />
           <path d="M5 0 V8 M0 4 H10" stroke="#fff" strokeWidth="2.2" />
@@ -234,7 +234,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'CH':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#da291c" />
           <rect x="10.3" y="3.5" width="3.4" height="9" fill="#fff" />
           <rect x="7.5" y="6.3" width="9" height="3.4" fill="#fff" />
@@ -242,7 +242,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'TR':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#e30a17" />
           <circle cx="9.5" cy="8" r="3.8" fill="#fff" />
           <circle cx="10.8" cy="8" r="3" fill="#e30a17" />
@@ -251,7 +251,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'IN':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="5.33" fill="#ff9933" />
           <rect y="5.33" width="24" height="5.34" fill="#fff" />
           <rect y="10.67" width="24" height="5.33" fill="#138808" />
@@ -260,7 +260,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'BR':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#009c3b" />
           <polygon points="12,2 21.5,8 12,14 2.5,8" fill="#ffdf00" />
           <circle cx="12" cy="8" r="3.2" fill="#002776" />
@@ -268,7 +268,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'ES':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="4" fill="#aa151b" />
           <rect y="4" width="24" height="8" fill="#f1bf00" />
           <rect y="12" width="24" height="4" fill="#aa151b" />
@@ -276,7 +276,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'PT':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="9.5" height="16" fill="#006600" />
           <rect x="9.5" width="14.5" height="16" fill="#ff0000" />
           <circle cx="9.5" cy="8" r="2.6" fill="#ffcc00" />
@@ -284,7 +284,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'VN':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#da251d" />
           <polygon
             points="12,3.4 13.1,6.9 16.8,6.9 13.8,9 14.9,12.5 12,10.3 9.1,12.5 10.2,9 7.2,6.9 10.9,6.9"
@@ -294,7 +294,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'TH':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#a51931" />
           <rect y="2.6" width="24" height="10.8" fill="#fff" />
           <rect y="5.2" width="24" height="5.6" fill="#2d2a4a" />
@@ -302,7 +302,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'MY':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <rect y="0" width="24" height="2" fill="#cc0001" />
           <rect y="4" width="24" height="2" fill="#cc0001" />
@@ -315,7 +315,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'PH':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="8" fill="#0038a8" />
           <rect y="8" width="24" height="8" fill="#ce1126" />
           <polygon points="0,0 10,8 0,16" fill="#fff" />
@@ -324,7 +324,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'KH':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="4" fill="#032ea1" />
           <rect y="4" width="24" height="8" fill="#e00025" />
           <rect y="12" width="24" height="4" fill="#032ea1" />
@@ -333,7 +333,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'CZ':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="8" fill="#fff" />
           <rect y="8" width="24" height="8" fill="#d7141a" />
           <polygon points="0,0 11,8 0,16" fill="#11457e" />
@@ -341,7 +341,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'GR':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#0d5eaf" />
           <rect y="2" width="24" height="1.8" fill="#fff" />
           <rect y="5.6" width="24" height="1.8" fill="#fff" />
@@ -354,7 +354,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'AE':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="5.33" fill="#00732f" />
           <rect y="5.33" width="24" height="5.34" fill="#fff" />
           <rect y="10.67" width="24" height="5.33" fill="#18181b" />
@@ -363,7 +363,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'KW':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="5.33" fill="#007a3d" />
           <rect y="5.33" width="24" height="5.34" fill="#fff" />
           <rect y="10.67" width="24" height="5.33" fill="#ce1126" />
@@ -372,7 +372,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'OM':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="5.33" fill="#fff" />
           <rect y="5.33" width="24" height="5.34" fill="#db161b" />
           <rect y="10.67" width="24" height="5.33" fill="#008000" />
@@ -381,7 +381,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'SA':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#006c35" />
           <rect x="5" y="6.5" width="14" height="1.5" rx="0.7" fill="#fff" />
           <rect x="7" y="9.8" width="10" height="1" rx="0.5" fill="#fff" />
@@ -389,7 +389,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'IL':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <rect y="1.8" width="24" height="2" fill="#0038b8" />
           <rect y="12.2" width="24" height="2" fill="#0038b8" />
@@ -399,21 +399,21 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'QA':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#8d1b3d" />
           <polygon points="0,0 7,0 9,2 7,4 9,6 7,8 9,10 7,12 9,14 7,16 0,16" fill="#fff" />
         </svg>
       )
     case 'BH':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#ce1126" />
           <polygon points="0,0 7,0 9.5,2 7,4 9.5,6 7,8 9.5,10 7,12 9.5,14 7,16 0,16" fill="#fff" />
         </svg>
       )
     case 'CL':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="8" fill="#fff" />
           <rect y="8" width="24" height="8" fill="#d52b1e" />
           <rect width="8" height="8" fill="#0039a6" />
@@ -422,7 +422,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'PA':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <rect x="12" width="12" height="8" fill="#d21034" />
           <rect y="8" width="12" height="8" fill="#005293" />
@@ -432,7 +432,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'ZA':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="8" fill="#e03c31" />
           <rect y="8" width="24" height="8" fill="#001489" />
           <path d="M0 0 L10 8 L0 16" fill="#18181b" />
@@ -441,7 +441,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'KE':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="4.8" fill="#18181b" />
           <rect y="5.6" width="24" height="4.8" fill="#bb0000" />
           <rect y="11.2" width="24" height="4.8" fill="#006600" />
@@ -450,7 +450,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'MA':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#c1272d" />
           <polygon
             points="12,4.5 13.8,10.5 8.8,6.8 15.2,6.8 10.2,10.5"
@@ -462,7 +462,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'PK':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="6" height="16" fill="#fff" />
           <rect x="6" width="18" height="16" fill="#01411c" />
           <circle cx="14.5" cy="8" r="3.4" fill="#fff" />
@@ -471,14 +471,14 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'BD':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#006a4e" />
           <circle cx="10.8" cy="8" r="4" fill="#f42a41" />
         </svg>
       )
     case 'LK':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#ffbe29" />
           <rect x="1.5" y="1.5" width="3.5" height="13" fill="#00534e" />
           <rect x="5" y="1.5" width="3.5" height="13" fill="#eb7400" />
@@ -487,14 +487,14 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'KZ':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#00afca" />
           <circle cx="12" cy="7.5" r="2.8" fill="#fec50c" />
         </svg>
       )
     case 'GE':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <rect x="10.4" width="3.2" height="16" fill="#ff0000" />
           <rect y="6.4" width="24" height="3.2" fill="#ff0000" />
@@ -506,7 +506,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'BY':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="10.5" fill="#d22730" />
           <rect y="10.5" width="24" height="5.5" fill="#009739" />
           <rect width="3.5" height="16" fill="#fff" />
@@ -514,7 +514,7 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'CY':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="24" height="16" fill="#fff" />
           <ellipse cx="12" cy="7.5" rx="4.5" ry="2.6" fill="#d57800" />
           <path d="M8.5 11.5 Q12 13.5 15.5 11.5" fill="none" stroke="#4e5b31" strokeWidth="1.2" />
@@ -522,14 +522,14 @@ export function FlagSvg({ code }: { code: string }) {
       )
     case 'MT':
       return (
-        <svg viewBox="0 0 24 16" className={FLAG_CLS} aria-hidden="true">
+        <svg viewBox="0 0 24 16" className={className} aria-hidden="true">
           <rect width="12" height="16" fill="#fff" />
           <rect x="12" width="12" height="16" fill="#cf142b" />
           <rect x="2.2" y="2.2" width="2.4" height="2.4" fill="#a1a1aa" />
         </svg>
       )
     default:
-      return <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+      return <Globe className={className || 'w-3.5 h-3.5 text-zinc-400 shrink-0'} />
   }
 }
 

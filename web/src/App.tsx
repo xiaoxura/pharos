@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Star,
 } from 'lucide-react'
 import {
   Badge,
@@ -27,10 +28,12 @@ import {
 import { api, setUnauthorizedHandler } from './api'
 import { BandwidthBadge } from './components/BandwidthBadge'
 import { DeployModal } from './components/DeployModal'
+import { DistroIcon } from './components/DistroIcon'
 import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
 import { GithubIcon, Logo } from './components/Logo'
 import { ConfirmModal } from './components/Modal'
+import { NodeCard } from './components/NodeCard'
 import { NodeFormModal } from './components/NodeFormModal'
 import { RegionBadge } from './components/RegionBadge'
 import { SetupView } from './components/SetupView'
@@ -52,7 +55,6 @@ import type { AdminNode, BootstrapStatus, Incident, NodeOverview, SiteSettings }
 import {
   billingCycleLabel,
   currencySymbol,
-  daysUntil,
   expiryDaysLeft,
   formatBytes,
   formatFullDate,
@@ -60,7 +62,6 @@ import {
   formatSpeed,
   formatUptime,
   splitTags,
-  trafficModeShort,
 } from './utils/format'
 import {
   parseRoute,
@@ -71,6 +72,7 @@ import {
 } from './utils/route'
 
 const GITHUB_URL = 'https://github.com/xiaoxura/pharos'
+const FAVORITE_NODES_KEY = 'pharos_favorite_nodes'
 
 type ViewMode = 'card' | 'table'
 type SortKey = 'default' | 'cpu' | 'mem' | 'net_in' | 'net_out' | 'traffic'
@@ -110,6 +112,29 @@ export function App() {
   })
   const [sortBy, setSortBy] = useState<SortKey>('default')
   const [showLoginModal, setShowLoginModal] = useState(false)
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(FAVORITE_NODES_KEY)
+      const parsed = raw ? (JSON.parse(raw) as unknown) : []
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+    } catch {
+      return []
+    }
+  })
+
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds])
+
+  const toggleFavorite = useCallback((nodeId: string) => {
+    setFavoriteIds((prev) => {
+      const next = prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId]
+      try {
+        window.localStorage.setItem(FAVORITE_NODES_KEY, JSON.stringify(next))
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next
+    })
+  }, [])
 
   const navigate = useCallback((next: AppRoute, replace = false) => {
     pushRoute(next, replace)
@@ -358,26 +383,42 @@ export function App() {
     return out
   }, [groupOrder, groups])
 
+  const favoriteCount = useMemo(
+    () => nodes.reduce((acc, n) => acc + (favoriteSet.has(n.id) ? 1 : 0), 0),
+    [nodes, favoriteSet],
+  )
+
   useEffect(() => {
+    if (activeGroup === '__favorites__' && favoriteCount === 0) {
+      setActiveGroup('ALL')
+      return
+    }
     if (
       activeGroup !== 'ALL' &&
+      activeGroup !== '__favorites__' &&
       activeGroup !== '__ungrouped__' &&
       !groups.includes(activeGroup)
     ) {
       setActiveGroup('ALL')
     }
-  }, [activeGroup, groups])
+  }, [activeGroup, groups, favoriteCount])
 
   const filteredNodes = useMemo(() => {
     const base =
       activeGroup === 'ALL'
         ? nodes
-        : activeGroup === '__ungrouped__'
-          ? nodes.filter((n) => !n.group_name)
-          : nodes.filter((n) => n.group_name === activeGroup)
-    if (sortBy === 'default') return base
+        : activeGroup === '__favorites__'
+          ? nodes.filter((n) => favoriteSet.has(n.id))
+          : activeGroup === '__ungrouped__'
+            ? nodes.filter((n) => !n.group_name)
+            : nodes.filter((n) => n.group_name === activeGroup)
+    if (sortBy === 'default' && favoriteCount === 0) return base
     const copy = [...base]
     copy.sort((a, b) => {
+      const aFav = favoriteSet.has(a.id)
+      const bFav = favoriteSet.has(b.id)
+      if (aFav !== bFav) return aFav ? -1 : 1
+      if (sortBy === 'default') return 0
       if (a.online !== b.online) return a.online ? -1 : 1
       switch (sortBy) {
         case 'cpu':
@@ -395,7 +436,7 @@ export function App() {
       }
     })
     return copy
-  }, [nodes, activeGroup, sortBy])
+  }, [nodes, activeGroup, sortBy, favoriteSet, favoriteCount])
 
   const dashboardPager = usePagination(filteredNodes, 12)
   const showDashboardPagination =
@@ -810,7 +851,7 @@ export function App() {
 
             {/* Toolbar: group filter + sort + card/table switch + add node */}
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
-              {groups.length > 0 && (
+              {(groups.length > 0 || favoriteCount > 0) && (
                 <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0 -mx-0.5 px-0.5">
                   <Chip
                     selected={activeGroup === 'ALL'}
@@ -818,6 +859,19 @@ export function App() {
                   >
                     {t('全部')} ({nodes.length})
                   </Chip>
+                  {favoriteCount > 0 && (
+                    <Chip
+                      selected={activeGroup === '__favorites__'}
+                      onClick={() => setActiveGroup('__favorites__')}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                        <span>
+                          {t('收藏')} ({favoriteCount})
+                        </span>
+                      </span>
+                    </Chip>
+                  )}
                   {groups.map((g) => (
                     <Chip
                       key={g}
@@ -965,6 +1019,25 @@ export function App() {
                                       : 'var(--ok-text-3)',
                                   }}
                                 />
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    toggleFavorite(n.id)
+                                  }}
+                                  title={favoriteSet.has(n.id) ? t('取消收藏置顶') : t('收藏置顶')}
+                                  aria-label={favoriteSet.has(n.id) ? t('取消收藏置顶') : t('收藏置顶')}
+                                  className={`inline-flex items-center justify-center w-4 h-4 rounded transition-colors cursor-pointer shrink-0 ${
+                                    favoriteSet.has(n.id)
+                                      ? 'text-amber-400'
+                                      : 'ph-text-3 hover:text-[var(--ok-text)]'
+                                  }`}
+                                >
+                                  <Star
+                                    className={`w-3.5 h-3.5 ${favoriteSet.has(n.id) ? 'fill-amber-400' : ''}`}
+                                  />
+                                </button>
+                                <DistroIcon hostInfo={hi} className="w-3.5 h-3.5 shrink-0" />
                                 <RegionBadge code={n.region} />
                                 <span className="font-medium ph-text">{n.name}</span>
                                 {n.hide_for_guest && (
@@ -1121,197 +1194,16 @@ export function App() {
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-                  {dashboardPager.items.map((n) => {
-                  const m = n.latest
-                  const hi = n.host_info
-                  return (
-                    <div
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 items-start">
+                  {dashboardPager.items.map((n) => (
+                    <NodeCard
                       key={n.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => navigate({ page: 'detail', nodeId: n.id })}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          navigate({ page: 'detail', nodeId: n.id })
-                        }
-                      }}
-                      className="text-left ph-card-interactive p-4 sm:p-5 space-y-3.5 sm:space-y-4 cursor-pointer group"
-                    >
-                      {/* Card header */}
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{
-                                backgroundColor: n.online
-                                  ? 'var(--ok-success)'
-                                  : 'var(--ok-text-3)',
-                              }}
-                            />
-                            <span className="font-medium text-sm ph-text truncate">{n.name}</span>
-                            {n.hide_for_guest && (
-                              <span
-                                title={t('对游客隐藏')}
-                                className="inline-flex items-center ph-text-3 shrink-0"
-                              >
-                                <EyeOff className="w-3 h-3" />
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] ph-text-3 mt-1 truncate">
-                            {hi
-                              ? `${hi.platform || hi.os} · ${hi.cpu_cores}C / ${formatBytes(hi.mem_total)}`
-                              : t('等待首次上报')}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <RegionBadge code={n.region} />
-                          <span className="text-[11px] ph-text-3 tabular">
-                            {n.online ? formatUptime(m?.uptime) : t('离线')}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Public tags & billing pills */}
-                      {(() => {
-                        const tagList = splitTags(n.tags)
-                        const expDays = expiryDaysLeft(n.billing?.expires_at)
-                        const hasPrice = (n.billing?.price ?? 0) > 0
-                        const hasBw = (n.bandwidth_in_mbps ?? 0) > 0 || (n.bandwidth_out_mbps ?? 0) > 0
-                        if (!hasBw && tagList.length === 0 && expDays === null && !hasPrice) return null
-                        return (
-                          <div className="flex flex-wrap items-center gap-1.5 -mt-1">
-                            <BandwidthBadge
-                              inMbps={n.bandwidth_in_mbps}
-                              outMbps={n.bandwidth_out_mbps}
-                            />
-                            {tagList.map((tag) => (
-                              <span
-                                key={tag}
-                                className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 leading-tight"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                            {hasPrice && n.billing && (
-                              <span className="px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] ph-text-2 tabular leading-tight">
-                                {currencySymbol(n.billing.currency)}
-                                {n.billing.price}
-                                {n.billing.cycle ? `/${t(billingCycleLabel(n.billing.cycle))}` : ''}
-                              </span>
-                            )}
-                            {expDays !== null && (
-                              <span
-                                title={`${formatFullDate(n.billing?.expires_at)}${n.billing?.auto_renew ? ` · ${t('自动续费')}` : ''}`}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--ok-fill)] text-[10px] tabular leading-tight"
-                                style={{
-                                  color:
-                                    expDays <= 0
-                                      ? 'var(--ok-danger-text)'
-                                      : expDays <= 7
-                                        ? 'var(--ok-warning-text)'
-                                        : 'var(--ok-text-2)',
-                                }}
-                              >
-                                {n.billing?.auto_renew && <RefreshCw className="w-2.5 h-2.5" />}
-                                <span>{expDays <= 0 ? t('已到期') : tf('剩余 {0} 天', expDays)}</span>
-                              </span>
-                            )}
-                          </div>
-                        )
-                      })()}
-
-                      {/* Metric bars */}
-                      <div className="space-y-2.5">
-                        {[
-                          { label: t('CPU'), val: m?.cpu_percent ?? 0 },
-                          { label: t('内存'), val: m?.mem_percent ?? 0 },
-                          { label: t('磁盘'), val: m?.disk_percent ?? 0 },
-                        ].map((item) => (
-                          <div key={item.label} className="space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="ph-text-2">{item.label}</span>
-                              <span className="ph-text font-medium tabular">
-                                {n.online || m ? formatPercent(item.val) : '-'}
-                              </span>
-                            </div>
-                            <Progress
-                              size="sm"
-                              value={n.online ? Math.min(100, Math.max(0, item.val)) : 0}
-                              tone={metricTone(item.val)}
-                              noDoneState
-                              label={item.label}
-                            />
-                          </div>
-                        ))}
-
-                        {n.traffic && n.traffic.limit_bytes > 0 ? (
-                          <div className="space-y-1.5 pt-0.5">
-                            <div className="flex items-center justify-between text-xs gap-2">
-                              <span className="ph-text-2 inline-flex items-center gap-1">
-                                {n.traffic.reset_day === 0 || (n.traffic.monthly_add_bytes ?? 0) > 0
-                                  ? t('累计流量')
-                                  : t('月流量')}
-                                <span className="text-[10px] ph-text-3">
-                                  ({trafficModeShort(n.traffic.mode)})
-                                </span>
-                              </span>
-                              <span className="ph-text font-medium tabular truncate">
-                                {formatBytes(n.traffic.used_total)} /{' '}
-                                {formatBytes(n.traffic.limit_bytes)}
-                                <span className="ph-text-3 font-normal ml-1">
-                                  {n.traffic.used_percent.toFixed(1)}%
-                                </span>
-                              </span>
-                            </div>
-                            <Progress
-                              size="sm"
-                              value={Math.min(100, Math.max(0, n.traffic.used_percent))}
-                              tone={metricTone(n.traffic.used_percent)}
-                              noDoneState
-                              label="月流量"
-                            />
-                            <div className="flex items-center justify-between text-[11px] ph-text-3 tabular">
-                              <span>{t('剩余')} {formatBytes(n.traffic.remaining_bytes)}</span>
-                              <span>
-                                {n.traffic.reset_day === 0
-                                  ? t('不清零')
-                                  : (n.traffic.monthly_add_bytes ?? 0) > 0
-                                    ? tf(
-                                        '{0} 天后 +{1}',
-                                        daysUntil(n.traffic.next_reset_at),
-                                        formatBytes(n.traffic.monthly_add_bytes),
-                                      )
-                                    : tf('{0} 天后重置', daysUntil(n.traffic.next_reset_at))}
-                              </span>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-between text-xs pt-0.5 ph-text-2">
-                            <span>{n.traffic?.reset_day === 0 ? t('累计流量') : t('周期流量')}</span>
-                            <span className="tabular ph-text">
-                              {formatBytes(n.traffic?.used_total)}
-                              <span className="ph-text-3 ml-1">/ {t('不限')}</span>
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Footer: speed & load */}
-                      <div className="pt-2.5 border-t ph-border flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs ph-text-2 tabular">
-                        <div className="flex items-center gap-2.5 sm:gap-3 whitespace-nowrap">
-                          <span>↓ {formatSpeed(m?.net_in_speed)}</span>
-                          <span>↑ {formatSpeed(m?.net_out_speed)}</span>
-                        </div>
-                        <span className="whitespace-nowrap">Load {m ? m.load1.toFixed(2) : '-'}</span>
-                      </div>
-                    </div>
-                  )
-                })}
+                      node={n}
+                      isFavorite={favoriteSet.has(n.id)}
+                      onToggleFavorite={toggleFavorite}
+                      onSelect={(nodeId) => navigate({ page: 'detail', nodeId })}
+                    />
+                  ))}
                 </div>
                 {showDashboardPagination && (
                   <div className="ph-card">

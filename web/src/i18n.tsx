@@ -922,6 +922,19 @@ export const EN: Record<string, string> = {
   '点击切换在图表中的显示状态': 'Click to toggle visibility on chart',
   '毫秒延迟（点击上方地址可切换显隐，断点表示超时 / 丢包）':
     'Latency in ms (click targets above to toggle, gaps indicate timeout / packet loss)',
+  '硬盘': 'Disk',
+  '流量': 'Traffic',
+  '延迟': 'Latency',
+  '丢包率': 'Loss',
+  '三网': '3-ISP',
+  '联通': 'CU',
+  '电信': 'CT',
+  '移动': 'CM',
+  '在线 {0} 天': 'Online {0}d',
+  '运行时间': 'Uptime',
+  '收藏置顶': 'Pin to top',
+  '取消收藏置顶': 'Unpin',
+  '收藏': 'Starred',
 }
 
 interface I18nContextValue {

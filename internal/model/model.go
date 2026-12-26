@@ -104,6 +104,28 @@ type ProbeSeries struct {
 	Points       []ProbeResult `json:"points"`
 }
 
+// ProbeBarSlot represents one recent sample slot in a node card's 18-bar probe strip.
+type ProbeBarSlot struct {
+	LatencyMs   float64 `json:"ms"`
+	LossPercent float64 `json:"loss,omitempty"`
+}
+
+// ProbeCardLine represents one row (e.g. "联通", "电信", "移动", or a custom probe) on a node card.
+type ProbeCardLine struct {
+	Key         string         `json:"key"`
+	Name        string         `json:"name"`
+	LatencyMs   float64        `json:"latency_ms"`
+	LossPercent float64        `json:"loss_percent"`
+	HasData     bool           `json:"has_data"`
+	Bars        []ProbeBarSlot `json:"bars"`
+}
+
+// NodeProbeSummary groups the dashboard card-level latency & packet-loss lines for one node.
+type NodeProbeSummary struct {
+	Mode  string          `json:"mode"`  // "three_net" | "custom"
+	Lines []ProbeCardLine `json:"lines"` // up to 3 lines
+}
+
 // HostInfo describes mostly static system metadata reported by an agent.
 type HostInfo struct {
 	Hostname        string `json:"hostname,omitempty"`
@@ -271,11 +293,12 @@ type NodeOverview struct {
 	Online       bool            `json:"online"`
 	LastSeenAt   *time.Time      `json:"last_seen_at,omitempty"`
 	HostInfo     *HostInfo       `json:"host_info,omitempty"`
-	Latest       *MetricSnapshot `json:"latest,omitempty"`
-	Traffic      TrafficStats    `json:"traffic"`
-	Billing      BillingInfo     `json:"billing"`
-	CreatedAt    time.Time       `json:"created_at"`
-	Uptime30d    float64         `json:"uptime_30d,omitempty"`
+	Latest       *MetricSnapshot   `json:"latest,omitempty"`
+	Traffic      TrafficStats      `json:"traffic"`
+	Billing      BillingInfo       `json:"billing"`
+	Probes       *NodeProbeSummary `json:"probes,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+	Uptime30d    float64           `json:"uptime_30d,omitempty"`
 }
 
 // AgentMessage is the envelope sent over WebSocket from Agent to Server.

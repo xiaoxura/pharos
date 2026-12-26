@@ -63,6 +63,25 @@ export interface ProbeSeries {
   points: ProbeResult[]
 }
 
+export interface ProbeBarSlot {
+  ms: number
+  loss?: number
+}
+
+export interface ProbeCardLine {
+  key: string
+  name: string
+  latency_ms: number
+  loss_percent: number
+  has_data: boolean
+  bars: ProbeBarSlot[]
+}
+
+export interface NodeProbeSummary {
+  mode: 'three_net' | 'custom' | string
+  lines: ProbeCardLine[]
+}
+
 export interface HostInfo {
   hostname?: string
   public_ipv4?: string
@@ -207,6 +226,7 @@ export interface NodeOverview {
   latest?: MetricSnapshot
   traffic: TrafficStats
   billing?: BillingInfo
+  probes?: NodeProbeSummary
   created_at: string
   uptime_30d?: number
 }

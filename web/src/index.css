@@ -129,3 +129,27 @@
 .ph-tabs-header-only .ok-tabs__panels {
   display: none;
 }
+
+/* Dense server card sub-surfaces & probe blocks (light & dark adaptive) */
+.ph-subcard {
+  background-color: color-mix(in srgb, var(--ok-fill) 55%, var(--ok-card));
+  border: 1px solid var(--ok-line);
+  border-radius: 10px;
+}
+
+:root[data-theme="dark"] .ph-subcard {
+  background-color: color-mix(in srgb, var(--ok-fill) 72%, var(--ok-card));
+}
+
+.ph-pill {
+  background-color: color-mix(in srgb, var(--ok-fill) 72%, var(--ok-card));
+  border: 1px solid var(--ok-line);
+}
+
+.ph-bar-track {
+  background-color: color-mix(in srgb, var(--ok-fill) 88%, var(--ok-text-3) 12%);
+}
+
+.ph-probe-empty {
+  background-color: color-mix(in srgb, var(--ok-fill) 85%, var(--ok-text-3) 15%);
+}

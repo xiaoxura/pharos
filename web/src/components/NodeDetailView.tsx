@@ -20,6 +20,7 @@ import {
   trafficModeLabel,
 } from '../utils/format'
 import { BandwidthBadge } from './BandwidthBadge'
+import { DistroIcon } from './DistroIcon'
 import { MetricChart } from './MetricChart'
 import { RegionBadge } from './RegionBadge'
 
@@ -336,6 +337,7 @@ export function NodeDetailView({
               }}
             />
             <h2 className="text-base sm:text-lg font-medium ph-text break-words">{node.name}</h2>
+            <DistroIcon hostInfo={hi} className="w-4 h-4 shrink-0" />
             <RegionBadge code={node.region} showName />
             {node.group_name && <Badge tone="neutral">{node.group_name}</Badge>}
             <BandwidthBadge
