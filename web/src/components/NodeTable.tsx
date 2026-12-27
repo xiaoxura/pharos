@@ -12,6 +12,7 @@ import {
 import { normalizeRegionCode, regionName } from '../utils/regions'
 import { DistroIcon } from './DistroIcon'
 import { FlagSvg } from './RegionBadge'
+import { UsageBar } from './UsageBar'
 
 const FALLBACK_DOT_COLORS = ['#f43f5e', '#3b82f6', '#10b981']
 
@@ -53,26 +54,6 @@ function RamChipIcon({ className }: { className?: string }) {
       <rect x="5.4" y= "5.2" width="4.8" height="5.6" rx="0.7" />
       <path d="M5.4 7.1h4.8M5.4 8.9h4.8" />
     </svg>
-  )
-}
-
-function InlineBar({ value, active }: { value: number; active: boolean }) {
-  const clamped = active ? Math.min(100, Math.max(0, value)) : 0
-  const color = clamped >= 90 ? '#ef4444' : clamped >= 75 ? '#f59e0b' : '#10b981'
-
-  return (
-    <div className="h-1.5 flex-1 min-w-[56px] rounded-full ph-bar-track overflow-hidden">
-      {active && clamped > 0 && (
-        <div
-          className="h-full rounded-full transition-[width] duration-300"
-          style={{
-            width: `${clamped}%`,
-            minWidth: '5px',
-            backgroundColor: color,
-          }}
-        />
-      )}
-    </div>
   )
 }
 
@@ -341,7 +322,12 @@ export function NodeTable({ items, allNodes, favoriteSet, onToggleFavorite, onSe
                         <Cpu className="w-3 h-3 text-sky-500 dark:text-sky-400 shrink-0" />
                         <span>CPU</span>
                       </span>
-                      <InlineBar value={m?.cpu_percent ?? 0} active={n.online} />
+                      <UsageBar
+                        value={m?.cpu_percent ?? 0}
+                        active={n.online}
+                        minFillWidth={5}
+                        className="flex-1 min-w-[56px]"
+                      />
                       <span className="w-[42px] text-right font-semibold text-[11.5px] ph-text shrink-0 whitespace-nowrap">
                         {hasMetric ? formatPercent(m?.cpu_percent) : '-'}
                       </span>
@@ -354,7 +340,12 @@ export function NodeTable({ items, allNodes, favoriteSet, onToggleFavorite, onSe
                         <RamChipIcon className="w-3 h-3 text-emerald-500 dark:text-emerald-400 shrink-0" />
                         <span>{memLabel}</span>
                       </span>
-                      <InlineBar value={m?.mem_percent ?? 0} active={n.online} />
+                      <UsageBar
+                        value={m?.mem_percent ?? 0}
+                        active={n.online}
+                        minFillWidth={5}
+                        className="flex-1 min-w-[56px]"
+                      />
                       <span className="w-[42px] text-right font-semibold text-[11.5px] ph-text shrink-0 whitespace-nowrap">
                         {hasMetric ? formatPercent(m?.mem_percent) : '-'}
                       </span>
@@ -372,7 +363,12 @@ export function NodeTable({ items, allNodes, favoriteSet, onToggleFavorite, onSe
                         <Server className="w-3 h-3 text-orange-500 dark:text-orange-400 shrink-0" />
                         <span>{t('硬盘')}</span>
                       </span>
-                      <InlineBar value={m?.disk_percent ?? 0} active={n.online} />
+                      <UsageBar
+                        value={m?.disk_percent ?? 0}
+                        active={n.online}
+                        minFillWidth={5}
+                        className="flex-1 min-w-[56px]"
+                      />
                       <span className="w-[42px] text-right font-semibold text-[11.5px] ph-text shrink-0 whitespace-nowrap">
                         {hasMetric ? formatPercent(m?.disk_percent) : '-'}
                       </span>
@@ -385,9 +381,11 @@ export function NodeTable({ items, allNodes, favoriteSet, onToggleFavorite, onSe
                         <ArrowUpDown className="w-3 h-3 text-violet-500 dark:text-violet-400 shrink-0" />
                         <span>{t('流量')}</span>
                       </span>
-                      <InlineBar
+                      <UsageBar
                         value={hasQuota ? n.traffic.used_percent : 0}
                         active={hasQuota}
+                        minFillWidth={5}
+                        className="flex-1 min-w-[56px]"
                       />
                       <span className="w-[42px] text-right font-semibold text-[11.5px] ph-text shrink-0 whitespace-nowrap">
                         {hasQuota ? formatPercent(n.traffic.used_percent) : '∞'}

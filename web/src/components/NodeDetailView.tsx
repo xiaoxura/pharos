@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, Copy, EyeOff, Lock, Pencil, RefreshCw, Terminal, Thermometer } from 'lucide-react'
-import { Badge, Button, Progress, Segmented, toast, useOink } from 'oink-ui'
+import { Badge, Button, Segmented, toast, useOink } from 'oink-ui'
 import { api } from '../api'
 import { useI18n } from '../i18n'
 import type { CustomRange, MetricSnapshot, NodeOverview, ProbeSeries, TimeRange } from '../types'
@@ -23,6 +23,7 @@ import { BandwidthBadge } from './BandwidthBadge'
 import { DistroIcon } from './DistroIcon'
 import { MetricChart } from './MetricChart'
 import { RegionBadge } from './RegionBadge'
+import { UsageBar } from './UsageBar'
 
 const PROBE_COLORS = ['#4B6B8A', '#2FBF71', '#F5A524', '#3B82F6', '#9B6BFF', '#F04452']
 
@@ -32,12 +33,6 @@ interface Props {
   onBack: () => void
   onQuickEdit?: (nodeId: string) => void
   onQuickDeploy?: (nodeId: string) => void
-}
-
-function progressTone(pct: number): 'accent' | 'warning' | 'danger' {
-  if (pct >= 90) return 'danger'
-  if (pct >= 75) return 'warning'
-  return 'accent'
 }
 
 function toLocalInput(tsMs: number): string {
@@ -563,11 +558,10 @@ export function NodeDetailView({
                   </span>
                 </div>
               </div>
-              <Progress
+              <UsageBar
                 size="md"
-                value={Math.min(100, Math.max(0, node.traffic.used_percent))}
-                tone={progressTone(node.traffic.used_percent)}
-                noDoneState
+                value={node.traffic.used_percent}
+                minFillWidth={0}
                 label={t('月流量使用率')}
               />
             </div>
@@ -662,16 +656,7 @@ export function NodeDetailView({
                       <span>#{idx}</span>
                       <span className="ph-text-2">{pct.toFixed(1)}%</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-[var(--ok-fill)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, pct))}%`,
-                          backgroundColor:
-                            pct >= 90 ? 'var(--ok-danger)' : pct >= 75 ? 'var(--ok-warning)' : 'var(--ok-accent)',
-                        }}
-                      />
-                    </div>
+                    <UsageBar value={pct} minFillWidth={0} />
                   </div>
                 ))}
               </div>
@@ -701,16 +686,11 @@ export function NodeDetailView({
                         <td className="py-2 min-w-24">
                           <div className="flex items-center gap-2">
                             <span className="tabular ph-text-2 w-12">{d.percent.toFixed(1)}%</span>
-                            <div className="flex-1 h-1.5 rounded-full bg-[var(--ok-fill)] overflow-hidden min-w-10">
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${Math.min(100, d.percent)}%`,
-                                  backgroundColor:
-                                    d.percent >= 90 ? 'var(--ok-danger)' : d.percent >= 75 ? 'var(--ok-warning)' : 'var(--ok-accent)',
-                                }}
-                              />
-                            </div>
+                            <UsageBar
+                              value={d.percent}
+                              minFillWidth={0}
+                              className="flex-1 min-w-10"
+                            />
                           </div>
                         </td>
                       </tr>

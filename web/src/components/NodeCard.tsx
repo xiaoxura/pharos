@@ -21,6 +21,7 @@ import {
 import { normalizeRegionCode, regionName } from '../utils/regions'
 import { DistroIcon } from './DistroIcon'
 import { FlagSvg } from './RegionBadge'
+import { UsageBar } from './UsageBar'
 
 const PROBE_BAR_SLOTS = 18
 const FALLBACK_DOT_COLORS = ['#f43f5e', '#3b82f6', '#10b981']
@@ -48,26 +49,6 @@ function RamChipIcon({ className }: { className?: string }) {
       <rect x="5.4" y="5.2" width="4.8" height="5.6" rx="0.7" />
       <path d="M5.4 7.1h4.8M5.4 8.9h4.8" />
     </svg>
-  )
-}
-
-function MetricBar({ value, active }: { value: number; active: boolean }) {
-  const clamped = active ? Math.min(100, Math.max(0, value)) : 0
-  const color = clamped >= 90 ? '#ef4444' : clamped >= 75 ? '#f59e0b' : '#10b981'
-
-  return (
-    <div className="h-1.5 w-full rounded-full ph-bar-track overflow-hidden">
-      {active && clamped > 0 && (
-        <div
-          className="h-full rounded-full transition-[width] duration-300"
-          style={{
-            width: `${clamped}%`,
-            minWidth: '6px',
-            backgroundColor: color,
-          }}
-        />
-      )}
-    </div>
   )
 }
 
@@ -225,7 +206,7 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
               {hasMetric ? formatPercent(m?.cpu_percent) : '-'}
             </span>
           </div>
-          <MetricBar value={m?.cpu_percent ?? 0} active={n.online} />
+          <UsageBar value={m?.cpu_percent ?? 0} active={n.online} />
           <div className="text-[11px] ph-text-2 tabular truncate">
             {m
               ? `${m.load1.toFixed(2)}, ${m.load5.toFixed(2)}, ${m.load15.toFixed(2)}`
@@ -246,7 +227,7 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
               {hasMetric ? formatPercent(m?.mem_percent) : '-'}
             </span>
           </div>
-          <MetricBar value={m?.mem_percent ?? 0} active={n.online} />
+          <UsageBar value={m?.mem_percent ?? 0} active={n.online} />
           <div className="text-[11px] ph-text-2 tabular truncate">
             {memTotal > 0 ? `${formatBytes(m?.mem_used)} / ${formatBytes(memTotal)}` : '-'}
           </div>
@@ -263,7 +244,7 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
               {hasMetric ? formatPercent(m?.disk_percent) : '-'}
             </span>
           </div>
-          <MetricBar value={m?.disk_percent ?? 0} active={n.online} />
+          <UsageBar value={m?.disk_percent ?? 0} active={n.online} />
           <div className="text-[11px] ph-text-2 tabular truncate">
             {diskTotal > 0 ? `${formatBytes(m?.disk_used)} / ${formatBytes(diskTotal)}` : '-'}
           </div>
@@ -284,7 +265,7 @@ export function NodeCard({ node: n, isFavorite, onToggleFavorite, onSelect }: Pr
               <span className="font-semibold text-sm leading-none ph-text shrink-0">∞</span>
             )}
           </div>
-          <MetricBar value={hasQuota ? n.traffic.used_percent : 0} active={hasQuota} />
+          <UsageBar value={hasQuota ? n.traffic.used_percent : 0} active={hasQuota} />
           <div className="text-[11px] ph-text-2 tabular truncate">
             {hasQuota
               ? `${formatBytes(n.traffic.used_total)} / ${formatBytes(limitBytes)}`

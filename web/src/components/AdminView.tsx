@@ -32,7 +32,6 @@ import {
   EmptyState,
   MenuItem,
   MenuSeparator,
-  Progress,
   SearchInput,
   Segmented,
   Select,
@@ -63,6 +62,7 @@ import { ConfirmModal } from './Modal'
 import { NodeFormModal } from './NodeFormModal'
 import { NodeGroupModal } from './NodeGroupModal'
 import { ProbeFormModal } from './ProbeFormModal'
+import { UsageBar } from './UsageBar'
 import { ProbePresetModal } from './ProbePresetModal'
 import { RegionBadge } from './RegionBadge'
 import { SettingsPanel } from './SettingsPanel'
@@ -91,12 +91,6 @@ interface ConfirmState {
   confirmText: string
   danger?: boolean
   action: () => Promise<void>
-}
-
-function progressTone(pct: number): 'accent' | 'warning' | 'danger' {
-  if (pct >= 90) return 'danger'
-  if (pct >= 75) return 'warning'
-  return 'accent'
 }
 
 export function AdminView({
@@ -1185,11 +1179,10 @@ export function AdminView({
                                         : tf('每月 {0} 日重置', n.traffic.reset_day)}
                                   </span>
                                 </div>
-                                <Progress
+                                <UsageBar
                                   size="sm"
-                                  value={Math.min(100, Math.max(0, n.traffic.used_percent))}
-                                  tone={progressTone(n.traffic.used_percent)}
-                                  noDoneState
+                                  value={n.traffic.used_percent}
+                                  minFillWidth={0}
                                   label={tf('{0} 月流量使用率', n.name)}
                                 />
                               </div>
@@ -1441,11 +1434,10 @@ export function AdminView({
                                       {n.traffic.used_percent.toFixed(1)}%
                                     </span>
                                   </div>
-                                  <Progress
+                                  <UsageBar
                                     size="sm"
-                                    value={Math.min(100, Math.max(0, n.traffic.used_percent))}
-                                    tone={progressTone(n.traffic.used_percent)}
-                                    noDoneState
+                                    value={n.traffic.used_percent}
+                                    minFillWidth={0}
                                     label={tf('{0} 月流量使用率', n.name)}
                                   />
                                   <div className="text-[11px] ph-text-3">

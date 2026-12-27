@@ -23,6 +23,15 @@ import {
   type SelectOptions,
 } from 'oink-ui'
 import { api, setUnauthorizedHandler } from './api'
+import {
+  AdminBootSkeleton,
+  AppBootSkeleton,
+  DashboardKpiSkeleton,
+  DashboardToolbarSkeleton,
+  NodeCardsSkeleton,
+  NodeDetailSkeleton,
+  NodeTableSkeleton,
+} from './components/DashboardSkeleton'
 import { DeployModal } from './components/DeployModal'
 import { LangToggle } from './components/LangToggle'
 import { LoginView } from './components/LoginView'
@@ -58,6 +67,7 @@ import {
 
 const GITHUB_URL = 'https://github.com/xiaoxura/pharos'
 const FAVORITE_NODES_KEY = 'pharos_favorite_nodes'
+const LAST_NODE_COUNT_KEY = 'pharos_last_node_count'
 
 type ViewMode = 'card' | 'table'
 type SortKey = 'default' | 'cpu' | 'mem' | 'net_in' | 'net_out' | 'traffic'
@@ -76,6 +86,16 @@ export function App() {
   const [boot, setBoot] = useState<BootstrapStatus | null>(null)
   const [bootError, setBootError] = useState('')
   const [nodes, setNodes] = useState<NodeOverview[]>([])
+  const [nodesLoaded, setNodesLoaded] = useState(false)
+  const [skeletonCount, setSkeletonCount] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem(LAST_NODE_COUNT_KEY)
+      const parsed = raw ? Number.parseInt(raw, 10) : 0
+      return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 6) : 6
+    } catch {
+      return 6
+    }
+  })
   const [groupOrder, setGroupOrder] = useState<string[]>([])
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [liveConnected, setLiveConnected] = useState(false)
@@ -178,6 +198,26 @@ export function App() {
 
   const canWatchNodes = Boolean(boot?.initialized && (boot.public_view || boot.authenticated))
 
+  useEffect(() => {
+    if (!canWatchNodes) {
+      setNodesLoaded(false)
+    }
+  }, [canWatchNodes])
+
+  useEffect(() => {
+    if (!nodesLoaded) return
+    try {
+      if (nodes.length > 0) {
+        window.localStorage.setItem(LAST_NODE_COUNT_KEY, String(nodes.length))
+        setSkeletonCount(Math.min(nodes.length, 6))
+      } else {
+        window.localStorage.removeItem(LAST_NODE_COUNT_KEY)
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [nodesLoaded, nodes.length])
+
   const refreshNodes = useCallback(async () => {
     if (!canWatchNodes) return
     try {
@@ -186,6 +226,7 @@ export function App() {
       if (Array.isArray(res.groups)) {
         setGroupOrder(res.groups)
       }
+      setNodesLoaded(true)
     } catch {
       // Handled by SSE retry
     }
@@ -256,6 +297,7 @@ export function App() {
         try {
           const parsed = JSON.parse((e as MessageEvent).data) as { nodes: NodeOverview[] }
           setNodes(parsed.nodes ?? [])
+          setNodesLoaded(true)
           setLiveConnected(true)
         } catch {
           // Ignore malformed frame
@@ -549,11 +591,14 @@ export function App() {
 
   // Loading state
   if (!boot) {
-    return (
-      <div className="min-h-screen flex items-center justify-center ph-canvas text-sm ph-text-3">
-        {bootError ? bootError : t('加载中...')}
-      </div>
-    )
+    if (bootError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center ph-canvas text-sm ph-text-3">
+          {bootError}
+        </div>
+      )
+    }
+    return <AppBootSkeleton page={page} viewMode={viewMode} count={skeletonCount} />
   }
 
   // First-run Install Mode
@@ -595,23 +640,11 @@ export function App() {
     )
   }
 
-  const lazyFallback = (
-    <div className="min-h-[40vh] flex items-center justify-center text-xs ph-text-3">
-      {t('加载中...')}
-    </div>
-  )
-
   // Full-height Classic Left-Sidebar Admin Console
   if (route.page === 'admin' && boot.authenticated) {
     return (
       <>
-        <Suspense
-          fallback={
-            <div className="min-h-screen flex items-center justify-center ph-canvas text-xs ph-text-3">
-              {t('加载中...')}
-            </div>
-          }
-        >
+        <Suspense fallback={<AdminBootSkeleton />}>
           <AdminView
           settings={adminSettings!}
           username={boot.username}
@@ -745,16 +778,20 @@ export function App() {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-7">
-        {page === 'detail' && selectedNode ? (
-          <Suspense fallback={lazyFallback}>
-            <NodeDetailView
-              node={selectedNode}
-              isAdmin={boot.authenticated}
-              onBack={() => navigate({ page: 'dashboard' })}
-              onQuickEdit={(id) => void handleQuickEdit(id)}
-              onQuickDeploy={(id) => void handleQuickDeploy(id)}
-            />
-          </Suspense>
+        {page === 'detail' && (selectedNode || !nodesLoaded) ? (
+          selectedNode ? (
+            <Suspense fallback={<NodeDetailSkeleton />}>
+              <NodeDetailView
+                node={selectedNode}
+                isAdmin={boot.authenticated}
+                onBack={() => navigate({ page: 'dashboard' })}
+                onQuickEdit={(id) => void handleQuickEdit(id)}
+                onQuickDeploy={(id) => void handleQuickDeploy(id)}
+              />
+            </Suspense>
+          ) : (
+            <NodeDetailSkeleton />
+          )
         ) : (
           <div className="space-y-4 sm:space-y-6">
             {boot.site_subtitle && (
@@ -791,134 +828,52 @@ export function App() {
             ))}
 
             {/* Summary KPI Strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
-              <div className="ph-card p-3.5 sm:p-4 min-w-0">
-                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('在线节点')}</div>
-                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 whitespace-nowrap">
-                  {summary.online}
-                  <span className="text-xs sm:text-sm font-normal ph-text-3"> / {summary.total}</span>
+            {!nodesLoaded ? (
+              <DashboardKpiSkeleton />
+            ) : (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
+                <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                  <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('在线节点')}</div>
+                  <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 whitespace-nowrap">
+                    {summary.online}
+                    <span className="text-xs sm:text-sm font-normal ph-text-3"> / {summary.total}</span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="ph-card p-3.5 sm:p-4 min-w-0">
-                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('平均 CPU / 内存')}</div>
-                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 whitespace-nowrap truncate">
-                  {summary.avgCpu.toFixed(1)}%
-                  <span className="text-xs sm:text-sm font-normal ph-text-3">
-                    {' '}
-                    · {summary.avgMem.toFixed(1)}%
-                  </span>
+                <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                  <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('平均 CPU / 内存')}</div>
+                  <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 whitespace-nowrap truncate">
+                    {summary.avgCpu.toFixed(1)}%
+                    <span className="text-xs sm:text-sm font-normal ph-text-3">
+                      {' '}
+                      · {summary.avgMem.toFixed(1)}%
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="ph-card p-3.5 sm:p-4 min-w-0">
-                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('总实时下行')}</div>
-                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
-                  <ArrowDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ok-success)] shrink-0" />
-                  <span className="truncate">{formatSpeed(summary.totalIn)}</span>
+                <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                  <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('总实时下行')}</div>
+                  <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
+                    <ArrowDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ok-success)] shrink-0" />
+                    <span className="truncate">{formatSpeed(summary.totalIn)}</span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="ph-card p-3.5 sm:p-4 min-w-0">
-                <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('总实时上行')}</div>
-                <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
-                  <ArrowUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ok-accent)] shrink-0" />
-                  <span className="truncate">{formatSpeed(summary.totalOut)}</span>
+                <div className="ph-card p-3.5 sm:p-4 min-w-0">
+                  <div className="text-[11px] sm:text-xs ph-text-3 truncate">{t('总实时上行')}</div>
+                  <div className="text-base sm:text-xl font-medium ph-text tabular mt-1 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
+                    <ArrowUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ok-accent)] shrink-0" />
+                    <span className="truncate">{formatSpeed(summary.totalOut)}</span>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* Toolbar: group filter + sort + card/table switch + add node */}
-            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
-              {(groups.length > 0 || favoriteCount > 0) && (
-                <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0 -mx-0.5 px-0.5">
-                  <Chip
-                    selected={activeGroup === 'ALL'}
-                    onClick={() => setActiveGroup('ALL')}
-                  >
-                    {t('全部')} ({nodes.length})
-                  </Chip>
-                  {favoriteCount > 0 && (
-                    <Chip
-                      selected={activeGroup === '__favorites__'}
-                      onClick={() => setActiveGroup('__favorites__')}
-                    >
-                      <span className="inline-flex items-center gap-1">
-                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                        <span>
-                          {t('收藏')} ({favoriteCount})
-                        </span>
-                      </span>
-                    </Chip>
-                  )}
-                  {groups.map((g) => (
-                    <Chip
-                      key={g}
-                      selected={activeGroup === g}
-                      onClick={() => setActiveGroup(g)}
-                    >
-                      {g} ({groupCounts.get(g) ?? 0})
-                    </Chip>
-                  ))}
-                  {ungroupedCount > 0 && (
-                    <Chip
-                      selected={activeGroup === '__ungrouped__'}
-                      onClick={() => setActiveGroup('__ungrouped__')}
-                    >
-                      {t('未分组')} ({ungroupedCount})
-                    </Chip>
-                  )}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto sm:ml-auto">
-                {nodes.length > 0 && (
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setCompareOpen(true)}
-                      title={t('节点对比')}
-                      aria-label={t('节点对比')}
-                    >
-                      <GitCompare className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">{t('节点对比')}</span>
-                    </Button>
-                    <Select
-                      size="sm"
-                      value={sortBy}
-                      onChange={(v) => setSortBy(v as SortKey)}
-                      options={SORT_OPTIONS.map((o) =>
-                        'label' in o ? { ...o, label: t(String(o.label)) } : o,
-                      )}
-                      aria-label={t('排序方式')}
-                    />
-                  </div>
-                )}
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {nodes.length > 0 && (
-                    <Segmented
-                      size="sm"
-                      value={viewMode}
-                      onChange={(v) => changeViewMode(v)}
-                      options={[
-                        {
-                          value: 'card',
-                          label: <LayoutGrid className="w-3.5 h-3.5" />,
-                          'aria-label': t('卡片视图'),
-                        },
-                        {
-                          value: 'table',
-                          label: <List className="w-3.5 h-3.5" />,
-                          'aria-label': t('紧凑表格'),
-                        },
-                      ]}
-                    />
-                  )}
-
-                  {boot.authenticated && (
+            {!nodesLoaded ? (
+              <DashboardToolbarSkeleton
+                actionSlot={
+                  boot.authenticated ? (
                     <Button
                       type="button"
                       variant="primary"
@@ -933,13 +888,128 @@ export function App() {
                       <Plus className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">{t('添加节点')}</span>
                     </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+                {(groups.length > 0 || favoriteCount > 0) && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto sm:flex-wrap pb-0.5 sm:pb-0 -mx-0.5 px-0.5">
+                    <Chip
+                      selected={activeGroup === 'ALL'}
+                      onClick={() => setActiveGroup('ALL')}
+                    >
+                      {t('全部')} ({nodes.length})
+                    </Chip>
+                    {favoriteCount > 0 && (
+                      <Chip
+                        selected={activeGroup === '__favorites__'}
+                        onClick={() => setActiveGroup('__favorites__')}
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                          <span>
+                            {t('收藏')} ({favoriteCount})
+                          </span>
+                        </span>
+                      </Chip>
+                    )}
+                    {groups.map((g) => (
+                      <Chip
+                        key={g}
+                        selected={activeGroup === g}
+                        onClick={() => setActiveGroup(g)}
+                      >
+                        {g} ({groupCounts.get(g) ?? 0})
+                      </Chip>
+                    ))}
+                    {ungroupedCount > 0 && (
+                      <Chip
+                        selected={activeGroup === '__ungrouped__'}
+                        onClick={() => setActiveGroup('__ungrouped__')}
+                      >
+                        {t('未分组')} ({ungroupedCount})
+                      </Chip>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto sm:ml-auto">
+                  {nodes.length > 0 && (
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setCompareOpen(true)}
+                        title={t('节点对比')}
+                        aria-label={t('节点对比')}
+                      >
+                        <GitCompare className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{t('节点对比')}</span>
+                      </Button>
+                      <Select
+                        size="sm"
+                        value={sortBy}
+                        onChange={(v) => setSortBy(v as SortKey)}
+                        options={SORT_OPTIONS.map((o) =>
+                          'label' in o ? { ...o, label: t(String(o.label)) } : o,
+                        )}
+                        aria-label={t('排序方式')}
+                      />
+                    </div>
                   )}
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {nodes.length > 0 && (
+                      <Segmented
+                        size="sm"
+                        value={viewMode}
+                        onChange={(v) => changeViewMode(v)}
+                        options={[
+                          {
+                            value: 'card',
+                            label: <LayoutGrid className="w-3.5 h-3.5" />,
+                            'aria-label': t('卡片视图'),
+                          },
+                          {
+                            value: 'table',
+                            label: <List className="w-3.5 h-3.5" />,
+                            'aria-label': t('紧凑表格'),
+                          },
+                        ]}
+                      />
+                    )}
+
+                    {boot.authenticated && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        title={t('添加节点')}
+                        aria-label={t('添加节点')}
+                        onClick={() => {
+                          setQuickEditNode(null)
+                          setQuickFormOpen(true)
+                        }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{t('添加节点')}</span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
-            {/* Nodes: Empty / Table / Card */}
-            {filteredNodes.length === 0 ? (
+            {/* Nodes: Skeleton / Empty / Table / Card */}
+            {!nodesLoaded ? (
+              viewMode === 'table' ? (
+                <NodeTableSkeleton count={skeletonCount} />
+              ) : (
+                <NodeCardsSkeleton count={skeletonCount} />
+              )
+            ) : filteredNodes.length === 0 ? (
               <div className="ph-card py-12 px-6">
                 <EmptyState
                   icon={<Server className="w-5 h-5" />}
